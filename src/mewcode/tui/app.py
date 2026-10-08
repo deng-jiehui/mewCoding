@@ -20,10 +20,10 @@ from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
 from mewcode.prompt import SYSTEM_PROMPT, render_banner
 from mewcode.providers.base import Done, Provider, TextDelta
-from mewcode.tui.renderer import StreamRenderer
+from mewcode.tui.renderer import StreamRenderer, emit_line
 
 _HELP = """\
-[bold]可用命令[/]
+可用命令：
   /help    显示本帮助
   /clear   清空对话历史
   /exit    退出（同 /quit、Ctrl+D）
@@ -99,7 +99,7 @@ class _KeyWatcher:
 async def run_repl(config: Config, provider: Provider) -> int:
     console = Console()
     render_banner(console, protocol=config.protocol, model=config.model)
-    console.print("[dim]输入 /help 查看命令 · Esc/Ctrl+C 中断生成 · Ctrl+D 退出[/]")
+    emit_line("输入 /help 查看命令 · Esc/Ctrl+C 中断生成 · Ctrl+D 退出", "dim")
 
     _HISTORY_DIR.mkdir(parents=True, exist_ok=True)
     session: PromptSession = PromptSession(
@@ -108,7 +108,7 @@ async def run_repl(config: Config, provider: Provider) -> int:
         bottom_toolbar=f"{config.protocol} · {config.model}",
     )
     conv = Conversation()
-    renderer = StreamRenderer(console)
+    renderer = StreamRenderer()
     system = config.system_prompt or SYSTEM_PROMPT
 
     async def ask(text: str) -> None:
@@ -131,12 +131,12 @@ async def run_repl(config: Config, provider: Provider) -> int:
             try:
                 await task
             except asyncio.CancelledError:
-                console.print("\n[dim]── 已取消 ──[/]")
+                emit_line("── 已取消 ──", "dim")
             except KeyboardInterrupt:
                 task.cancel()
-                console.print("\n[dim]── 已取消 ──[/]")
+                emit_line("── 已取消 ──", "dim")
             except ProviderError as e:
-                console.print(f"\n[red]错误：{e}[/]")
+                emit_line(f"错误：{e}", "error")
             finally:
                 renderer.end()
         # spec §6：中断/失败的半截回复不入历史；user 消息保留
@@ -147,7 +147,7 @@ async def run_repl(config: Config, provider: Provider) -> int:
         try:
             text = (await session.prompt_async("❯ ")).strip()
         except EOFError:  # Ctrl+D
-            console.print("[dim]再见[/]")
+            emit_line("再见", "dim")
             return 0
         except KeyboardInterrupt:  # 空输入上的 Ctrl+C：清行继续
             continue
@@ -157,14 +157,14 @@ async def run_repl(config: Config, provider: Provider) -> int:
         if text.startswith("/"):
             cmd = text.lower()
             if cmd in ("/exit", "/quit"):
-                console.print("[dim]再见[/]")
+                emit_line("再见", "dim")
                 return 0
             elif cmd == "/clear":
                 conv.clear()
-                console.print("[dim]历史已清空[/]")
+                emit_line("历史已清空", "dim")
             elif cmd == "/help":
-                console.print(_HELP)
+                emit_line(_HELP)
             else:
-                console.print(f"[yellow]未知命令 {text}，输入 /help 查看可用命令[/]")
+                emit_line(f"未知命令 {text}，输入 /help 查看可用命令", "warn")
             continue
         await ask(text)
