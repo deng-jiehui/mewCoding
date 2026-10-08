@@ -12,6 +12,7 @@ from mewcode import __version__
 from mewcode.config import find_config_path, load_config
 from mewcode.errors import ConfigError
 from mewcode.providers import create_provider
+from mewcode.tools import default_registry
 
 
 def main() -> None:
@@ -28,12 +29,13 @@ def main() -> None:
         sys.exit(2)
 
     provider = create_provider(cfg)
+    registry = default_registry()
 
     # 延迟导入：--version 等轻量路径不加载 TUI 依赖
     from mewcode.tui.app import run_repl
 
     try:
-        code = asyncio.run(run_repl(cfg, provider))
+        code = asyncio.run(run_repl(cfg, provider, registry))
     except KeyboardInterrupt:
         code = 130
     sys.exit(code)

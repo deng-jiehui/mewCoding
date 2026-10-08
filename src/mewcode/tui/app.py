@@ -1,4 +1,4 @@
-"""异步 REPL 主循环：prompt → 斜杠命令 / 流式问答 → 渲染。"""
+"""异步 REPL 主循环：prompt → 斜杠命令 / 流式问答（含单轮工具闭环）。"""
 
 from __future__ import annotations
 
@@ -19,7 +19,10 @@ from mewcode.config import Config
 from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
 from mewcode.prompt import SYSTEM_PROMPT, render_banner
-from mewcode.providers.base import Done, Provider, TextDelta
+from mewcode.providers.base import Done, Provider, TextDelta, ToolCallDone
+from mewcode.providers.base import ToolResultBlock
+from mewcode.tools.base import ToolContext
+from mewcode.tools.registry import ToolRegistry
 from mewcode.tui.renderer import StreamRenderer, emit_line
 
 _HELP = """\
@@ -34,7 +37,7 @@ _HISTORY_DIR = Path.home() / ".mewcode"
 
 
 class _KeyWatcher:
-    """流式期间监听 Esc 按键 → cancel 生成任务。
+    """流式期间监听 Esc 按键 → cancel 当前任务。
 
     守护线程以 cbreak/kbhit 方式读单字符；Ctrl+C 走 KeyboardInterrupt 主路径，
     此处顺带捕获 \x03 兜底。终端不支持时静默退化（Ctrl+C 依然可用）。
@@ -45,7 +48,6 @@ class _KeyWatcher:
         self._stop = threading.Event()
         self._fd: int | None = None
         self._old_attrs = None
-        self._thread: threading.Thread | None = None
 
     def __enter__(self) -> "_KeyWatcher":
         if not sys.stdin.isatty():
@@ -63,8 +65,7 @@ class _KeyWatcher:
                 run = self._run_posix
         except Exception:
             return self
-        self._thread = threading.Thread(target=run, daemon=True)
-        self._thread.start()
+        threading.Thread(target=run, daemon=True).start()
         return self
 
     def __exit__(self, *exc) -> bool:
@@ -96,7 +97,25 @@ class _KeyWatcher:
                 return
 
 
-async def run_repl(config: Config, provider: Provider) -> int:
+def _arg_summary(call: ToolCallDone, width: int = 40) -> str:
+    """工具参数摘要：取第一个参数值截断展示。"""
+    if not call.input:
+        return ""
+    k, v = next(iter(call.input.items()))
+    s = str(v)
+    if len(s) > width:
+        s = s[: width - 3] + "..."
+    return f'{k}="{s}"' if isinstance(v, str) else f"{k}={s}"
+
+
+def _first_line(text: str, width: int = 120) -> str:
+    line = text.splitlines()[0] if text.strip() else "(无输出)"
+    return line if len(line) <= width else line[: width - 3] + "..."
+
+
+async def run_repl(
+    config: Config, provider: Provider, registry: ToolRegistry
+) -> int:
     console = Console()
     render_banner(console, protocol=config.protocol, model=config.model)
     emit_line("输入 /help 查看命令 · Esc/Ctrl+C 中断生成 · Ctrl+D 退出", "dim")
@@ -110,23 +129,37 @@ async def run_repl(config: Config, provider: Provider) -> int:
     conv = Conversation()
     renderer = StreamRenderer()
     system = config.system_prompt or SYSTEM_PROMPT
+    specs = registry.specs()
 
-    async def ask(text: str) -> None:
-        conv.add("user", text)
+    async def confirm(name: str, detail: str) -> bool:
+        """副作用工具执行前确认（在执行阶段调用，此时无 patch_stdout 干扰）。"""
+        try:
+            ans = await session.prompt_async(f'执行 {name}: "{detail}" ? [y/N] ')
+        except (EOFError, KeyboardInterrupt):
+            return False
+        return ans.strip().lower() == "y"
+
+    ctx = ToolContext(cwd=Path.cwd(), confirm=confirm)
+
+    async def _stream_once() -> tuple[list[str], list[ToolCallDone], bool]:
+        """发起一次流式请求，返回 (正文片段, 工具调用, 是否正常完成)。"""
         parts: list[str] = []
+        calls: list[ToolCallDone] = []
         done = False
 
         async def consume() -> None:
             nonlocal done
-            async for ev in provider.stream(conv.messages, system=system):
+            stream = provider.stream(conv.messages, system=system, tools=specs)
+            async for ev in stream:
                 renderer.feed(ev)
                 if isinstance(ev, TextDelta):
                     parts.append(ev.text)
+                elif isinstance(ev, ToolCallDone):
+                    calls.append(ev)
                 elif isinstance(ev, Done):
                     done = True
 
         task = asyncio.create_task(consume())
-        renderer.begin()
         with patch_stdout(), _KeyWatcher(task):
             try:
                 await task
@@ -135,13 +168,55 @@ async def run_repl(config: Config, provider: Provider) -> int:
             except KeyboardInterrupt:
                 task.cancel()
                 emit_line("── 已取消 ──", "dim")
-            except ProviderError as e:
-                emit_line(f"错误：{e}", "error")
             finally:
                 renderer.end()
-        # spec §6：中断/失败的半截回复不入历史；user 消息保留
-        if done:
-            conv.add("assistant", "".join(parts))
+        return parts, calls, done
+
+    async def ask(text: str) -> None:
+        conv.add("user", text)
+
+        # 第一轮：模型答复或发起工具调用
+        renderer.begin()
+        try:
+            parts, calls, done = await _stream_once()
+        except ProviderError as e:
+            emit_line(f"错误：{e}", "error")
+            renderer.end()
+            return
+        if not done:
+            return  # 中断：半截不入历史，user 消息保留（spec §6）
+        conv.add_assistant("".join(parts), calls)
+        if not calls:
+            return  # 纯文本答复，结束
+
+        # 工具执行阶段（不在 patch_stdout 内，confirm 可直接弹 prompt）
+        results: list[ToolResultBlock] = []
+        for call in calls:
+            emit_line(f"▸ {call.name}({_arg_summary(call)})", "dim")
+            try:
+                r = await registry.execute(ctx, call.name, call.input or {})
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                emit_line("  ── 已取消 ──", "dim")
+                return
+            if r.is_error:
+                emit_line(f"  ✗ {_first_line(r.content)}", "warn")
+            else:
+                emit_line(f"  ✓ {r.content.count(chr(10)) + 1} 行", "dim")
+            results.append(ToolResultBlock(call.id, r.content, r.is_error))
+        conv.add_tool_results(results)
+
+        # 第二轮：模型基于工具结果给出答复
+        renderer.begin()
+        try:
+            parts2, calls2, done2 = await _stream_once()
+        except ProviderError as e:
+            emit_line(f"错误：{e}", "error")
+            renderer.end()
+            return
+        if calls2:
+            emit_line("（检测到连环调用，Phase 3 支持）", "dim")
+        if done2:
+            conv.add("assistant", "".join(parts2))
 
     while True:
         try:

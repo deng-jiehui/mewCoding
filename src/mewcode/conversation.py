@@ -2,15 +2,39 @@
 
 from __future__ import annotations
 
-from mewcode.providers.base import Message, Role
+from mewcode.providers.base import (
+    ContentBlock,
+    Message,
+    Role,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+)
+from mewcode.providers.base import ToolCallDone  # noqa: F401  # 类型引用
 
 
 class Conversation:
     def __init__(self) -> None:
         self._messages: list[Message] = []
 
-    def add(self, role: Role, content: str) -> None:
+    def add(self, role: Role, content: "str | list[ContentBlock]") -> None:
         self._messages.append(Message(role, content))
+
+    def add_assistant(
+        self, text: str, tool_calls: list[ToolCallDone] | None = None
+    ) -> None:
+        """助手消息：正文 + （可选的）工具调用块。"""
+        blocks: list[ContentBlock] = []
+        if text:
+            blocks.append(TextBlock(text))
+        for c in tool_calls or []:
+            blocks.append(ToolUseBlock(c.id, c.name, c.input))
+        self._messages.append(Message("assistant", blocks if blocks else ""))
+
+    def add_tool_results(self, results: list[ToolResultBlock]) -> None:
+        """工具结果回灌：以 user 角色装 ToolResultBlock（anthropic 约定；
+        openai 序列化时展开为 role:"tool" 消息）。"""
+        self._messages.append(Message("user", list(results)))
 
     @property
     def messages(self) -> list[Message]:
