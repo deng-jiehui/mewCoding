@@ -222,12 +222,12 @@ SSE_BODY = (
 
 | 任务 | 状态 |
 |------|------|
-| T1 脚手架 | ☐ |
-| T2 SSE 解析器 | ☐ |
-| T3 配置加载 | ☐ |
-| T4 Provider 基类/工厂 | ☐ |
-| T5 AnthropicProvider | ☐ |
-| T6 OpenAIProvider | ☐ |
-| T7 Conversation | ☐ |
-| T8 TUI + 接线 | ☐ |
-| T9 端到端验收 | ☐ |
+| T1 脚手架 | ☑ `da426b8` |
+| T2 SSE 解析器 | ☑ `d3638de` |
+| T3 配置加载 | ☑ `7bffcfb` |
+| T4 Provider 基类/工厂 | ☑ `0cd7496` |
+| T5 AnthropicProvider | ☑ `df187a1` |
+| T6 OpenAIProvider | ☑ `32d6a5f` |
+| T7 Conversation | ☑ `1895258` |
+| T8 TUI + 接线 | ☑ `1cc6391` |
+| T9 端到端验收 | ☐ 待真实 API key |
