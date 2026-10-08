@@ -230,4 +230,4 @@ SSE_BODY = (
 | T6 OpenAIProvider | ☑ `32d6a5f` |
 | T7 Conversation | ☑ `1895258` |
 | T8 TUI + 接线 | ☑ `1cc6391` |
-| T9 端到端验收 | ☐ 待真实 API key |
+| T9 端到端验收 | ☑ 手动验收通过 |
