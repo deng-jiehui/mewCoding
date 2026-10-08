@@ -36,6 +36,7 @@ mewCoding/
 │   ├── __init__.py          # __version__
 │   ├── __main__.py          # python -m mewcode → cli.main
 │   ├── cli.py               # argparse(--config) → 加载配置 → 启动 TUI
+│   ├── prompt.py            # SYSTEM_PROMPT / CAT_BANNER / render_banner
 │   ├── config.py            # 查找/解析/校验 YAML，${ENV} 展开
 │   ├── conversation.py      # Conversation：消息历史增删查
 │   ├── errors.py            # ConfigError / ProviderError
@@ -234,6 +235,14 @@ async def run_repl(config: Config, provider: Provider) -> int:
 - 流式期间：渲染在 `patch_stdout()` 上下文内进行（保证 prompt 不被冲掉）；`asyncio.Task` 包 stream 循环，`CancelledError` → 中断提示，不写历史
 - 按键：流式期间 Esc/Ctrl+C 取消 task（用 prompt_toolkit `Application` 的 key binding 或捕获 KeyboardInterrupt）；空 prompt 上 Ctrl+C 仅清行；Ctrl+D 退出
 - 斜杠命令在 `handle_command(text) -> bool`（True=已处理）里分派：`/help` 打印命令表、`/clear` → `conversation.clear()`、`/exit` `/quit` → 返回退出
+
+### 3.10.1 prompt.py
+
+```python
+SYSTEM_PROMPT: str          # config.system_prompt 缺省时的兜底系统提示词
+CAT_BANNER: str             # 启动横幅 ASCII 猫
+def render_banner(console: Console, *, protocol: str, model: str) -> None
+```
 
 ### 3.11 cli.py
 

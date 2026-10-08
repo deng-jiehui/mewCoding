@@ -5,7 +5,7 @@
 
 ## T1 项目脚手架
 
-**文件**：`pyproject.toml`、`.gitignore`、`src/mewcode/__init__.py`、`src/mewcode/__main__.py`、`src/mewcode/cli.py`（占位）、`config.example.yaml`
+**文件**：`pyproject.toml`、`.gitignore`、`src/mewcode/__init__.py`、`src/mewcode/__main__.py`、`src/mewcode/cli.py`（占位）、`src/mewcode/prompt.py`、`config.example.yaml`
 
 **要点**：
 
@@ -202,7 +202,8 @@ SSE_BODY = (
 - 流式请求在 `patch_stdout()` 内；stream 包成 `asyncio.Task`，`try/except asyncio.CancelledError`；中断用 `session.app` 的 key binding（Esc / C-c → `task.cancel()`）；ProviderError → rich 红字 `console.print(f"[red]错误：{e}[/]")`
 - 中断时 `conversation` 回滚 user 消息？——按 spec §6：半截 assistant 不入历史，user 消息保留
 - `cli.main`：`--config`、`--version`；`ConfigError` → exit(2)；`asyncio.run(run_repl())`
-- 启动横幅：rich `Panel` 显示 `MewCode v0.1.0 · {protocol} · {model}`
+- 启动横幅：`prompt.render_banner(console, protocol=..., model=...)`（猫 + 版本/后端信息 Panel，文件已建）
+- `config.system_prompt` 未配置时用 `prompt.SYSTEM_PROMPT` 兜底
 
 **验证**：`pytest` 全绿 + 手动：`mewcode` 启动出横幅，斜杠命令工作。
 
