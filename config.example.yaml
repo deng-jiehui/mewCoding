@@ -1,0 +1,16 @@
+# MewCode 配置样例：复制为 mewcode.yaml 并填入你的值（mewcode.yaml 已在 .gitignore）
+
+# ===== 四个核心字段（必填）=====
+protocol: anthropic                    # anthropic | openai
+model: claude-sonnet-4-5
+# base_url 约定：anthropic 填 API 根（不含 /v1）；openai 生态惯例含 /v1
+#   anthropic → 请求 {base_url}/v1/messages
+#   openai    → 请求 {base_url}/chat/completions
+base_url: https://api.anthropic.com
+api_key: ${ANTHROPIC_API_KEY}          # 支持 ${ENV_VAR} 展开，也可直接写明文
+
+# ===== 可选字段 =====
+# thinking_budget: 4096                # >0 开启 extended thinking（仅 anthropic 生效）；必须 < max_tokens
+# max_tokens: 8192                     # 默认 8192
+# system_prompt: "你是一个编程助手"     # 未配置时用内置默认提示词
+# request_timeout: 120                 # 请求超时秒数，默认 120
