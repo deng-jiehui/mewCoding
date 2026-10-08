@@ -14,12 +14,41 @@ from mewcode.providers.base import (
     Message,
     Provider,
     StreamEvent,
+    TextBlock,
     TextDelta,
     ThinkingDelta,
+    ToolCallDone,
+    ToolResultBlock,
+    ToolSpec,
+    ToolUseBlock,
 )
 from mewcode.providers.sse import iter_sse
 
 _API_VERSION = "2023-06-01"
+
+
+def _serialize(m: Message) -> dict:
+    """内部 Message → Anthropic content 结构。"""
+    if isinstance(m.content, str):
+        return {"role": m.role, "content": m.content}
+    blocks = []
+    for b in m.content:
+        if isinstance(b, TextBlock):
+            blocks.append({"type": "text", "text": b.text})
+        elif isinstance(b, ToolUseBlock):
+            blocks.append(
+                {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input}
+            )
+        elif isinstance(b, ToolResultBlock):
+            blk: dict = {
+                "type": "tool_result",
+                "tool_use_id": b.tool_use_id,
+                "content": b.content,
+            }
+            if b.is_error:
+                blk["is_error"] = True
+            blocks.append(blk)
+    return {"role": m.role, "content": blocks}
 
 
 class AnthropicProvider(Provider):
@@ -30,15 +59,25 @@ class AnthropicProvider(Provider):
         # client 可注入：测试时传入挂 MockTransport 的实例
         self._client = client or httpx.AsyncClient(timeout=config.request_timeout)
 
-    def _payload(self, messages: list[Message], system: str | None) -> dict:
+    def _payload(
+        self,
+        messages: list[Message],
+        system: str | None,
+        tools: list[ToolSpec] | None,
+    ) -> dict:
         body: dict = {
             "model": self._cfg.model,
             "max_tokens": self._cfg.max_tokens,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "messages": [_serialize(m) for m in messages],
             "stream": True,
         }
         if system:
             body["system"] = system
+        if tools:
+            body["tools"] = [
+                {"name": t.name, "description": t.description, "input_schema": t.parameters}
+                for t in tools
+            ]
         if self._cfg.thinking_budget > 0:
             # extended thinking 与 temperature 互斥，不传 temperature
             body["thinking"] = {
@@ -48,14 +87,18 @@ class AnthropicProvider(Provider):
         return body
 
     async def stream(
-        self, messages: list[Message], *, system: str | None = None
+        self,
+        messages: list[Message],
+        *,
+        system: str | None = None,
+        tools: list[ToolSpec] | None = None,
     ) -> AsyncIterator[StreamEvent]:
         cfg = self._cfg
         headers = {"x-api-key": cfg.api_key, "anthropic-version": _API_VERSION}
         url = f"{cfg.base_url}/v1/messages"
         try:
             async with self._client.stream(
-                "POST", url, headers=headers, json=self._payload(messages, system)
+                "POST", url, headers=headers, json=self._payload(messages, system, tools)
             ) as resp:
                 if resp.status_code != 200:
                     snippet = (await resp.aread())[:300].decode(errors="replace")
@@ -63,6 +106,7 @@ class AnthropicProvider(Provider):
 
                 stop_reason: str | None = None
                 usage: dict | None = None
+                pending: dict[int, dict] = {}  # index → 进行中的 tool_use 块
                 async for evt in iter_sse(resp):
                     if evt.event == "error":
                         raise ProviderError(f"API error 事件: {evt.data[:300]}")
@@ -71,20 +115,42 @@ class AnthropicProvider(Provider):
                     except json.JSONDecodeError as e:
                         raise ProviderError(f"SSE data JSON 解析失败: {e}") from e
 
-                    if evt.event == "content_block_delta":
+                    if evt.event == "content_block_start":
+                        cb = data.get("content_block", {})
+                        if cb.get("type") == "tool_use":
+                            pending[data.get("index", 0)] = {
+                                "id": cb.get("id", ""),
+                                "name": cb.get("name", ""),
+                                "buf": "",
+                            }
+                    elif evt.event == "content_block_delta":
                         delta = data.get("delta", {})
                         dtype = delta.get("type")
                         if dtype == "thinking_delta":
                             yield ThinkingDelta(delta.get("thinking", ""))
                         elif dtype == "text_delta":
                             yield TextDelta(delta.get("text", ""))
+                        elif dtype == "input_json_delta":
+                            slot = pending.get(data.get("index", 0))
+                            if slot is not None:
+                                slot["buf"] += delta.get("partial_json", "")
                         # signature_delta 等忽略
+                    elif evt.event == "content_block_stop":
+                        slot = pending.pop(data.get("index", 0), None)
+                        if slot is not None:
+                            try:
+                                args = json.loads(slot["buf"] or "{}")
+                            except json.JSONDecodeError as e:
+                                raise ProviderError(
+                                    f"工具 {slot['name']} 参数 JSON 解析失败: {e}"
+                                ) from e
+                            yield ToolCallDone(slot["id"], slot["name"], args)
                     elif evt.event == "message_delta":
                         delta = data.get("delta", {})
                         stop_reason = delta.get("stop_reason", stop_reason)
                         usage = data.get("usage", usage)
                     elif evt.event == "message_stop":
                         yield Done(stop_reason, usage)
-                    # message_start / content_block_start / content_block_stop / ping 忽略
+                    # message_start / ping 忽略
         except httpx.HTTPError as e:
             raise ProviderError(f"网络错误: {e}") from e
