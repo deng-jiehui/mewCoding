@@ -13,10 +13,42 @@ from typing import AsyncIterator, Literal, Union
 Role = Literal["user", "assistant"]
 
 
+# ---- 消息内容块（provider 各自翻译成自家 API 格式）----
+
+
+@dataclass
+class TextBlock:
+    text: str
+
+
+@dataclass
+class ToolUseBlock:
+    """模型发起的工具调用（assistant 消息内）。"""
+
+    id: str
+    name: str
+    input: dict
+
+
+@dataclass
+class ToolResultBlock:
+    """工具执行结果（装在 user 角色消息里回灌）。"""
+
+    tool_use_id: str
+    content: str
+    is_error: bool = False
+
+
+ContentBlock = Union[TextBlock, ToolUseBlock, ToolResultBlock]
+
+
 @dataclass
 class Message:
     role: Role
-    content: str
+    content: "str | list[ContentBlock]"  # str 简写等价 [TextBlock(str)]
+
+
+# ---- 流式事件 ----
 
 
 @dataclass(frozen=True)
@@ -34,6 +66,15 @@ class TextDelta:
 
 
 @dataclass(frozen=True)
+class ToolCallDone:
+    """一个工具调用块流式收齐（参数 JSON 碎片已拼接还原）。"""
+
+    id: str
+    name: str
+    input: dict
+
+
+@dataclass(frozen=True)
 class Done:
     """流正常结束；一轮响应的最后一个事件。"""
 
@@ -41,8 +82,17 @@ class Done:
     usage: dict | None
 
 
-StreamEvent = Union[ThinkingDelta, TextDelta, Done]
+StreamEvent = Union[ThinkingDelta, TextDelta, ToolCallDone, Done]
 # 说明：协议级错误不走事件流，直接抛 ProviderError，错误路径更直白
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """中性工具描述；provider 各自翻译成自家 API 格式。"""
+
+    name: str
+    description: str
+    parameters: dict  # JSON Schema object
 
 
 class Provider(ABC):
@@ -54,5 +104,6 @@ class Provider(ABC):
         messages: list[Message],
         *,
         system: str | None = None,
+        tools: list[ToolSpec] | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """异步生成器：依次 yield ThinkingDelta/TextDelta，最后 yield Done。"""
+        """异步生成器：依次 yield ThinkingDelta/TextDelta/ToolCallDone，最后 yield Done。"""
