@@ -153,9 +153,11 @@ async def test_plan_mode_blocks_non_readonly():
     # 硬拦在权限管线之前：非只读工具不会触达 ask 回调
     ask_called = []
 
-    async def spy(n, d):
+    def spy(n, d):
         ask_called.append(n)
-        return "y"
+        f = asyncio.get_running_loop().create_future()
+        f.set_result("y")
+        return f
 
     ctx2 = ToolContext(
         cwd=Path.cwd(), permission_ask=spy, allow_read_only=True

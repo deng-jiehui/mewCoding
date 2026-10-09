@@ -198,22 +198,36 @@ async def run_repl(
     conv = Conversation()
     renderer = StreamRenderer()
 
-    # 权限确认 prompt 运行时暂停按键监听，避免 watcher 抢走选择输入
-    ask_paused = threading.Event()
+    # 权限确认走 Future 通道：工厂产单次 Future，弹窗在独立 task 里
+    # set_result 回传（永不阻塞）；取消竞态下由 ask() 清理段兜底送 "n"
+    ask_paused = threading.Event()   # 弹窗期间暂停按键监听，防 watcher 抢输入
+    pending_asks: set[asyncio.Future] = set()
+    prompt_tasks: set[asyncio.Task] = set()
 
-    async def permission_ask(name: str, detail: str) -> str:
-        """人在回路弹窗：返回 y/a/p/n。"""
-        ask_paused.set()
-        try:
-            ans = await session.prompt_async(
-                f'权限确认 ▸ {name}("{detail}")\n'
-                "[y] 本次 / [a] 本会话 / [p] 永久 / [n] 拒绝: "
-            )
-        except (EOFError, KeyboardInterrupt):
-            return "n"
-        finally:
-            ask_paused.clear()
-        return ans.strip().lower() or "n"
+    def permission_ask(name: str, detail: str) -> asyncio.Future:
+        """人在回路弹窗工厂：返回 Future，UI 侧 y/a/p/n 经 set_result 回传。"""
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        pending_asks.add(fut)
+
+        async def _prompt() -> None:
+            ask_paused.set()
+            try:
+                ans = await session.prompt_async(
+                    f'权限确认 ▸ {name}("{detail}")\n'
+                    "[y] 本次 / [a] 本会话 / [p] 永久 / [n] 拒绝: "
+                )
+                if not fut.done():
+                    fut.set_result(ans.strip().lower() or "n")
+            except (EOFError, KeyboardInterrupt, asyncio.CancelledError):
+                if not fut.done():
+                    fut.set_result("n")
+            finally:
+                ask_paused.clear()
+                pending_asks.discard(fut)
+                prompt_tasks.discard(asyncio.current_task())
+
+        prompt_tasks.add(asyncio.create_task(_prompt()))
+        return fut
 
     ctx = ToolContext(
         cwd=Path.cwd(), permission=permission, permission_ask=permission_ask
@@ -269,6 +283,12 @@ async def run_repl(
                 emit_line("── 已取消 ──", "dim")
             finally:
                 renderer.end()
+                # 取消竞态兜底：未答复的确认请求统一送 DENY_ONCE，不留泄漏
+                for f in tuple(pending_asks):
+                    if not f.done():
+                        f.set_result("n")
+                for t in tuple(prompt_tasks):
+                    t.cancel()
 
         if reason == "max_iterations":
             emit_line("⚠ 已达迭代上限，任务未完成", "warn")

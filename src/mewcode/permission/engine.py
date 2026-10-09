@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Literal
+from typing import Callable, Literal
 
 import yaml
 
@@ -18,8 +19,9 @@ from mewcode.permission.sandbox import check_path
 
 PermissionMode = Literal["strict", "default", "permissive"]
 
-# ask 回调：(工具名, 展示串) -> "y"|"a"|"p"|"n"
-AskFn = Callable[[str, str], Awaitable[str]]
+# ask 通道：同步工厂返回单次 Future；UI 侧 set_result("y"|"a"|"p"|"n") 回传。
+# 取消竞态下由 UI 兜底给 pending future 送 "n"（DENY_ONCE），保证不泄漏。
+AskFn = Callable[[str, str], "asyncio.Future[str]"]
 
 
 @dataclass(frozen=True)
@@ -90,11 +92,12 @@ class PermissionEngine:
         if self.mode == "permissive":
             return Verdict("allow")
 
-        # L5 人在回路（default 模式）
+        # L5 人在回路（default 模式）：ask 工厂产 Future，await 等 UI 答复
         if ask is None:
             return Verdict("deny", "需用户确认但无交互通道")
         detail = arg or name
-        choice = (await ask(name, detail) or "n").strip().lower()
+        fut = ask(name, detail)
+        choice = ((await fut) or "n").strip().lower()
         if choice == "y":
             return Verdict("allow", "用户本次放行")
         if choice in ("a", "p"):

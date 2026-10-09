@@ -1,11 +1,19 @@
 """PermissionEngine 五层管线单测。"""
 
+import asyncio
 from pathlib import Path
 
 import pytest
 import yaml
 
 from mewcode.permission import PermissionEngine, Rule
+
+
+def _fut(ans):
+    """ask 工厂的 Future：预置答复结果。"""
+    f = asyncio.get_running_loop().create_future()
+    f.set_result(ans)
+    return f
 
 
 class FakeTool:
@@ -53,9 +61,9 @@ class TestModes:
         e = engine("strict", tmp_path)
         called = []
 
-        async def ask(n, d):
+        def ask(n, d):
             called.append(1)
-            return "y"
+            return _fut("y")
 
         v = await e.decide(CMD, {"command": "npm test"}, ask=ask)
         assert v.action == "deny" and not called  # strict 不弹窗
@@ -68,9 +76,9 @@ class TestModes:
     async def test_default_asks(self, tmp_path):
         e = engine("default", tmp_path)
 
-        async def ask(n, d):
+        def ask(n, d):
             assert n == "run_command" and "npm" in d
-            return "n"
+            return _fut("n")
 
         v = await e.decide(CMD, {"command": "npm test"}, ask=ask)
         assert v.action == "deny" and "拒绝" in v.reason
@@ -81,9 +89,9 @@ class TestHITL:
         e = engine("default", tmp_path)
         calls = []
 
-        async def ask(n, d):
+        def ask(n, d):
             calls.append(d)
-            return "y"
+            return _fut("y")
 
         await e.decide(CMD, {"command": "npm i"}, ask=ask)
         await e.decide(CMD, {"command": "npm i"}, ask=ask)
@@ -93,9 +101,9 @@ class TestHITL:
         e = engine("default", tmp_path)
         calls = []
 
-        async def ask(n, d):
+        def ask(n, d):
             calls.append(d)
-            return "a"
+            return _fut("a")
 
         await e.decide(CMD, {"command": "npm i"}, ask=ask)
         v = await e.decide(CMD, {"command": "npm i"}, ask=ask)
@@ -104,8 +112,8 @@ class TestHITL:
     async def test_p_persists_local_rules(self, tmp_path):
         e = engine("default", tmp_path)
 
-        async def ask(n, d):
-            return "p"
+        def ask(n, d):
+            return _fut("p")
 
         await e.decide(CMD, {"command": "npm i"}, ask=ask)
         f = tmp_path / ".mewcode" / "rules.local.yaml"
@@ -123,3 +131,16 @@ class TestHITL:
         e = engine("default", tmp_path)
         v = await e.decide(CMD, {"command": "x"}, ask=None)
         assert v.action == "deny"
+
+    async def test_future_channel_deferred(self, tmp_path):
+        """Future 通道：UI 稍后 set_result，decide 挂起等待后放行。"""
+        e = engine("default", tmp_path)
+        fut = asyncio.get_running_loop().create_future()
+
+        def ask(n, d):
+            return fut  # 未答复的 pending future
+
+        # 模拟 UI 稍后答复（不在 decide 调用栈内完成）
+        asyncio.get_running_loop().call_later(0.01, fut.set_result, "y")
+        v = await e.decide(CMD, {"command": "npm t"}, ask=ask)
+        assert v.action == "allow"
