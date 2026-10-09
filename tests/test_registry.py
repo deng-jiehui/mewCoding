@@ -160,6 +160,19 @@ async def test_plan_mode_blocks_non_readonly():
     assert blocked2.is_error and not confirm_called
 
 
+def test_default_tools_descriptions_carry_rules():
+    """双重强化：六个工具的 description 须含各自规则关键词。"""
+    from mewcode.tools import default_registry
+
+    specs = {s.name: s.description for s in default_registry().specs()}
+    assert "不要用 run_command" in specs["read_file"]
+    assert "必须先用 read_file" in specs["edit_file"]
+    assert "局部修改" in specs["write_file"] or "优先用 edit_file" in specs["write_file"]
+    assert "专用工具无法完成" in specs["run_command"]
+    assert "不要用 run_command" in specs["find_files"]
+    assert "不要用 run_command" in specs["search_code"]
+
+
 def test_truncate_lines():
     text = "\n".join(str(i) for i in range(3000))
     out = truncate(text, max_lines=100)

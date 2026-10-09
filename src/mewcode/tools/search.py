@@ -59,6 +59,7 @@ class FindFilesTool(Tool):
     description = (
         "按 glob 模式找文件（支持 ** 递归），返回相对路径列表。"
         "默认排除 .git/node_modules/.venv 等目录。"
+        "找文件首选本工具，不要用 run_command 执行 ls/dir/find。"
     )
     params_model = FindFilesParams
     read_only = True
@@ -93,6 +94,7 @@ class SearchCodeTool(Tool):
     description = (
         "按正则表达式搜索代码内容，返回 file:line: 内容 格式。"
         "可用 include 过滤文件名（glob）。默认排除 .git/node_modules/.venv 等。"
+        "搜索代码内容首选本工具，不要用 run_command 执行 grep/findstr。"
     )
     params_model = SearchCodeParams
     read_only = True

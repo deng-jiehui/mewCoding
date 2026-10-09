@@ -20,7 +20,9 @@ class RunCommandTool(Tool):
     name = "run_command"
     description = (
         "在工作目录执行 shell 命令，返回 exit code + stdout + stderr。"
-        "用于构建、测试、脚本等场景；命令执行前会向用户确认。"
+        "仅用于构建、测试、脚本等专用工具无法完成的操作；"
+        "读文件、找文件、搜代码请用 read_file / find_files / search_code。"
+        "命令执行前会向用户确认。"
     )
     params_model = RunCommandParams
     requires_confirmation = True

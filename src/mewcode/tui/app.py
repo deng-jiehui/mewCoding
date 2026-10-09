@@ -22,12 +22,14 @@ from mewcode.agent.events import (
     ThinkOut,
     ToolCallEnd,
     ToolCallStart,
+    UsageOut,
 )
 from mewcode.agent.loop import AgentLoop
 from mewcode.config import Config
 from mewcode.conversation import Conversation
-from mewcode.prompt import SYSTEM_PROMPT, render_banner
+from mewcode.prompt import render_banner
 from mewcode.providers.base import Provider, TextDelta, ThinkingDelta
+from mewcode.sysprompt import PlanModeReminder, build_system
 from mewcode.tools.base import ToolContext
 from mewcode.tools.registry import ToolRegistry
 from mewcode.tui.renderer import StreamRenderer, emit_line
@@ -41,11 +43,6 @@ _HELP = """\
   /exit    退出（同 /quit、Ctrl+D）
 
 流式输出中按 Esc 或 Ctrl+C 中断当前任务"""
-
-_PLAN_SUFFIX = (
-    "\n\n当前处于计划模式：你只能使用只读工具了解代码库，"
-    "不要修改任何文件、不要执行命令。输出一个分步实施计划供用户确认。"
-)
 
 _HISTORY_DIR = Path.home() / ".mewcode"
 
@@ -137,6 +134,28 @@ def _first_line(text: str, width: int = 120) -> str:
     return line if len(line) <= width else line[: width - 3] + "..."
 
 
+def _fmt_tokens(n: int | None) -> str:
+    if n is None:
+        return "?"
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def _usage_line(usage: dict | None) -> str:
+    """每轮用量摘要：in / out / 缓存读写（字段缺失则省略该项）。"""
+    u = usage or {}
+    parts = [
+        f"in {_fmt_tokens(u.get('input_tokens'))}",
+        f"out {_fmt_tokens(u.get('output_tokens'))}",
+    ]
+    if u.get("cache_read_input_tokens"):
+        parts.append(f"cache_read {_fmt_tokens(u['cache_read_input_tokens'])}")
+    if u.get("cache_creation_input_tokens"):
+        parts.append(
+            f"cache_write {_fmt_tokens(u['cache_creation_input_tokens'])}"
+        )
+    return " · ".join(parts)
+
+
 async def run_repl(
     config: Config, provider: Provider, registry: ToolRegistry
 ) -> int:
@@ -145,18 +164,17 @@ async def run_repl(
     emit_line("输入 /help 查看命令 · Esc/Ctrl+C 中断生成 · Ctrl+D 退出", "dim")
 
     _HISTORY_DIR.mkdir(parents=True, exist_ok=True)
-    plan_mode = False
+    plan_policy: PlanModeReminder | None = None
     session: PromptSession = PromptSession(
         history=FileHistory(_HISTORY_DIR / "history"),
         auto_suggest=AutoSuggestFromHistory(),
         bottom_toolbar=lambda: (
             f"{config.protocol} · {config.model}"
-            + (" · PLAN" if plan_mode else "")
+            + (" · PLAN" if plan_policy else "")
         ),
     )
     conv = Conversation()
     renderer = StreamRenderer()
-    base_system = config.system_prompt or SYSTEM_PROMPT
 
     # 确认 prompt 运行时暂停按键监听，避免 watcher 抢走 y/n 输入
     confirm_paused = threading.Event()
@@ -176,13 +194,17 @@ async def run_repl(
 
     async def ask(text: str) -> None:
         conv.add("user", text)
-        specs = registry.specs(read_only_only=plan_mode)
-        ctx.allow_read_only = plan_mode
-        system = base_system + (_PLAN_SUFFIX if plan_mode else "")
+        in_plan = plan_policy is not None
+        specs = registry.specs(read_only_only=in_plan)
+        ctx.allow_read_only = in_plan
         loop = AgentLoop(
-            provider, registry, ctx, max_iterations=config.max_iterations
+            provider,
+            registry,
+            ctx,
+            max_iterations=config.max_iterations,
+            reminder=plan_policy,
         )
-        agent = loop.run(conv, system=system, tools=specs)
+        agent = loop.run(conv, system=build_system(config), tools=specs)
         reason: str | None = None
 
         async def consume() -> None:
@@ -200,11 +222,13 @@ async def run_repl(
                         emit_line(f"  ✗ {_first_line(r.content)}", "warn")
                     else:
                         emit_line(f"  ✓ {r.content.count(chr(10)) + 1} 行", "dim")
+                elif isinstance(ev, UsageOut):
+                    emit_line(f"  · {_usage_line(ev.usage)}", "dim")
                 elif isinstance(ev, AgentError):
                     emit_line(f"错误：{ev.message}", "error")
                 elif isinstance(ev, AgentDone):
                     reason = ev.reason
-                # RoundStart / UsageOut 静默
+                # RoundStart 静默
 
         renderer.begin()
         task = asyncio.create_task(consume())
@@ -244,10 +268,10 @@ async def run_repl(
                 conv.clear()
                 emit_line("历史已清空", "dim")
             elif cmd == "/plan":
-                plan_mode = True
+                plan_policy = PlanModeReminder()
                 emit_line("已进入计划模式（只读工具）· /do 退出", "dim")
             elif cmd == "/do":
-                plan_mode = False
+                plan_policy = None
                 emit_line("已退出计划模式，恢复全部工具", "dim")
             elif cmd == "/help":
                 emit_line(_HELP)

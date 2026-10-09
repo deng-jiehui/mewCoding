@@ -30,6 +30,7 @@ class ReadFileTool(Tool):
     description = (
         "读取文本文件内容，带行号返回（cat -n 风格）。"
         "大文件用 offset/limit 分段读。"
+        "读取文件内容首选本工具，不要用 run_command 执行 cat/type 等命令。"
     )
     params_model = ReadFileParams
     read_only = True
@@ -86,6 +87,7 @@ class EditFileTool(Tool):
     description = (
         "按原文唯一匹配替换文件内容：old_string 必须在文件中恰好出现一次，"
         "否则报错让调用方补充上下文重试。"
+        "调用本工具前必须先用 read_file 读过该文件。"
     )
     params_model = EditFileParams
 
