@@ -32,8 +32,7 @@ class ReadFileTool(Tool):
         "大文件用 offset/limit 分段读。"
     )
     params_model = ReadFileParams
-    category = "read"
-    is_concurrency_safe = True
+    read_only = True
 
     async def run(
         self, ctx: ToolContext, path: str, offset: int = 1, limit: int | None = None
@@ -68,7 +67,6 @@ class WriteFileTool(Tool):
     name = "write_file"
     description = "写入文件（覆盖式），自动创建父目录。改已有文件请优先用 edit_file。"
     params_model = WriteFileParams
-    category = "write"
 
     async def run(self, ctx: ToolContext, path: str, content: str) -> ToolResult:
         p = _resolve(ctx, path)
@@ -90,7 +88,6 @@ class EditFileTool(Tool):
         "否则报错让调用方补充上下文重试。"
     )
     params_model = EditFileParams
-    category = "write"
 
     async def run(
         self, ctx: ToolContext, path: str, old_string: str, new_string: str

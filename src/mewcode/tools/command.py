@@ -23,7 +23,6 @@ class RunCommandTool(Tool):
         "用于构建、测试、脚本等场景；命令执行前会向用户确认。"
     )
     params_model = RunCommandParams
-    category = "execute"
     requires_confirmation = True
     # registry 硬超时兜底；实际超时由 run 内 wait_for（用 arguments.timeout）控制
     timeout = 610.0

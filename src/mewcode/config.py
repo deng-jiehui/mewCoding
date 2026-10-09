@@ -31,6 +31,7 @@ class Config:
     max_tokens: int = 8192
     system_prompt: str | None = None
     request_timeout: float = 120.0
+    max_iterations: int = 30  # Agent Loop 单轮任务最大迭代数
 
 
 def find_config_path(cli_path: str | None) -> Path:
@@ -44,6 +45,12 @@ def find_config_path(cli_path: str | None) -> Path:
             return p
     where = str(candidates[0]) if cli_path else f"./{_LOCAL_NAME} 或 {_HOME_PATH}"
     raise ConfigError(f"找不到配置文件：{where}")
+
+
+def _opt_int(raw: dict, key: str, default: int) -> int:
+    """可选整数字段：缺省用 default；显式给了就按值（含 0，交给业务校验）。"""
+    v = raw.get(key)
+    return default if v is None else int(v)
 
 
 def _expand_env(value: str) -> str:
@@ -89,10 +96,13 @@ def load_config(path: Path) -> Config:
                 str(raw["system_prompt"]) if raw.get("system_prompt") else None
             ),
             request_timeout=float(raw.get("request_timeout") or 120.0),
+            max_iterations=_opt_int(raw, "max_iterations", 30),
         )
     except (TypeError, ValueError) as e:
         raise ConfigError(f"配置数值字段非法: {e}") from e
 
+    if cfg.max_iterations <= 0:
+        raise ConfigError("max_iterations 必须为正整数")
     if cfg.thinking_budget < 0:
         raise ConfigError("thinking_budget 不能为负数")
     if cfg.thinking_budget and cfg.thinking_budget >= cfg.max_tokens:

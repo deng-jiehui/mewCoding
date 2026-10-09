@@ -61,8 +61,7 @@ class FindFilesTool(Tool):
         "默认排除 .git/node_modules/.venv 等目录。"
     )
     params_model = FindFilesParams
-    category = "read"
-    is_concurrency_safe = True
+    read_only = True
 
     async def run(
         self, ctx: ToolContext, pattern: str, path: str | None = None
@@ -96,8 +95,7 @@ class SearchCodeTool(Tool):
         "可用 include 过滤文件名（glob）。默认排除 .git/node_modules/.venv 等。"
     )
     params_model = SearchCodeParams
-    category = "read"
-    is_concurrency_safe = True
+    read_only = True
 
     async def run(
         self, ctx: ToolContext, pattern: str, path: str | None = None,

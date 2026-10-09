@@ -15,7 +15,8 @@ c = StreamCollector()
 outs = [c.feed(e) for e in [ThinkingDelta("t"), TextDelta("a"), TextDelta("b"),
                             ToolCallDone("id1", "read_file", {"path": "x"}),
                             Done("tool_use", {"in":1})]]
-# outs 依次是 ThinkOut/TextOut/TextOut/ToolCallStart/UsageOut
+# outs 依次是 ThinkOut/TextOut/TextOut/None/UsageOut
+# （ToolCallDone 只入 calls；ToolCallStart 由 _execute 在即将执行时发出）
 # collector.parts == ["a","b"]; calls 一条；done=True; usage 保留
 ```
 
@@ -101,8 +102,8 @@ class FakeProvider(Provider):
 
 | 任务 | 状态 |
 |------|------|
-| T1 事件+收集器 | ☐ |
-| T2 Loop+停止条件 | ☐ |
-| T3 分批执行 | ☐ |
-| T4 接线+PlanMode | ☐ |
+| T1 事件+收集器 | ☑ |
+| T2 Loop+停止条件 | ☑ |
+| T3 分批执行 | ☑ |
+| T4 接线+PlanMode | ☑ |
 | T5 端到端验收 | ☐ |

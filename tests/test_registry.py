@@ -39,6 +39,14 @@ class SlowTool(Tool):
         return ToolResult("done")
 
 
+class ReadOnlyTool(Tool):
+    name = "ro"
+    read_only = True
+
+    async def run(self, ctx):
+        return ToolResult("看了")
+
+
 class DangerTool(Tool):
     name = "danger"
     requires_confirmation = True
@@ -113,6 +121,43 @@ def test_specs():
     assert specs[0].name == "echo"
     assert "text" in specs[0].parameters["properties"]
     assert "text" in specs[0].parameters["required"]
+
+
+def test_specs_read_only_filter():
+    r = reg(EchoTool(), ReadOnlyTool())
+    assert [s.name for s in r.specs()] == ["echo", "ro"]
+    assert [s.name for s in r.specs(read_only_only=True)] == ["ro"]
+
+
+def test_is_read_only():
+    r = reg(EchoTool(), ReadOnlyTool())
+    assert r.is_read_only("ro") is True
+    assert r.is_read_only("echo") is False
+    assert r.is_read_only("ghost") is False  # 未知工具按非只读处理
+
+
+async def test_plan_mode_blocks_non_readonly():
+    ctx = ToolContext(cwd=Path.cwd(), allow_read_only=True)
+    r = reg(EchoTool(), ReadOnlyTool(), DangerTool())
+
+    blocked = await r.execute(ctx, "echo", {"text": "hi"})
+    assert blocked.is_error and "计划模式" in blocked.content
+
+    ok = await r.execute(ctx, "ro", {})
+    assert ok.content == "看了"
+
+    # 硬拦在 confirm 之前：需要确认的非只读工具不弹确认直接拒
+    confirm_called = []
+
+    async def spy(n, d):
+        confirm_called.append(n)
+        return True
+
+    ctx2 = ToolContext(
+        cwd=Path.cwd(), confirm=spy, allow_read_only=True
+    )
+    blocked2 = await r.execute(ctx2, "danger", {})
+    assert blocked2.is_error and not confirm_called
 
 
 def test_truncate_lines():

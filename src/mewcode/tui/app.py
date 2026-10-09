@@ -1,4 +1,4 @@
-"""异步 REPL 主循环：prompt → 斜杠命令 / 流式问答（含单轮工具闭环）。"""
+"""异步 REPL 主循环：prompt → 斜杠命令 / AgentLoop 事件消费。"""
 
 from __future__ import annotations
 
@@ -15,12 +15,19 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console
 
+from mewcode.agent.events import (
+    AgentDone,
+    AgentError,
+    TextOut,
+    ThinkOut,
+    ToolCallEnd,
+    ToolCallStart,
+)
+from mewcode.agent.loop import AgentLoop
 from mewcode.config import Config
 from mewcode.conversation import Conversation
-from mewcode.errors import ProviderError
 from mewcode.prompt import SYSTEM_PROMPT, render_banner
-from mewcode.providers.base import Done, Provider, TextDelta, ToolCallDone
-from mewcode.providers.base import ToolResultBlock
+from mewcode.providers.base import Provider, TextDelta, ThinkingDelta
 from mewcode.tools.base import ToolContext
 from mewcode.tools.registry import ToolRegistry
 from mewcode.tui.renderer import StreamRenderer, emit_line
@@ -29,9 +36,16 @@ _HELP = """\
 可用命令：
   /help    显示本帮助
   /clear   清空对话历史
+  /plan    进入计划模式（只读工具，先出方案）
+  /do      退出计划模式，恢复全部工具
   /exit    退出（同 /quit、Ctrl+D）
 
-流式输出中按 Esc 或 Ctrl+C 中断当前生成"""
+流式输出中按 Esc 或 Ctrl+C 中断当前任务"""
+
+_PLAN_SUFFIX = (
+    "\n\n当前处于计划模式：你只能使用只读工具了解代码库，"
+    "不要修改任何文件、不要执行命令。输出一个分步实施计划供用户确认。"
+)
 
 _HISTORY_DIR = Path.home() / ".mewcode"
 
@@ -40,11 +54,13 @@ class _KeyWatcher:
     """流式期间监听 Esc 按键 → cancel 当前任务。
 
     守护线程以 cbreak/kbhit 方式读单字符；Ctrl+C 走 KeyboardInterrupt 主路径，
-    此处顺带捕获 \x03 兜底。终端不支持时静默退化（Ctrl+C 依然可用）。
+    此处顺带捕获 \\x03 兜底。终端不支持时静默退化（Ctrl+C 依然可用）。
+    paused 期间（如工具确认 prompt 在跑）不抢输入。
     """
 
-    def __init__(self, task: asyncio.Task) -> None:
+    def __init__(self, task: asyncio.Task, paused: threading.Event) -> None:
         self._task = task
+        self._paused = paused
         self._stop = threading.Event()
         self._fd: int | None = None
         self._old_attrs = None
@@ -76,11 +92,16 @@ class _KeyWatcher:
             termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old_attrs)
         return False
 
+    def _should_cancel(self) -> bool:
+        return not self._stop.is_set() and not self._paused.is_set()
+
     def _run_nt(self) -> None:
         import msvcrt
 
         while not self._stop.is_set() and not self._task.done():
-            if msvcrt.kbhit():
+            if self._paused.is_set():
+                time.sleep(0.05)
+            elif msvcrt.kbhit():
                 if msvcrt.getwch() in ("\x1b", "\x03"):
                     self._task.cancel()
                     return
@@ -91,13 +112,16 @@ class _KeyWatcher:
         import select
 
         while not self._stop.is_set() and not self._task.done():
+            if self._paused.is_set():
+                time.sleep(0.05)
+                continue
             r, _, _ = select.select([self._fd], [], [], 0.05)
             if r and os.read(self._fd, 1) in (b"\x1b", b"\x03"):
                 self._task.cancel()
                 return
 
 
-def _arg_summary(call: ToolCallDone, width: int = 40) -> str:
+def _arg_summary(call: ToolCallStart, width: int = 40) -> str:
     """工具参数摘要：取第一个参数值截断展示。"""
     if not call.input:
         return ""
@@ -121,46 +145,70 @@ async def run_repl(
     emit_line("输入 /help 查看命令 · Esc/Ctrl+C 中断生成 · Ctrl+D 退出", "dim")
 
     _HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+    plan_mode = False
     session: PromptSession = PromptSession(
         history=FileHistory(_HISTORY_DIR / "history"),
         auto_suggest=AutoSuggestFromHistory(),
-        bottom_toolbar=f"{config.protocol} · {config.model}",
+        bottom_toolbar=lambda: (
+            f"{config.protocol} · {config.model}"
+            + (" · PLAN" if plan_mode else "")
+        ),
     )
     conv = Conversation()
     renderer = StreamRenderer()
-    system = config.system_prompt or SYSTEM_PROMPT
-    specs = registry.specs()
+    base_system = config.system_prompt or SYSTEM_PROMPT
+
+    # 确认 prompt 运行时暂停按键监听，避免 watcher 抢走 y/n 输入
+    confirm_paused = threading.Event()
 
     async def confirm(name: str, detail: str) -> bool:
-        """副作用工具执行前确认（在执行阶段调用，此时无 patch_stdout 干扰）。"""
+        """副作用工具执行前确认。"""
+        confirm_paused.set()
         try:
             ans = await session.prompt_async(f'执行 {name}: "{detail}" ? [y/N] ')
         except (EOFError, KeyboardInterrupt):
             return False
+        finally:
+            confirm_paused.clear()
         return ans.strip().lower() == "y"
 
     ctx = ToolContext(cwd=Path.cwd(), confirm=confirm)
 
-    async def _stream_once() -> tuple[list[str], list[ToolCallDone], bool]:
-        """发起一次流式请求，返回 (正文片段, 工具调用, 是否正常完成)。"""
-        parts: list[str] = []
-        calls: list[ToolCallDone] = []
-        done = False
+    async def ask(text: str) -> None:
+        conv.add("user", text)
+        specs = registry.specs(read_only_only=plan_mode)
+        ctx.allow_read_only = plan_mode
+        system = base_system + (_PLAN_SUFFIX if plan_mode else "")
+        loop = AgentLoop(
+            provider, registry, ctx, max_iterations=config.max_iterations
+        )
+        agent = loop.run(conv, system=system, tools=specs)
+        reason: str | None = None
 
         async def consume() -> None:
-            nonlocal done
-            stream = provider.stream(conv.messages, system=system, tools=specs)
-            async for ev in stream:
-                renderer.feed(ev)
-                if isinstance(ev, TextDelta):
-                    parts.append(ev.text)
-                elif isinstance(ev, ToolCallDone):
-                    calls.append(ev)
-                elif isinstance(ev, Done):
-                    done = True
+            nonlocal reason
+            async for ev in agent:
+                if isinstance(ev, TextOut):
+                    renderer.feed(TextDelta(ev.text))
+                elif isinstance(ev, ThinkOut):
+                    renderer.feed(ThinkingDelta(ev.text))
+                elif isinstance(ev, ToolCallStart):
+                    emit_line(f"▸ {ev.name}({_arg_summary(ev)})", "dim")
+                elif isinstance(ev, ToolCallEnd):
+                    r = ev.result
+                    if r.is_error:
+                        emit_line(f"  ✗ {_first_line(r.content)}", "warn")
+                    else:
+                        emit_line(f"  ✓ {r.content.count(chr(10)) + 1} 行", "dim")
+                elif isinstance(ev, AgentError):
+                    emit_line(f"错误：{ev.message}", "error")
+                elif isinstance(ev, AgentDone):
+                    reason = ev.reason
+                # RoundStart / UsageOut 静默
 
+        renderer.begin()
         task = asyncio.create_task(consume())
-        with patch_stdout(), _KeyWatcher(task):
+        with patch_stdout(), _KeyWatcher(task, confirm_paused):
             try:
                 await task
             except asyncio.CancelledError:
@@ -170,53 +218,11 @@ async def run_repl(
                 emit_line("── 已取消 ──", "dim")
             finally:
                 renderer.end()
-        return parts, calls, done
 
-    async def ask(text: str) -> None:
-        conv.add("user", text)
-
-        # 第一轮：模型答复或发起工具调用
-        renderer.begin()
-        try:
-            parts, calls, done = await _stream_once()
-        except ProviderError as e:
-            emit_line(f"错误：{e}", "error")
-            renderer.end()
-            return
-        if not done:
-            return  # 中断：半截不入历史，user 消息保留（spec §6）
-        conv.add_assistant("".join(parts), calls)
-        if not calls:
-            return  # 纯文本答复，结束
-
-        # 工具执行阶段（不在 patch_stdout 内，confirm 可直接弹 prompt）
-        results: list[ToolResultBlock] = []
-        for call in calls:
-            emit_line(f"▸ {call.name}({_arg_summary(call)})", "dim")
-            try:
-                r = await registry.execute(ctx, call.name, call.input or {})
-            except (asyncio.CancelledError, KeyboardInterrupt):
-                emit_line("  ── 已取消 ──", "dim")
-                return
-            if r.is_error:
-                emit_line(f"  ✗ {_first_line(r.content)}", "warn")
-            else:
-                emit_line(f"  ✓ {r.content.count(chr(10)) + 1} 行", "dim")
-            results.append(ToolResultBlock(call.id, r.content, r.is_error))
-        conv.add_tool_results(results)
-
-        # 第二轮：模型基于工具结果给出答复
-        renderer.begin()
-        try:
-            parts2, calls2, done2 = await _stream_once()
-        except ProviderError as e:
-            emit_line(f"错误：{e}", "error")
-            renderer.end()
-            return
-        if calls2:
-            emit_line("（检测到连环调用，Phase 3 支持）", "dim")
-        if done2:
-            conv.add("assistant", "".join(parts2))
+        if reason == "max_iterations":
+            emit_line("⚠ 已达迭代上限，任务未完成", "warn")
+        elif reason == "unknown_tool":
+            emit_line("⚠ 模型连续调用了未知工具，已停止", "warn")
 
     while True:
         try:
@@ -237,6 +243,12 @@ async def run_repl(
             elif cmd == "/clear":
                 conv.clear()
                 emit_line("历史已清空", "dim")
+            elif cmd == "/plan":
+                plan_mode = True
+                emit_line("已进入计划模式（只读工具）· /do 退出", "dim")
+            elif cmd == "/do":
+                plan_mode = False
+                emit_line("已退出计划模式，恢复全部工具", "dim")
             elif cmd == "/help":
                 emit_line(_HELP)
             else:

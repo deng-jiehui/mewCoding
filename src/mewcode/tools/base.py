@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Literal
+from typing import Awaitable, Callable
 
 from pydantic import BaseModel
 
@@ -13,9 +13,6 @@ from mewcode.providers.base import ToolSpec
 
 # 确认回调：(工具名, 给人看的展示串) -> 是否允许执行
 ConfirmFn = Callable[[str, str], Awaitable[bool]]
-
-# 工具分类：read 只读 / write 写文件 / execute 执行命令（权限策略消费此字段）
-ToolCategory = Literal["read", "write", "execute"]
 
 
 class _NoParams(BaseModel):
@@ -36,6 +33,7 @@ class ToolResult:
 class ToolContext:
     cwd: Path  # 工作目录（启动目录）
     confirm: ConfirmFn | None = None
+    allow_read_only: bool = False  # True 时拒绝一切非 read_only 工具（Plan Mode）
 
 
 class Tool(ABC):
@@ -49,9 +47,8 @@ class Tool(ABC):
     # 参数模型：pydantic 生成 JSON Schema 并校验入参
     params_model: type[BaseModel] = _NoParams
 
-    # ---- 元信息字段（策略标注，供后续阶段消费）----
-    category: ToolCategory = "read"       # read / write / execute
-    is_concurrency_safe: bool = False     # 可与其他工具并行执行（Phase 3+）
+    # ---- 元信息字段（策略标注）----
+    read_only: bool = False               # 只读工具：可并发执行 + Plan Mode 放行
     is_system_tool: bool = False          # 框架内部工具（如未来的 todo）
     should_defer: bool = False            # 延迟加载：不随默认 tools 列表下发
 

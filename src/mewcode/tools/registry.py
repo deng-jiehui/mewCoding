@@ -41,8 +41,18 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
-    def specs(self) -> list[ToolSpec]:
-        return [t.spec() for t in self._tools.values()]
+    def specs(self, read_only_only: bool = False) -> list[ToolSpec]:
+        """工具描述列表（保注册顺序）。read_only_only=True 只导出只读工具（Plan Mode）。"""
+        return [
+            t.spec()
+            for t in self._tools.values()
+            if not read_only_only or t.read_only
+        ]
+
+    def is_read_only(self, name: str) -> bool:
+        """分批判定；未知工具返回 False（按非只读串行处理）。"""
+        tool = self._tools.get(name)
+        return bool(tool and tool.read_only)
 
     @staticmethod
     def _fmt_errors(e: ValidationError) -> str:
@@ -59,6 +69,12 @@ class ToolRegistry:
         if tool is None:
             known = ", ".join(sorted(self._tools)) or "（无）"
             return ToolResult(f"未知工具: {name}。可用工具: {known}", is_error=True)
+
+        # 先判未知工具（让模型自我纠正），再判权限
+        if ctx.allow_read_only and not tool.read_only:
+            return ToolResult(
+                f"计划模式下不允许执行非只读工具: {name}", is_error=True
+            )
 
         try:
             args = tool.params_model.model_validate(arguments or {})

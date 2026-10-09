@@ -14,3 +14,4 @@ api_key: ${ANTHROPIC_API_KEY}          # 支持 ${ENV_VAR} 展开，也可直接
 # max_tokens: 8192                     # 默认 8192
 # system_prompt: "你是一个编程助手"     # 未配置时用内置默认提示词
 # request_timeout: 120                 # 请求超时秒数，默认 120
+# max_iterations: 30                   # Agent Loop 单任务最大迭代数，默认 30
