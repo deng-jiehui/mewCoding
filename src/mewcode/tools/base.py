@@ -46,8 +46,9 @@ class Tool(ABC):
 
     name: str = ""
     description: str = ""
-    # 参数模型：pydantic 生成 JSON Schema 并校验入参
-    params_model: type[BaseModel] = _NoParams
+    # 参数模型：pydantic 生成 JSON Schema 并校验入参；
+    # None = 跳过本地校验（如 MCP 远端 schema，原始 arguments 直传 run）
+    params_model: type[BaseModel] | None = _NoParams
 
     # ---- 元信息字段（策略标注）----
     read_only: bool = False               # 只读工具：可并发执行 + Plan Mode 放行
@@ -55,6 +56,12 @@ class Tool(ABC):
     should_defer: bool = False            # 延迟加载：不随默认 tools 列表下发
     # 沙箱路径参数名：None = 不走路径沙箱（如 run_command 命令不可静态判定）
     sandbox_path_param: str | None = "path"
+
+    def rule_arg(self, arguments: dict) -> str | None:
+        """权限规则匹配值：默认取沙箱路径参数；无则 None（仅 tool(*) 命中）。"""
+        param = self.sandbox_path_param
+        v = arguments.get(param) if param else None
+        return None if v is None else str(v)
 
     # ---- 行为字段 ----
     timeout: float = 60.0                 # registry.execute 的硬超时（秒）

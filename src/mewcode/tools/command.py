@@ -27,6 +27,11 @@ class RunCommandTool(Tool):
     params_model = RunCommandParams
     # 命令内路径无法静态判定，不走路径沙箱（黑名单/规则/ask 兜底）
     sandbox_path_param = None
+
+    def rule_arg(self, arguments: dict) -> str | None:
+        """规则匹配值取 command 整串。"""
+        v = arguments.get("command")
+        return None if v is None else str(v)
     # registry 硬超时兜底；实际超时由 run 内 wait_for（用 arguments.timeout）控制
     timeout = 610.0
 

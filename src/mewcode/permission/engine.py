@@ -30,16 +30,6 @@ class Verdict:
     reason: str = ""
 
 
-def _arg_value(tool, arguments: dict) -> str | None:
-    """规则匹配目标值：run_command 用 command，文件类用 path。"""
-    if tool.name == "run_command":
-        v = arguments.get("command")
-    else:
-        param = getattr(tool, "sandbox_path_param", None)
-        v = arguments.get(param) if param else None
-    return None if v is None else str(v)
-
-
 class PermissionEngine:
     def __init__(self, cwd: Path, mode: PermissionMode = "default") -> None:
         self.cwd = Path(cwd)
@@ -81,7 +71,7 @@ class PermissionEngine:
                 return Verdict("deny", f"沙箱: {reason}")
 
         # L3 规则（首命中即返回）
-        arg = _arg_value(tool, arguments)
+        arg = tool.rule_arg(arguments)
         hit = self.rules.decide(name, arg, path_style=path_param is not None)
         if hit:
             return Verdict(hit[0], hit[1])

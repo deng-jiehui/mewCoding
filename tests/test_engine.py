@@ -21,6 +21,15 @@ class FakeTool:
         self.name = name
         self.sandbox_path_param = sandbox_path_param
 
+    def rule_arg(self, arguments):
+        # 镜像 Tool.rule_arg/run_command 语义：run_command 取 command
+        param = (
+            "command" if self.name == "run_command"
+            else self.sandbox_path_param
+        )
+        v = arguments.get(param) if param else None
+        return None if v is None else str(v)
+
 
 CMD = FakeTool("run_command", sandbox_path_param=None)
 READ = FakeTool("read_file")

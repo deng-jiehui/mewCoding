@@ -70,10 +70,18 @@ class ToolRegistry:
             known = ", ".join(sorted(self._tools)) or "（无）"
             return ToolResult(f"未知工具: {name}。可用工具: {known}", is_error=True)
 
-        try:
-            args = tool.params_model.model_validate(arguments or {})
-        except ValidationError as e:
-            return ToolResult(f"参数校验失败: {self._fmt_errors(e)}", is_error=True)
+        if tool.params_model is None:
+            # 远端 schema 工具（MCP）：跳过本地校验，原始参数直传
+            args = None
+            raw = arguments or {}
+        else:
+            try:
+                args = tool.params_model.model_validate(arguments or {})
+            except ValidationError as e:
+                return ToolResult(
+                    f"参数校验失败: {self._fmt_errors(e)}", is_error=True
+                )
+            raw = args.model_dump()
 
         # plan 模式只读硬拦（先于权限管线，参数已校验才有值可查）
         if ctx.allow_read_only and not tool.read_only:
@@ -84,15 +92,18 @@ class ToolRegistry:
         # 权限管线：黑名单 → 沙箱 → 规则 → 模式 → 人在回路
         if ctx.permission is not None:
             verdict = await ctx.permission.decide(
-                tool, args.model_dump(), ctx.permission_ask
+                tool, raw, ctx.permission_ask
             )
             if verdict.action == "deny":
                 return ToolResult(f"权限拒绝: {verdict.reason}", is_error=True)
 
         try:
-            result = await asyncio.wait_for(
-                tool.run(ctx, **args.model_dump()), timeout=tool.timeout
+            call = (
+                tool.run(ctx, arguments=raw)
+                if tool.params_model is None
+                else tool.run(ctx, **raw)
             )
+            result = await asyncio.wait_for(call, timeout=tool.timeout)
         except (asyncio.TimeoutError, TimeoutError):
             return ToolResult(f"执行超时（{tool.timeout:.0f}s）", is_error=True)
         except asyncio.CancelledError:
