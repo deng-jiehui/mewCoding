@@ -44,11 +44,36 @@ def main() -> None:
     for w in warnings:
         stderr.print(f"[yellow]规则文件警告：{w}[/]")
 
+    # MCP：用户级 + 项目级两层合并（同名项目覆盖用户）
+    from mewcode.mcp import connect_all, load_mcp_servers
+
+    mcp_servers, mcp_warnings = load_mcp_servers(
+        project=Path(args.config)
+        if args.config
+        else cwd / "mewcode.yaml",
+        user=Path.home() / ".mewcode" / "config.yaml",
+    )
+    for w in mcp_warnings:
+        stderr.print(f"[yellow]mcp 配置警告：{w}[/]")
+
     # 延迟导入：--version 等轻量路径不加载 TUI 依赖
     from mewcode.tui.app import run_repl
 
+    async def _run() -> int:
+        manager = await connect_all(mcp_servers, registry)
+        for w in manager.warnings:
+            stderr.print(f"[yellow]{w}[/]")
+        for name, h in manager.handles.items():
+            stderr.print(
+                f"[dim]mcp: {name} ✓ {len(h.tools)} tools[/]"
+            )
+        try:
+            return await run_repl(cfg, provider, registry, permission)
+        finally:
+            await manager.aclose()
+
     try:
-        code = asyncio.run(run_repl(cfg, provider, registry, permission))
+        code = asyncio.run(_run())
     except KeyboardInterrupt:
         code = 130
     sys.exit(code)

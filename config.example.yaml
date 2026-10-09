@@ -17,3 +17,19 @@ api_key: ${ANTHROPIC_API_KEY}          # 支持 ${ENV_VAR} 展开，也可直接
 # max_iterations: 30                   # Agent Loop 单任务最大迭代数，默认 30
 # cache_prompt: true                   # anthropic 打 cache_control 断点（默认开，调试可关）
 # permission_mode: default             # 权限模式：strict | default | permissive（默认 default）
+
+# ===== MCP Server（可选）=====
+# 两层合并：~/.mewcode/config.yaml 铺底，本文件同名条目覆盖。
+# env / headers 的值支持 ${VAR} 展开；变量缺失时警告并展开为空串。
+# mcp_servers:
+#   fs:                                  # stdio：本地子进程
+#     command: npx
+#     args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+#     env:
+#       API_KEY: "${FS_API_KEY}"
+#   api:                                 # http：Streamable HTTP
+#     type: http                         # 显式 type；缺省按有无 command/url 推断
+#     url: "https://mcp.example.com/rpc"
+#     headers:
+#       Authorization: "Bearer ${MCP_TOKEN}"
+#     timeout: 120                       # tools/call 超时秒数，默认 60
