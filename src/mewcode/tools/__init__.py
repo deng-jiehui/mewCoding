@@ -1,13 +1,12 @@
 """工具系统公共符号与默认注册中心。"""
 
-from mewcode.tools.base import ConfirmFn, Tool, ToolContext, ToolResult
+from mewcode.tools.base import Tool, ToolContext, ToolResult
 from mewcode.tools.command import RunCommandTool
 from mewcode.tools.file_tools import EditFileTool, ReadFileTool, WriteFileTool
 from mewcode.tools.registry import MAX_BYTES, MAX_LINES, ToolRegistry, truncate
 from mewcode.tools.search import FindFilesTool, SearchCodeTool
 
 __all__ = [
-    "ConfirmFn",
     "Tool",
     "ToolContext",
     "ToolResult",

@@ -7,3 +7,4 @@ history
 .pytest_cache/
 dist/
 build/
+.mewcode/rules.local.yaml

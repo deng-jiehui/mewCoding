@@ -48,18 +48,16 @@ class ReadOnlyTool(Tool):
 
 
 class DangerTool(Tool):
-    name = "danger"
-    requires_confirmation = True
+    """非只读工具（read_only=False）：plan 模式硬拦用例用。"""
 
-    def confirm_text(self, arguments):
-        return "危险操作"
+    name = "danger"
 
     async def run(self, ctx):
         return ToolResult("执行了")
 
 
-def ctx_with(confirm=None):
-    return ToolContext(cwd=Path.cwd(), confirm=confirm)
+def ctx_with(**kw):
+    return ToolContext(cwd=Path.cwd(), **kw)
 
 
 def reg(*tools):
@@ -94,26 +92,32 @@ async def test_timeout():
     assert r.is_error and "超时" in r.content
 
 
-async def test_confirm_reject_and_accept():
-    r = reg(DangerTool())
+async def test_permission_deny_short_circuits():
+    """权限引擎 deny → ToolResult is_error，run() 不被调用。"""
+    from mewcode.permission import PermissionEngine
 
-    async def no(n, d):
-        return False
-
-    r1 = await r.execute(ctx_with(confirm=no), "danger", {})
-    assert r1.is_error and "拒绝" in r1.content
-
-    async def yes(n, d):
-        assert d == "危险操作"
-        return True
-
-    r2 = await r.execute(ctx_with(confirm=yes), "danger", {})
-    assert not r2.is_error and r2.content == "执行了"
+    e = PermissionEngine(Path.cwd(), mode="strict")
+    r = await reg(EchoTool()).execute(
+        ctx_with(permission=e), "echo", {"text": "hi"}
+    )
+    assert r.is_error and "权限拒绝" in r.content
 
 
-async def test_no_confirm_callback_means_deny():
-    r = await reg(DangerTool()).execute(ctx_with(confirm=None), "danger", {})
-    assert r.is_error
+async def test_permission_allow_runs():
+    from mewcode.permission import PermissionEngine, Rule
+
+    e = PermissionEngine(Path.cwd(), mode="strict")
+    e.rules.add_session(Rule("allow", "echo", "*", "session"))
+    r = await reg(EchoTool()).execute(
+        ctx_with(permission=e), "echo", {"text": "hi"}
+    )
+    assert r.content == "echo:hi"
+
+
+async def test_permission_none_bypasses():
+    """ctx.permission=None → 权限管线关闭，直接跑。"""
+    r = await reg(EchoTool()).execute(ctx_with(), "echo", {"text": "hi"})
+    assert r.content == "echo:hi"
 
 
 def test_specs():
@@ -146,18 +150,18 @@ async def test_plan_mode_blocks_non_readonly():
     ok = await r.execute(ctx, "ro", {})
     assert ok.content == "看了"
 
-    # 硬拦在 confirm 之前：需要确认的非只读工具不弹确认直接拒
-    confirm_called = []
+    # 硬拦在权限管线之前：非只读工具不会触达 ask 回调
+    ask_called = []
 
     async def spy(n, d):
-        confirm_called.append(n)
-        return True
+        ask_called.append(n)
+        return "y"
 
     ctx2 = ToolContext(
-        cwd=Path.cwd(), confirm=spy, allow_read_only=True
+        cwd=Path.cwd(), permission_ask=spy, allow_read_only=True
     )
     blocked2 = await r.execute(ctx2, "danger", {})
-    assert blocked2.is_error and not confirm_called
+    assert blocked2.is_error and not ask_called
 
 
 def test_default_tools_descriptions_carry_rules():

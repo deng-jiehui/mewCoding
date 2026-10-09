@@ -27,6 +27,7 @@ from mewcode.agent.events import (
 from mewcode.agent.loop import AgentLoop
 from mewcode.config import Config
 from mewcode.conversation import Conversation
+from mewcode.permission import PermissionEngine
 from mewcode.prompt import render_banner
 from mewcode.providers.base import Provider, TextDelta, ThinkingDelta
 from mewcode.sysprompt import PlanModeReminder, build_system
@@ -40,6 +41,7 @@ _HELP = """\
   /clear   清空对话历史
   /plan    进入计划模式（只读工具，先出方案）
   /do      退出计划模式，恢复全部工具
+  /mode    查看或切换权限模式（strict | default | permissive）
   /exit    退出（同 /quit、Ctrl+D）
 
 流式输出中按 Esc 或 Ctrl+C 中断当前任务"""
@@ -157,7 +159,10 @@ def _usage_line(usage: dict | None) -> str:
 
 
 async def run_repl(
-    config: Config, provider: Provider, registry: ToolRegistry
+    config: Config,
+    provider: Provider,
+    registry: ToolRegistry,
+    permission: PermissionEngine,
 ) -> int:
     console = Console()
     render_banner(console, protocol=config.protocol, model=config.model)
@@ -171,26 +176,32 @@ async def run_repl(
         bottom_toolbar=lambda: (
             f"{config.protocol} · {config.model}"
             + (" · PLAN" if plan_policy else "")
+            + ("" if permission.mode == "default" else f" · {permission.mode}")
         ),
     )
     conv = Conversation()
     renderer = StreamRenderer()
 
-    # 确认 prompt 运行时暂停按键监听，避免 watcher 抢走 y/n 输入
-    confirm_paused = threading.Event()
+    # 权限确认 prompt 运行时暂停按键监听，避免 watcher 抢走选择输入
+    ask_paused = threading.Event()
 
-    async def confirm(name: str, detail: str) -> bool:
-        """副作用工具执行前确认。"""
-        confirm_paused.set()
+    async def permission_ask(name: str, detail: str) -> str:
+        """人在回路弹窗：返回 y/a/p/n。"""
+        ask_paused.set()
         try:
-            ans = await session.prompt_async(f'执行 {name}: "{detail}" ? [y/N] ')
+            ans = await session.prompt_async(
+                f'权限确认 ▸ {name}("{detail}")\n'
+                "[y] 本次 / [a] 本会话 / [p] 永久 / [n] 拒绝: "
+            )
         except (EOFError, KeyboardInterrupt):
-            return False
+            return "n"
         finally:
-            confirm_paused.clear()
-        return ans.strip().lower() == "y"
+            ask_paused.clear()
+        return ans.strip().lower() or "n"
 
-    ctx = ToolContext(cwd=Path.cwd(), confirm=confirm)
+    ctx = ToolContext(
+        cwd=Path.cwd(), permission=permission, permission_ask=permission_ask
+    )
 
     async def ask(text: str) -> None:
         conv.add("user", text)
@@ -232,7 +243,7 @@ async def run_repl(
 
         renderer.begin()
         task = asyncio.create_task(consume())
-        with patch_stdout(), _KeyWatcher(task, confirm_paused):
+        with patch_stdout(), _KeyWatcher(task, ask_paused):
             try:
                 await task
             except asyncio.CancelledError:
@@ -273,6 +284,17 @@ async def run_repl(
             elif cmd == "/do":
                 plan_policy = None
                 emit_line("已退出计划模式，恢复全部工具", "dim")
+            elif cmd == "/mode" or cmd.startswith("/mode "):
+                parts = cmd.split()
+                if len(parts) == 1:
+                    emit_line(f"当前权限模式: {permission.mode}", "dim")
+                elif parts[1] in ("strict", "default", "permissive"):
+                    permission.mode = parts[1]
+                    emit_line(f"权限模式已切换为 {parts[1]}", "dim")
+                else:
+                    emit_line(
+                        "用法: /mode strict|default|permissive", "warn"
+                    )
             elif cmd == "/help":
                 emit_line(_HELP)
             else:

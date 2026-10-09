@@ -25,12 +25,10 @@ class RunCommandTool(Tool):
         "命令执行前会向用户确认。"
     )
     params_model = RunCommandParams
-    requires_confirmation = True
+    # 命令内路径无法静态判定，不走路径沙箱（黑名单/规则/ask 兜底）
+    sandbox_path_param = None
     # registry 硬超时兜底；实际超时由 run 内 wait_for（用 arguments.timeout）控制
     timeout = 610.0
-
-    def confirm_text(self, arguments: dict) -> str:
-        return str(arguments.get("command", ""))
 
     async def run(
         self, ctx: ToolContext, command: str, timeout: int = 60

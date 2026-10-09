@@ -49,7 +49,6 @@ async def test_cwd(ctx, tmp_path):
     assert str(tmp_path) in r.content.replace("\\", "\\") or tmp_path.name in r.content
 
 
-def test_confirm_text_is_command():
-    t = RunCommandTool()
-    assert t.requires_confirmation
-    assert t.confirm_text({"command": "rm -rf x"}) == "rm -rf x"
+def test_run_command_exits_sandbox():
+    """run_command 不走路径沙箱（命令内路径无法静态判定）。"""
+    assert RunCommandTool().sandbox_path_param is None

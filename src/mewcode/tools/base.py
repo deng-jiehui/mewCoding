@@ -5,14 +5,14 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
 from mewcode.providers.base import ToolSpec
 
-# 确认回调：(工具名, 给人看的展示串) -> 是否允许执行
-ConfirmFn = Callable[[str, str], Awaitable[bool]]
+if TYPE_CHECKING:
+    from mewcode.permission.engine import AskFn, PermissionEngine
 
 
 class _NoParams(BaseModel):
@@ -32,8 +32,10 @@ class ToolResult:
 @dataclass
 class ToolContext:
     cwd: Path  # 工作目录（启动目录）
-    confirm: ConfirmFn | None = None
     allow_read_only: bool = False  # True 时拒绝一切非 read_only 工具（Plan Mode）
+    # 权限系统（Phase 5）：None = 不启用权限管线（测试/极简场景全放行）
+    permission: "PermissionEngine | None" = None
+    permission_ask: "AskFn | None" = None
 
 
 class Tool(ABC):
@@ -51,19 +53,16 @@ class Tool(ABC):
     read_only: bool = False               # 只读工具：可并发执行 + Plan Mode 放行
     is_system_tool: bool = False          # 框架内部工具（如未来的 todo）
     should_defer: bool = False            # 延迟加载：不随默认 tools 列表下发
+    # 沙箱路径参数名：None = 不走路径沙箱（如 run_command 命令不可静态判定）
+    sandbox_path_param: str | None = "path"
 
     # ---- 行为字段 ----
-    requires_confirmation: bool = False   # 执行前需用户确认（如 run_command）
     timeout: float = 60.0                 # registry.execute 的硬超时（秒）
 
     @property
     def parameters(self) -> dict:
         """JSON Schema object（由 params_model 自动生成）。"""
         return self.params_model.model_json_schema()
-
-    def confirm_text(self, arguments: dict) -> str:
-        """生成给用户看的确认内容，默认工具名。"""
-        return self.name
 
     @abstractmethod
     async def run(self, ctx: ToolContext, **kwargs) -> ToolResult:

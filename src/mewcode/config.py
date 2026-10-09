@@ -33,6 +33,7 @@ class Config:
     request_timeout: float = 120.0
     max_iterations: int = 30  # Agent Loop 单轮任务最大迭代数
     cache_prompt: bool = True  # anthropic 打 cache_control 断点；调试用
+    permission_mode: str = "default"  # strict | default | permissive
 
 
 def find_config_path(cli_path: str | None) -> Path:
@@ -105,12 +106,18 @@ def load_config(path: Path) -> Config:
             request_timeout=float(raw.get("request_timeout") or 120.0),
             max_iterations=_opt_int(raw, "max_iterations", 30),
             cache_prompt=_opt_bool(raw, "cache_prompt", True),
+            permission_mode=str(raw.get("permission_mode") or "default"),
         )
     except (TypeError, ValueError) as e:
         raise ConfigError(f"配置数值字段非法: {e}") from e
 
     if cfg.max_iterations <= 0:
         raise ConfigError("max_iterations 必须为正整数")
+    if cfg.permission_mode not in ("strict", "default", "permissive"):
+        raise ConfigError(
+            f"permission_mode 非法: {cfg.permission_mode}"
+            "（可选 strict | default | permissive）"
+        )
     if cfg.thinking_budget < 0:
         raise ConfigError("thinking_budget 不能为负数")
     if cfg.thinking_budget and cfg.thinking_budget >= cfg.max_tokens:

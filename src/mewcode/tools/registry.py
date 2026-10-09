@@ -1,4 +1,4 @@
-"""工具注册中心：登记、查找、统一执行入口（校验/确认/超时/异常兜底/截断）。"""
+"""工具注册中心：登记、查找、统一执行入口（校验/权限/超时/异常兜底/截断）。"""
 
 from __future__ import annotations
 
@@ -70,22 +70,24 @@ class ToolRegistry:
             known = ", ".join(sorted(self._tools)) or "（无）"
             return ToolResult(f"未知工具: {name}。可用工具: {known}", is_error=True)
 
-        # 先判未知工具（让模型自我纠正），再判权限
-        if ctx.allow_read_only and not tool.read_only:
-            return ToolResult(
-                f"计划模式下不允许执行非只读工具: {name}", is_error=True
-            )
-
         try:
             args = tool.params_model.model_validate(arguments or {})
         except ValidationError as e:
             return ToolResult(f"参数校验失败: {self._fmt_errors(e)}", is_error=True)
 
-        if tool.requires_confirmation:
-            if ctx.confirm is None or not await ctx.confirm(
-                tool.name, tool.confirm_text(args.model_dump())
-            ):
-                return ToolResult("用户拒绝执行该操作", is_error=True)
+        # plan 模式只读硬拦（先于权限管线，参数已校验才有值可查）
+        if ctx.allow_read_only and not tool.read_only:
+            return ToolResult(
+                f"计划模式下不允许执行非只读工具: {name}", is_error=True
+            )
+
+        # 权限管线：黑名单 → 沙箱 → 规则 → 模式 → 人在回路
+        if ctx.permission is not None:
+            verdict = await ctx.permission.decide(
+                tool, args.model_dump(), ctx.permission_ask
+            )
+            if verdict.action == "deny":
+                return ToolResult(f"权限拒绝: {verdict.reason}", is_error=True)
 
         try:
             result = await asyncio.wait_for(
