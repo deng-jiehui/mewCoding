@@ -133,4 +133,4 @@
 | T5 run_command | ☑ `b965a7e` |
 | T6 find/search | ☑ `8af30ab` |
 | T7 app 接线 | ☑ `f4f5fae` |
-| T8 端到端验收 | ☐ 待手动验收 |
+| T8 端到端验收 | ☑ 手动验收通过 |
