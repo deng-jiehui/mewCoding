@@ -12,6 +12,7 @@ from pathlib import Path
 from prompt_toolkit import PromptSession
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.history import FileHistory
+from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console
 
@@ -42,9 +43,12 @@ _HELP = """\
   /plan    进入计划模式（只读工具，先出方案）
   /do      退出计划模式，恢复全部工具
   /mode    查看或切换权限模式（strict | default | permissive）
+           输入状态下按 Shift+Tab 也可循环切换
   /exit    退出（同 /quit、Ctrl+D）
 
 流式输出中按 Esc 或 Ctrl+C 中断当前任务"""
+
+_MODES = ("strict", "default", "permissive")  # Shift+Tab 循环顺序
 
 _HISTORY_DIR = Path.home() / ".mewcode"
 
@@ -170,7 +174,19 @@ async def run_repl(
 
     _HISTORY_DIR.mkdir(parents=True, exist_ok=True)
     plan_policy: PlanModeReminder | None = None
+
+    # Shift+Tab 循环切换权限模式（输入态生效；/mode 命令为兜底路径）
+    kb = KeyBindings()
+
+    @kb.add("s-tab")
+    def _cycle_mode(event) -> None:
+        i = _MODES.index(permission.mode)
+        permission.mode = _MODES[(i + 1) % len(_MODES)]
+        emit_line(f"权限模式 → {permission.mode}", "dim")
+        event.app.invalidate()
+
     session: PromptSession = PromptSession(
+        key_bindings=kb,
         history=FileHistory(_HISTORY_DIR / "history"),
         auto_suggest=AutoSuggestFromHistory(),
         bottom_toolbar=lambda: (
