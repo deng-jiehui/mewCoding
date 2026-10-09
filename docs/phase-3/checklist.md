@@ -17,13 +17,13 @@
 
 ## C. 分批执行
 
-- [ ] **C-7** 剧本 `[safe,safe,unsafe,safe]`：两段 safe 各自并发，unsafe 串行，ToolCallEnd 顺序与调用序一致 〔pytest〕
+- [ ] **C-7** 剧本 `[ro,ro,unsafe,ro]`（ro=read_only）：两段 ro 各自并发，unsafe 串行，ToolCallEnd 顺序与调用序一致 〔pytest〕
 
 ## D. Plan Mode
 
-- [ ] **C-9** `/plan` 后"给这个项目加个配置文件热重载的计划"→ 模型只用读类工具（read/search/find）出计划；若它试图写文件/跑命令 → 收到"计划模式不允许"错误回灌 〔手动 + pytest allow_categories〕
+- [ ] **C-9** `/plan` 后"给这个项目加个配置文件热重载的计划"→ 模型只用 read_only 工具出计划；若它试图写文件/跑命令 → 收到"计划模式不允许"错误回灌（先判未知工具后判权限） 〔手动 + pytest allow_read_only〕
 - [ ] **C-10** `/do` 恢复全量工具，toolbar `· PLAN` 角标消失 〔手动〕
-- [ ] **C-12** plan 模式下 run_command 不弹确认直接拒（被 allow_categories 拦在 confirm 之前） 〔手动〕
+- [ ] **C-12** plan 模式下 run_command 不弹确认直接拒（被 allow_read_only 拦在 confirm 之前） 〔手动〕
 
 ## E. 历史一致性
 

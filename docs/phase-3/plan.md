@@ -20,7 +20,8 @@ src/mewcode/
 │   ├── events.py       # AgentEvent + StopReason
 │   ├── collector.py    # StreamCollector（双路）
 │   └── loop.py         # AgentLoop
-├── tools/registry.py   # specs() 加 category 过滤（plan mode 用）
+├── tools/registry.py   # specs(read_only_only) 过滤 + is_read_only() 判定
+├── tools/base.py       # read_only 字段取代 category/is_concurrency_safe
 ├── config.py           # 加可选 max_iterations（默认 30）
 ├── conversation.py     # 不变（沿用 add_assistant/add_tool_results）
 └── tui/app.py          # 重写 ask：消费 AgentEvent；/plan /do；确认回调照旧
@@ -123,13 +124,14 @@ yield AgentDone("max_iterations")
 
 ### 2.4 分批执行 `_execute(calls) -> AsyncIterator[AgentEvent]`
 
-保序分段：扫 calls，连续 `is_concurrency_safe` 段 gather，非安全调用单独 await。
+保序分段：扫 calls，连续 `is_read_only` 段 gather，非只读调用单独 await。
+`registry.is_read_only(name)`：**未知工具返回 False**（按非只读串行处理）。
 
 ```python
 i = 0
 while i < len(calls):
-    if safe(calls[i]):
-        j = i; while j < len(calls) and safe(calls[j]): j += 1
+    if registry.is_read_only(calls[i].name):
+        j = i; while j < len(calls) and registry.is_read_only(calls[j].name): j += 1
         seg = calls[i:j]
         for c in seg: yield ToolCallStart(c.id, c.name, c.input)
         results = await asyncio.gather(*(registry.execute(ctx, c.name, c.input) for c in seg))
@@ -145,21 +147,21 @@ while i < len(calls):
 
 "未知工具"判定：`registry.get(c.name) is None` → 直接产 ToolCallEnd(is_error=True, "未知工具") 不走 execute；streak 判定用 `r.is_error and r.content.startswith("未知工具")`。
 
-### 2.5 Plan Mode
+### 2.5 Plan Mode（双保险）
 
-- `registry.specs(category: str | None = None)`：category 过滤（`"read"` → 只读工具）
-- `run_repl` 持 `plan_mode: bool`；specs 每轮重算（`plan_mode ? read-only : all`）
-- system：`base_system + PLAN_SUFFIX`（plan 模式追加"只能使用只读工具，输出分步实施计划，不要修改任何文件"）
-- 命令：`/plan` 进入、`/do` 退出；toolbar 追加 `· PLAN`；`/help` 更新
-- **decision**：plan 模式下 `run_command` 被过滤后模型若仍调用 → 走"未知工具"兜底回灌（registry 里没有？——注意：specs 过滤只影响**下发列表**，registry 里工具还在，execute 仍能找到！必须堵：plan 模式下 execute 前检查 `tool.category != "read"` → 拒绝结果"计划模式下不允许执行")。实现：ToolContext 加 `allow_categories: frozenset | None`，registry.execute 开头检查。
+- **软约束**：`registry.specs(read_only_only=True)` 只下发 `read_only` 工具 + 计划模式 system 追加"只能使用只读工具，输出分步实施计划，不要修改任何文件"
+- **硬约束**：`ToolContext.allow_read_only: bool`；`registry.execute` 检查 `ctx.allow_read_only and not tool.read_only` → 拒绝结果"计划模式下不允许执行非只读工具"。**判定顺序：先未知工具（让模型自我纠正）后权限**。specs 过滤防"正常调用"，硬拦防"凭名字瞎调"
+- `run_repl` 持 `plan_mode: bool`；切 `/plan` `/do` 时同时切 specs 过滤与 `ctx.allow_read_only`
+- toolbar 追加 `· PLAN`；`/help` 更新
+- `read_only` 分类：`read_file`/`find_files`/`search_code` → True；`write_file`/`edit_file`/`run_command` → False
 
 ### 2.6 app.py ask() 重写
 
 ```python
 async def ask(text):
     conv.add("user", text)
-    tools = registry.specs(category="read") if plan_mode else registry.specs()
-    agent = AgentLoop(provider, registry, ctx(allow_categories=...), max_iterations=cfg.max_iterations)
+    tools = registry.specs(read_only_only=True) if plan_mode else registry.specs()
+    agent = AgentLoop(provider, registry, ctx(allow_read_only=...), max_iterations=cfg.max_iterations)
     renderer.begin()
     with patch_stdout(), _KeyWatcher(task):   # task 包装整个 agent.run 消费
         async for ev in agent.run(conv, system=..., tools=tools):
@@ -183,7 +185,7 @@ async def ask(text):
 | 取消（流中） | AgentDone("cancelled")，无悬空 |
 | 取消（执行中） | 补齐中断结果 + AgentDone("cancelled") |
 | 达上限 | AgentDone("max_iterations") + TUI 警告 |
-| plan 模式调非读工具 | ToolResult("计划模式下不允许执行 write/execute 工具", is_error) |
+| plan 模式调非只读工具 | ToolResult("计划模式下不允许执行非只读工具", is_error) |
 
 ## 4. 测试策略（FakeProvider 驱动）
 

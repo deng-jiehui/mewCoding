@@ -129,8 +129,7 @@ class Tool(ABC):
     @property
     def parameters(self) -> dict           # → params_model.model_json_schema()
     # 元信息字段（策略标注，供后续阶段消费）
-    category: Literal["read","write","execute"] = "read"
-    is_concurrency_safe: bool = False      # 可并行执行（Phase 3+）
+    read_only: bool = False                # 只读工具：可并发 + Plan Mode 放行（Phase 3 起用）
     is_system_tool: bool = False           # 框架内部工具
     should_defer: bool = False             # 延迟加载
     # 行为字段

@@ -52,17 +52,18 @@ class FakeProvider(Provider):
 
 ---
 
-## T3 分批执行（safe 并发段 / 非 safe 串行）
+## T3 分批执行（只读并发段 / 非只读串行）
 
 **文件**：`src/mewcode/agent/loop.py`（内 `_execute`）、`tests/test_agent_loop.py`（追加用例）
 
 **测试要点**（含时序断言）：
 
 ```python
-# calls = [safe1, safe2, unsafe, safe3]
-# safe 工具 run 里 sleep 0.2s 并记录完成顺序
-# 断言：safe1/safe2 并行（两个几乎同时完成）；unsafe 单独；safe3 最后
+# calls = [ro1, ro2, unsafe, ro3]（ro=read_only 工具，is_read_only 判定走 registry）
+# read_only 工具 run 里 sleep 0.2s 并记录完成顺序
+# 断言：ro1/ro2 并行（两个几乎同时完成）；unsafe 单独；ro3 最后
 # ToolCallEnd 事件顺序 == 调用顺序（不按完成序乱排）
+# 未知工具名 → is_read_only False → 串行段 + "未知工具"结果
 # 取消发生在并发段 → 全部 call 的结果都齐（执行完的 + 补中断的）
 ```
 
@@ -72,14 +73,15 @@ class FakeProvider(Provider):
 
 ## T4 接线：app / cli / config / plan mode
 
-**文件**：`src/mewcode/tui/app.py`（重写 ask）、`src/mewcode/cli.py`（传 registry 已做，不动）、`src/mewcode/config.py`（+`max_iterations`）、`src/mewcode/tools/registry.py`（specs 过滤 + execute 的 allow_categories 检查）、`src/mewcode/tools/base.py`（ToolContext 加 `allow_categories`）
+**文件**：`src/mewcode/tui/app.py`（重写 ask）、`src/mewcode/cli.py`（传 registry 已做，不动）、`src/mewcode/config.py`（+`max_iterations`）、`src/mewcode/tools/registry.py`（specs 过滤 + is_read_only + execute 硬拦）、`src/mewcode/tools/base.py`（read_only 替换 category/is_concurrency_safe；ToolContext 加 `allow_read_only`）
 
 **要点**：
 
 - config：`max_iterations: int = 30`，`>0` 校验
-- `ToolContext.allow_categories: frozenset[str] | None = None`；registry.execute 开头：`allow_categories 且 tool.category 不在其中` → `ToolResult("计划模式下不允许执行...", is_error)`
-- `registry.specs(category=None)` 过滤参数
-- app：`plan_mode` 状态 + `/plan`、`/do` 命令 + toolbar 角标 + `_HELP` 更新；`ctx.allow_categories` 随模式切换
+- `Tool` 基类：`read_only: bool` 替换 `category`/`is_concurrency_safe`；六个工具：read/find/search→True，write/edit/run→False
+- `registry.specs(read_only_only=False)` 过滤；`registry.is_read_only(name)`（未知→False）
+- `ToolContext.allow_read_only: bool = False`；execute 判定顺序：未知工具 → `allow_read_only and not tool.read_only` 拒绝 → 参数校验 → confirm → run
+- app：`plan_mode` 状态 + `/plan`、`/do` 命令 + toolbar 角标 + `_HELP` 更新；`ctx.allow_read_only` 随模式切换
 - ask() 改为消费 `agent.run()` 事件流（plan §2.6 映射表）；删除 Phase 2"连环调用"提示与手写两轮逻辑
 - `emit_line` 状态行沿用 phase-2 格式
 
