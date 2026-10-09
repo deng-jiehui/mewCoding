@@ -98,8 +98,8 @@ blocks = build_system(cfg)
 
 | 任务 | 状态 |
 |------|------|
-| T1 模块+composer | ☐ |
-| T2 providers 结构化+cache | ☐ |
-| T3 reminder+PlanMode 迁移 | ☐ |
-| T4 description+usage 行 | ☐ |
-| T5 端到端验收 | ☐ |
+| T1 模块+composer | ☑ |
+| T2 providers 结构化+cache | ☑ |
+| T3 reminder+PlanMode 迁移 | ☑ |
+| T4 description+usage 行 | ☑ |
+| T5 端到端验收 | ☑ |
