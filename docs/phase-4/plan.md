@@ -131,7 +131,22 @@ class PlanModeReminder:
 
 `add_tool_results` 产生的 user 消息是 ToolResultBlock 列表——末条 user 消息 content 可能是 `list[ToolResultBlock]`，`as_blocks` 需兼容 `str | list` 两种形态。
 
-### 2.8 TUI 用量行
+### 2.8 usage 归一化 + TUI 用量行
+
+Provider 在构造 `Done` 时把 usage 归一化为统一键：
+
+```python
+# anthropic（原生键直传）
+{"input_tokens", "output_tokens",
+ "cache_creation_input_tokens", "cache_read_input_tokens"}
+
+# openai 映射
+prompt_tokens                          → input_tokens
+completion_tokens                      → output_tokens
+prompt_tokens_details.cached_tokens    → cache_read_input_tokens
+```
+
+归一化放各 provider 的 Done 构造处（anthropic 补透缓存键、openai 做映射），`Done.usage` 上游消费者只见统一键：
 
 ```python
 elif isinstance(ev, UsageOut):
@@ -142,7 +157,7 @@ elif isinstance(ev, UsageOut):
     emit_line("  · " + " · ".join(parts), "dim")
 ```
 
-字段名以 anthropic 为准；openai usage 无缓存字段则只显 in/out。`_fmt`：≥1000 → `12.3k`。
+`_fmt`：≥1000 → `12.3k`。openai 无 cache_write 概念，缺省省略。
 
 ### 2.9 工具 description 强化（tools/*.py）
 

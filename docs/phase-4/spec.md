@@ -80,7 +80,9 @@ Phase 1–3 让 MewCode 能自主干活，但全局指令只有三行：`SYSTEM_
 
 ### FR-6 缓存命中可见性
 
-- anthropic usage 的 `cache_creation_input_tokens` / `cache_read_input_tokens` 通过 UsageOut 透出
+- Provider 层把 usage 归一化为统一键：`input_tokens` / `output_tokens` / `cache_read_input_tokens` / `cache_creation_input_tokens`
+  - anthropic：原生字段同名，直传
+  - openai：`prompt_tokens`→`input_tokens`、`completion_tokens`→`output_tokens`、`prompt_tokens_details.cached_tokens`→`cache_read_input_tokens`（openai 自动缓存只有读命中，无写字段）
 - TUI 每轮结束输出一行 dim 用量：`· in 1.2k · out 340 · cache_read 8.7k`（字段缺失则省略该项）
 
 ### FR-7 兼容性
@@ -113,4 +115,4 @@ Phase 1–3 让 MewCode 能自主干活，但全局指令只有三行：`SYSTEM_
 | env 放 system 而非首条 user 消息 | system 末尾独立块 | 语义更准确；缓存放前缀天然隔离动态块 |
 | reminder 拼进末条 user 消息 | 不新增消息 | 避免连续同角色消息与历史膨胀 |
 | plan 指令移出 system | 走 reminder 按轮注入 | system 是稳定前缀，模式开关是动态的 |
-| openai 不做显式缓存 | 仅保证前缀稳定 | 协议无 cache_control；各家中端自动缓存策略不一 |
+| openai 不做显式缓存 | 仅保证前缀稳定 + 归一化 `cached_tokens` | 协议无 cache_control；但自动缓存命中字段可观测、可验证 |

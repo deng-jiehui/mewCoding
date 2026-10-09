@@ -14,7 +14,7 @@
 - [ ] **C-5** anthropic payload：断点只在最后一个 cache=True 系统块与最后一个 tool spec；`cache_prompt=false` 时无任何 cache_control 〔pytest〕
 - [ ] **C-6** openai payload：system 拍平为单条消息含全部文本；无 cache_control 字段 〔pytest〕
 - [ ] **C-7** str system 旧调用兼容不炸 〔pytest〕
-- [ ] **C-8** 真实 API 第二轮起 usage 显示 `cache_read` > 0，`in` 显著低于首轮 〔手动〕
+- [ ] **C-8** 真实 API 第二轮起 usage 显示 `cache_read` > 0，`in` 显著低于首轮（openai 端观察 `cached_tokens` 归一化后的显示） 〔手动〕
 - [ ] **C-9** `cache_prompt: false` 时无 cache_read、in 全量（对照成立）〔手动〕
 
 ## C. system-reminder 注入
