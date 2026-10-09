@@ -17,7 +17,9 @@ from mewcode.providers.base import (
     Done,
     Message,
     Provider,
+    ReminderBlock,
     StreamEvent,
+    SystemBlock,
     TextBlock,
     TextDelta,
     ThinkingDelta,
@@ -25,6 +27,8 @@ from mewcode.providers.base import (
     ToolResultBlock,
     ToolSpec,
     ToolUseBlock,
+    normalize_system,
+    reminder_text,
 )
 from mewcode.providers.sse import iter_sse
 
@@ -43,6 +47,8 @@ def _serialize(m: Message) -> list[dict]:
             uses.append(b)
         elif isinstance(b, ToolResultBlock):
             results.append(b)
+        elif isinstance(b, ReminderBlock):
+            texts.append(reminder_text(b.text))
 
     out: list[dict] = []
     if uses:
@@ -72,6 +78,21 @@ def _serialize(m: Message) -> list[dict]:
     return out
 
 
+def _normalize_usage(u: dict | None) -> dict | None:
+    """openai usage → 统一键：保留原生键，补 canonical 别名。"""
+    if not u:
+        return u
+    out = dict(u)
+    if "prompt_tokens" in u:
+        out["input_tokens"] = u["prompt_tokens"]
+    if "completion_tokens" in u:
+        out["output_tokens"] = u["completion_tokens"]
+    cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+    if cached is not None:
+        out["cache_read_input_tokens"] = cached
+    return out
+
+
 class OpenAIProvider(Provider):
     def __init__(
         self, config: Config, client: httpx.AsyncClient | None = None
@@ -82,10 +103,13 @@ class OpenAIProvider(Provider):
     def _payload(
         self,
         messages: list[Message],
-        system: str | None,
+        system: "str | list[SystemBlock] | None",
         tools: list[ToolSpec] | None,
     ) -> dict:
-        msgs = [{"role": "system", "content": system}] if system else []
+        sys_blocks = normalize_system(system)
+        # openai 无 cache_control 概念：全部拍平为单条 system 消息（前缀稳定利于自动缓存）
+        sys_text = "\n\n".join(b.text for b in sys_blocks)
+        msgs = [{"role": "system", "content": sys_text}] if sys_text else []
         for m in messages:
             msgs.extend(_serialize(m))
         body: dict = {
@@ -112,7 +136,7 @@ class OpenAIProvider(Provider):
         self,
         messages: list[Message],
         *,
-        system: str | None = None,
+        system: "str | list[SystemBlock] | None" = None,
         tools: list[ToolSpec] | None = None,
     ) -> AsyncIterator[StreamEvent]:
         cfg = self._cfg
@@ -151,7 +175,7 @@ class OpenAIProvider(Provider):
                     if evt.data == "[DONE]":
                         for e_ in flush_pending():
                             yield e_
-                        yield Done(stop_reason, usage)
+                        yield Done(stop_reason, _normalize_usage(usage))
                         return
                     try:
                         data = json.loads(evt.data)

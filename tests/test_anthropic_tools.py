@@ -11,6 +11,8 @@ from mewcode.providers.anthropic import AnthropicProvider, _serialize
 from mewcode.providers.base import (
     Done,
     Message,
+    ReminderBlock,
+    SystemBlock,
     TextBlock,
     TextDelta,
     ToolCallDone,
@@ -96,6 +98,7 @@ async def test_tools_field_in_request():
         "name": "read_file",
         "description": "读文件",
         "input_schema": spec.parameters,
+        "cache_control": {"type": "ephemeral"},  # 工具列表末尾断点
     }]
 
 
@@ -133,3 +136,90 @@ def test_serialize_tool_result():
         "content": "文件内容",
         "is_error": True,
     }
+
+
+def test_serialize_reminder_block():
+    m = Message("user", [TextBlock("问"), ReminderBlock("只读模式")])
+    out = _serialize(m)
+    assert out["content"][1] == {
+        "type": "text",
+        "text": "<system-reminder>\n只读模式\n</system-reminder>",
+    }
+
+
+# ---- Phase 4：system blocks 与 cache_control 断点 ----
+
+
+async def _captured_body(handler_box, provider, **kw):
+    msgs = [Message("user", "hi")]
+    async for _ in provider.stream(msgs, **kw):
+        pass
+    return handler_box["body"]
+
+
+async def test_system_blocks_breakpoint_on_last_cache_block():
+    captured = {}
+    provider = make_provider(
+        lambda req: (
+            captured.update(body=json.loads(req.content)),
+            httpx.Response(200, content=SSE_TOOL),
+        )[1]
+    )
+    blocks = [
+        SystemBlock("A", cache=True),
+        SystemBlock("ENV"),          # 动态块不打断点
+        SystemBlock("C", cache=True),
+    ]
+    body = await _captured_body(captured, provider, system=blocks)
+    sysp = body["system"]
+    assert [s["text"] for s in sysp] == ["A", "ENV", "C"]
+    assert "cache_control" not in sysp[0] and "cache_control" not in sysp[1]
+    assert sysp[2]["cache_control"] == {"type": "ephemeral"}
+
+
+async def test_system_str_compat_no_breakpoint():
+    captured = {}
+    provider = make_provider(
+        lambda req: (
+            captured.update(body=json.loads(req.content)),
+            httpx.Response(200, content=SSE_TOOL),
+        )[1]
+    )
+    body = await _captured_body(captured, provider, system="hello")
+    assert body["system"] == [{"type": "text", "text": "hello"}]
+
+
+async def test_cache_prompt_off_no_breakpoints():
+    captured = {}
+    provider = make_provider(
+        lambda req: (
+            captured.update(body=json.loads(req.content)),
+            httpx.Response(200, content=SSE_TOOL),
+        )[1],
+        cache_prompt=False,
+    )
+    spec = ToolSpec("t", "d", {"type": "object"})
+    body = await _captured_body(
+        captured, provider, system=[SystemBlock("A", cache=True)], tools=[spec]
+    )
+    assert "cache_control" not in body["system"][0]
+    assert "cache_control" not in body["tools"][0]
+
+
+async def test_usage_merges_message_start_and_delta():
+    sse = (
+        'event: message_start\ndata: {"type":"message_start","message":{'
+        '"usage":{"input_tokens":100,"cache_read_input_tokens":80,'
+        '"cache_creation_input_tokens":5}}}\n\n'
+        'event: message_delta\ndata: {"type":"message_delta",'
+        '"delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}\n\n'
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+    ).encode()
+    provider = make_provider(lambda req: httpx.Response(200, content=sse))
+    events = [e async for e in provider.stream([Message("user", "hi")])]
+    assert events[-1] == Done("end_turn", {
+        "input_tokens": 100,
+        "cache_read_input_tokens": 80,
+        "cache_creation_input_tokens": 5,
+        "output_tokens": 20,
+    })

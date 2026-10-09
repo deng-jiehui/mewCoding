@@ -13,7 +13,9 @@ from mewcode.providers.base import (
     Done,
     Message,
     Provider,
+    ReminderBlock,
     StreamEvent,
+    SystemBlock,
     TextBlock,
     TextDelta,
     ThinkingDelta,
@@ -21,6 +23,8 @@ from mewcode.providers.base import (
     ToolResultBlock,
     ToolSpec,
     ToolUseBlock,
+    normalize_system,
+    reminder_text,
 )
 from mewcode.providers.sse import iter_sse
 
@@ -48,6 +52,8 @@ def _serialize(m: Message) -> dict:
             if b.is_error:
                 blk["is_error"] = True
             blocks.append(blk)
+        elif isinstance(b, ReminderBlock):
+            blocks.append({"type": "text", "text": reminder_text(b.text)})
     return {"role": m.role, "content": blocks}
 
 
@@ -62,7 +68,7 @@ class AnthropicProvider(Provider):
     def _payload(
         self,
         messages: list[Message],
-        system: str | None,
+        system: "str | list[SystemBlock] | None",
         tools: list[ToolSpec] | None,
     ) -> dict:
         body: dict = {
@@ -71,13 +77,22 @@ class AnthropicProvider(Provider):
             "messages": [_serialize(m) for m in messages],
             "stream": True,
         }
-        if system:
-            body["system"] = system
+        if sys_blocks := normalize_system(system):
+            # 前缀缓存：只在最后一个 cache 块上设断点（此前内容全部进缓存）
+            sys_payload = [{"type": "text", "text": b.text} for b in sys_blocks]
+            if self._cfg.cache_prompt:
+                last = max((i for i, b in enumerate(sys_blocks) if b.cache), default=None)
+                if last is not None:
+                    sys_payload[last]["cache_control"] = {"type": "ephemeral"}
+            body["system"] = sys_payload
         if tools:
-            body["tools"] = [
+            tool_payload = [
                 {"name": t.name, "description": t.description, "input_schema": t.parameters}
                 for t in tools
             ]
+            if self._cfg.cache_prompt:
+                tool_payload[-1]["cache_control"] = {"type": "ephemeral"}
+            body["tools"] = tool_payload
         if self._cfg.thinking_budget > 0:
             # extended thinking 与 temperature 互斥，不传 temperature
             body["thinking"] = {
@@ -90,7 +105,7 @@ class AnthropicProvider(Provider):
         self,
         messages: list[Message],
         *,
-        system: str | None = None,
+        system: "str | list[SystemBlock] | None" = None,
         tools: list[ToolSpec] | None = None,
     ) -> AsyncIterator[StreamEvent]:
         cfg = self._cfg
@@ -145,10 +160,16 @@ class AnthropicProvider(Provider):
                                     f"工具 {slot['name']} 参数 JSON 解析失败: {e}"
                                 ) from e
                             yield ToolCallDone(slot["id"], slot["name"], args)
+                    elif evt.event == "message_start":
+                        # input/cache 字段在 message_start 的 usage 里
+                        usage = {
+                            **(usage or {}),
+                            **(data.get("message", {}).get("usage") or {}),
+                        }
                     elif evt.event == "message_delta":
                         delta = data.get("delta", {})
                         stop_reason = delta.get("stop_reason", stop_reason)
-                        usage = data.get("usage", usage)
+                        usage = {**(usage or {}), **(data.get("usage") or {})}
                     elif evt.event == "message_stop":
                         yield Done(stop_reason, usage)
                     # message_start / ping 忽略

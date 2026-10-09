@@ -32,6 +32,7 @@ class Config:
     system_prompt: str | None = None
     request_timeout: float = 120.0
     max_iterations: int = 30  # Agent Loop 单轮任务最大迭代数
+    cache_prompt: bool = True  # anthropic 打 cache_control 断点；调试用
 
 
 def find_config_path(cli_path: str | None) -> Path:
@@ -51,6 +52,12 @@ def _opt_int(raw: dict, key: str, default: int) -> int:
     """可选整数字段：缺省用 default；显式给了就按值（含 0，交给业务校验）。"""
     v = raw.get(key)
     return default if v is None else int(v)
+
+
+def _opt_bool(raw: dict, key: str, default: bool) -> bool:
+    """可选布尔字段：缺省用 default。"""
+    v = raw.get(key)
+    return default if v is None else bool(v)
 
 
 def _expand_env(value: str) -> str:
@@ -97,6 +104,7 @@ def load_config(path: Path) -> Config:
             ),
             request_timeout=float(raw.get("request_timeout") or 120.0),
             max_iterations=_opt_int(raw, "max_iterations", 30),
+            cache_prompt=_opt_bool(raw, "cache_prompt", True),
         )
     except (TypeError, ValueError) as e:
         raise ConfigError(f"配置数值字段非法: {e}") from e

@@ -10,13 +10,19 @@ from mewcode.errors import ProviderError
 from mewcode.providers.base import (
     Done,
     Message,
+    ReminderBlock,
+    SystemBlock,
     TextBlock,
     ToolCallDone,
     ToolResultBlock,
     ToolSpec,
     ToolUseBlock,
 )
-from mewcode.providers.openai import OpenAIProvider, _serialize
+from mewcode.providers.openai import (
+    OpenAIProvider,
+    _normalize_usage,
+    _serialize,
+)
 
 # arguments 分片 + finish_reason="tool_calls"
 SSE_TOOL = (
@@ -105,3 +111,49 @@ def test_serialize_tool_results_expand():
         {"role": "tool", "tool_call_id": "c1", "content": "r1"},
         {"role": "tool", "tool_call_id": "c2", "content": "r2"},
     ]
+
+
+# ---- Phase 4：system 拍平 + reminder + usage 归一化 ----
+
+
+async def test_system_blocks_flattened_to_single_message():
+    captured = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(req.content)
+        return httpx.Response(200, content=SSE_TOOL)
+
+    provider = make_provider(handler)
+    blocks = [SystemBlock("A", cache=True), SystemBlock("B")]
+    async for _ in provider.stream(
+        [Message("user", "hi")], system=blocks
+    ):
+        pass
+    sys_msg = captured["body"]["messages"][0]
+    assert sys_msg == {"role": "system", "content": "A\n\nB"}
+    assert "cache_control" not in json.dumps(sys_msg)
+
+
+def test_serialize_reminder_as_text():
+    m = Message("user", [TextBlock("问"), ReminderBlock("只读模式")])
+    out = _serialize(m)
+    assert len(out) == 1
+    assert "<system-reminder>" in out[0]["content"]
+    assert "只读模式" in out[0]["content"]
+
+
+def test_normalize_usage_maps_cached_tokens():
+    u = {
+        "prompt_tokens": 100,
+        "completion_tokens": 20,
+        "prompt_tokens_details": {"cached_tokens": 80},
+    }
+    out = _normalize_usage(u)
+    assert out["input_tokens"] == 100
+    assert out["output_tokens"] == 20
+    assert out["cache_read_input_tokens"] == 80
+    # 原生键保留
+    assert out["prompt_tokens"] == 100
+    # 无映射字段时原样返回
+    assert _normalize_usage({"total_tokens": 9}) == {"total_tokens": 9}
+    assert _normalize_usage(None) is None

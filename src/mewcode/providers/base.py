@@ -39,7 +39,19 @@ class ToolResultBlock:
     is_error: bool = False
 
 
-ContentBlock = Union[TextBlock, ToolUseBlock, ToolResultBlock]
+@dataclass
+class ReminderBlock:
+    """system-reminder：系统补充指令，经消息通道注入（不进缓存前缀）。"""
+
+    text: str
+
+
+ContentBlock = Union[TextBlock, ToolUseBlock, ToolResultBlock, ReminderBlock]
+
+
+def reminder_text(text: str) -> str:
+    """ReminderBlock 的序列化文本形态。"""
+    return f"<system-reminder>\n{text}\n</system-reminder>"
 
 
 @dataclass
@@ -95,6 +107,23 @@ class ToolSpec:
     parameters: dict  # JSON Schema object
 
 
+@dataclass(frozen=True)
+class SystemBlock:
+    """系统提示块。cache=True 表示内容稳定，可进缓存前缀。"""
+
+    text: str
+    cache: bool = False
+
+
+def normalize_system(system: "str | list[SystemBlock] | None") -> list[SystemBlock]:
+    """统一 system 入参：str → 单块（不缓存）；list → 原样。"""
+    if system is None:
+        return []
+    if isinstance(system, str):
+        return [SystemBlock(system)]
+    return system
+
+
 class Provider(ABC):
     """LLM 后端统一接口：流式产出一轮回复的事件序列。"""
 
@@ -103,7 +132,7 @@ class Provider(ABC):
         self,
         messages: list[Message],
         *,
-        system: str | None = None,
+        system: "str | list[SystemBlock] | None" = None,
         tools: list[ToolSpec] | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """异步生成器：依次 yield ThinkingDelta/TextDelta/ToolCallDone，最后 yield Done。"""

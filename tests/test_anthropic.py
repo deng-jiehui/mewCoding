@@ -74,7 +74,7 @@ async def test_request_headers_url_and_body():
     body = captured["body"]
     assert body["thinking"] == {"type": "enabled", "budget_tokens": 2048}
     assert "temperature" not in body  # thinking 开启时不传 temperature
-    assert body["system"] == "sys"
+    assert body["system"] == [{"type": "text", "text": "sys"}]
     assert body["stream"] is True
 
 
