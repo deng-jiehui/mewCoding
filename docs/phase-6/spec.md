@@ -71,7 +71,7 @@ server → client:  {tools:[{name, description, inputSchema, annotations?}]}
 
 - `asyncio.create_subprocess_exec(command, *args, env={os.environ 叠加声明 env}, stdin=PIPE, stdout=PIPE)`
 - 写：`stdin.write(json.dumps(msg) + b"\n")`；读：reader task `async for line in proc.stdout` → `json.loads` → 按 id 分发
-- stderr 不阻塞读取（重定向到 DEVNULL，避免管道缓冲撑满卡死子进程）
+- stderr 用独立 reader task 排水到有界环形缓冲（`deque(maxlen=100)`）：不读会撑满管道缓冲卡死子进程；留最后 100 行供调试。连接/握手失败时把尾部几行拼进 warning；`ServerHandle.stderr_tail()` 可取
 - 关闭：`proc.terminate()`，超时后 `proc.kill()`；进程退出码非 0 → 连接失败警告
 - 子进程意外死亡 → pending Future 全部 set_exception，server 标记失联
 
@@ -170,4 +170,4 @@ mcp_servers:
 | rule_arg 紧凑 JSON | 让规则可对 MCP 参数模式匹配 | 无 sandbox path 可匹配，JSON 是天然候选 |
 | env/headers 缺变量 → 空串+警告 | 容忍策略 | 与 rules 加载的宽容哲学一致；不给启动埋炸点 |
 | mcp_servers 独立 merge | 不动 load_config 主路径 | 必填字段语义不变；只把 map 合并做成附加层 |
-| stderr→DEVNULL | 不读子进程 stderr | 防管道缓冲撑满死锁（TODO: 调式日志后续章） |
+| stderr→有界环形缓冲 | reader task 排水 + 保留尾 100 行 | 不读会管道死锁；全量落盘过重；尾部几行进 warning 足够定位启动失败 |

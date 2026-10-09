@@ -8,7 +8,7 @@
 
 - `PendingMap`：`new/resolve/reject/fail_all`
 - `Transport` ABC：`request/notify/aclose`
-- `StdioTransport`：子进程行协议读写、reader task、入站请求回 -32601、terminate/kill
+- `StdioTransport`：子进程行协议读写、stdout/stderr 双 reader task（stderr→有界环形缓冲）、入站请求回 -32601、terminate/kill、`stderr_tail()`
 - `HttpTransport`：POST + Accept 双类型、JSON/SSE/202 三分流、`Mcp-Session-Id` 缓存携带
 - `echo_mcp.py` fixture：读 stdin 行 JSON-RPC，支持 initialize/tools/list/tools/call(echo) 的脚本化应答
 
@@ -17,6 +17,7 @@
 ```python
 # PendingMap：resolve 命中、fail_all 全 exception
 # stdio：真子进程 request/response 配对；通知无响应不挂
+# stderr：子进程写 stderr 后被读进环形缓冲（stderr_tail 可取）；大量 stderr 输出不死锁
 # http(JSON)：MockTransport 返 {"jsonrpc":"2.0","id":N,"result":...}
 # http(SSE)：MockTransport 返 data: {...}\n\n 流
 # session-id：initialize 响应头带 id，后续请求断言携带

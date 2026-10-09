@@ -43,9 +43,11 @@ class Transport(ABC):
     async def aclose() -> None                  # 关传输 + 取消 reader + fail_all
 
 class StdioTransport(Transport):
-    # create_subprocess_exec；reader task 逐行 json.loads 分发
+    # create_subprocess_exec；stdout reader task 逐行 json.loads 分发
+    # stderr reader task → deque(maxlen=100) 环形缓冲；连接失败 warning 带尾部行
     # 收到带 id+method 的入站请求 → 回 -32601
     # env = {**os.environ, **server.env}（父环境继承）
+    def stderr_tail(self, n=5) -> list[str]
 
 class HttpTransport(Transport):
     # httpx.AsyncClient + Mcp-Session-Id 缓存
