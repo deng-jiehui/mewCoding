@@ -1,0 +1,254 @@
+"""AgentLoop 单测：FakeProvider 按剧本喂事件，不碰 HTTP。"""
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from mewcode.agent.events import (
+    AgentDone,
+    AgentError,
+    RoundStart,
+    TextOut,
+    ToolCallEnd,
+    ToolCallStart,
+)
+from mewcode.agent.loop import AgentLoop
+from mewcode.conversation import Conversation
+from mewcode.errors import ProviderError
+from mewcode.providers.base import (
+    Done,
+    Message,
+    Provider,
+    TextDelta,
+    ToolCallDone,
+    ToolResultBlock,
+    ToolUseBlock,
+)
+from pydantic import BaseModel
+
+from mewcode.tools.base import Tool, ToolContext, ToolResult
+from mewcode.tools.registry import ToolRegistry
+
+
+class _XParams(BaseModel):
+    """带标记参数，便于断言具体哪次调用执行了。"""
+
+    x: int | None = None
+
+
+class FakeProvider(Provider):
+    """按剧本产出 StreamEvent；scripts 元素可为事件或要抛出的异常。"""
+
+    def __init__(self, scripts: list[list]):
+        self.scripts = list(scripts)
+        self.requests: list[list[Message]] = []
+
+    async def stream(self, messages, *, system=None, tools=None):
+        self.requests.append(list(messages))
+        evs = self.scripts.pop(0) if self.scripts else [Done("end_turn", None)]
+        for ev in evs:
+            if isinstance(ev, BaseException):
+                raise ev
+            yield ev
+
+
+class ReadT(Tool):
+    """read_only 假工具：记录执行时序日志。"""
+
+    name = "read_it"
+    read_only = True
+    params_model = _XParams
+
+    def __init__(self, log: list | None = None, delay: float = 0.0):
+        self._log, self._delay = log, delay
+
+    async def run(self, ctx, **kw):
+        if self._log is not None:
+            self._log.append(("start", kw.get("x")))
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        if self._log is not None:
+            self._log.append(("end", kw.get("x")))
+        return ToolResult(f"ok{kw.get('x')}")
+
+
+class WriteT(Tool):
+    """非只读假工具。"""
+
+    name = "write_it"
+
+    async def run(self, ctx, **kw):
+        return ToolResult("wrote")
+
+
+class HangTool(Tool):
+    name = "hang"
+
+    async def run(self, ctx, **kw):
+        raise asyncio.CancelledError
+
+
+def ctx():
+    return ToolContext(cwd=Path.cwd())
+
+
+def reg(*tools):
+    r = ToolRegistry()
+    for t in tools:
+        r.register(t)
+    return r
+
+
+def new_conv():
+    c = Conversation()
+    c.add("user", "go")
+    return c
+
+
+async def drive(loop, conv):
+    return [e async for e in loop.run(conv, system="s", tools=[])]
+
+
+def call(cid, name, **kw):
+    return ToolCallDone(cid, name, kw)
+
+
+# ---- 循环与停止条件 ----
+
+
+async def test_two_round_completed_and_history():
+    provider = FakeProvider([
+        [TextDelta("看下"), call("c1", "read_it", x=1), Done("tool_use", {})],
+        [TextDelta("读完了"), Done("end_turn", {})],
+    ])
+    conv = new_conv()
+    evs = await drive(AgentLoop(provider, reg(ReadT()), ctx()), conv)
+
+    kinds = [type(e).__name__ for e in evs]
+    assert kinds == [
+        "RoundStart", "TextOut", "UsageOut",
+        "ToolCallStart", "ToolCallEnd",
+        "RoundStart", "TextOut", "UsageOut", "AgentDone",
+    ]
+    assert evs[-1] == AgentDone("completed")
+
+    msgs = conv.messages
+    assert msgs[0].role == "user"
+    assert isinstance(msgs[1].content, list)  # assistant: text+tool_use
+    assert any(isinstance(b, ToolUseBlock) for b in msgs[1].content)
+    assert any(isinstance(b, ToolResultBlock) for b in msgs[2].content)
+    assert [b.text for b in msgs[3].content] == ["读完了"]
+
+
+async def test_plain_text_completes_in_one_round():
+    provider = FakeProvider([[TextDelta("直接答"), Done("end_turn", {})]])
+    evs = await drive(AgentLoop(provider, reg(), ctx()), new_conv())
+    assert evs[-1] == AgentDone("completed")
+    assert not any(isinstance(e, (ToolCallStart, ToolCallEnd)) for e in evs)
+
+
+async def test_max_iterations():
+    scripts = [[call("c", "read_it"), Done("tool_use", {})]] * 5
+    loop = AgentLoop(
+        FakeProvider(scripts), reg(ReadT()), ctx(), max_iterations=2
+    )
+    evs = await drive(loop, new_conv())
+    assert evs[-1] == AgentDone("max_iterations")
+    assert sum(isinstance(e, RoundStart) for e in evs) == 2
+
+
+async def test_unknown_tool_streak():
+    provider = FakeProvider([
+        [call("u1", "nope1"), Done("tool_use", {})],
+        [call("u2", "nope2"), Done("tool_use", {})],
+    ])
+    loop = AgentLoop(provider, reg(ReadT()), ctx(), unknown_tool_limit=2)
+    evs = await drive(loop, new_conv())
+    assert evs[-1] == AgentDone("unknown_tool")
+
+
+async def test_unknown_then_known_resets_streak():
+    # 第 1 轮全未知（streak=1）→ 第 2 轮正常（streak 归 0）→ 继续
+    provider = FakeProvider([
+        [call("u1", "nope"), Done("tool_use", {})],
+        [call("c1", "read_it"), Done("tool_use", {})],
+        [TextDelta("好"), Done("end_turn", {})],
+    ])
+    loop = AgentLoop(provider, reg(ReadT()), ctx(), unknown_tool_limit=2)
+    evs = await drive(loop, new_conv())
+    assert evs[-1] == AgentDone("completed")
+
+
+async def test_cancel_during_stream():
+    provider = FakeProvider([[TextDelta("半个"), asyncio.CancelledError()]])
+    conv = new_conv()
+    evs = await drive(AgentLoop(provider, reg(ReadT()), ctx()), conv)
+    assert evs[-1] == AgentDone("cancelled")
+    assert len(conv.messages) == 1  # 半截不入历史，无悬空 tool_use
+
+
+async def test_cancel_during_tool_exec_pads_results():
+    provider = FakeProvider([
+        [call("c1", "hang"), call("c2", "read_it"), Done("tool_use", {})],
+    ])
+    conv = new_conv()
+    evs = await drive(AgentLoop(provider, reg(HangTool(), ReadT()), ctx()), conv)
+    assert evs[-1] == AgentDone("cancelled")
+    # 两个调用的结果都补齐（被用户中断），历史无悬空
+    results = conv.messages[2].content
+    assert len(results) == 2
+    assert all(b.is_error and "中断" in b.content for b in results)
+
+
+async def test_provider_error():
+    provider = FakeProvider([[ProviderError("HTTP 500: boom")]])
+    evs = await drive(AgentLoop(provider, reg(ReadT()), ctx()), new_conv())
+    assert isinstance(evs[-2], AgentError) and evs[-1] == AgentDone("error")
+
+
+async def test_stream_without_done():
+    provider = FakeProvider([[TextDelta("流断了")]])  # 无 Done
+    evs = await drive(AgentLoop(provider, reg(ReadT()), ctx()), new_conv())
+    assert isinstance(evs[-2], AgentError) and evs[-1] == AgentDone("error")
+
+
+# ---- 分批执行 ----
+
+
+async def test_batch_parallel_segments_order_preserved():
+    log: list = []
+    provider = FakeProvider([[
+        call("c1", "read_it", x=1),
+        call("c2", "read_it", x=2),
+        call("c3", "write_it"),
+        call("c4", "read_it", x=3),
+        Done("tool_use", {}),
+    ], [TextDelta("done"), Done("end_turn", {})]])
+    loop = AgentLoop(
+        provider, reg(ReadT(log, delay=0.05), WriteT()), ctx()
+    )
+    evs = await drive(loop, new_conv())
+
+    ends = [e.id for e in evs if isinstance(e, ToolCallEnd)]
+    assert ends == ["c1", "c2", "c3", "c4"]  # 结果按调用序，不按完成序
+
+    # 并发证据：c1/c2 的 start 都在它们的 end 之前
+    assert log.index(("end", 1)) > log.index(("start", 1))
+    assert log.index(("end", 1)) > log.index(("start", 2))
+    assert log.index(("end", 2)) > log.index(("start", 2))
+
+
+async def test_unknown_name_goes_serial_with_error():
+    provider = FakeProvider([[
+        call("u1", "ghost_tool"),  # 未注册 → is_read_only False → 串行 + 未知工具错误
+        call("c1", "read_it", x=1),
+        Done("tool_use", {}),
+    ], [TextDelta("done"), Done("end_turn", {})]])
+    evs = await drive(
+        AgentLoop(provider, reg(ReadT()), ctx(), unknown_tool_limit=9), new_conv()
+    )
+    ends = [e for e in evs if isinstance(e, ToolCallEnd)]
+    assert ends[0].result.is_error and "未知工具" in ends[0].result.content
+    assert not ends[1].result.is_error
+    assert evs[-1] == AgentDone("completed")  # 只一轮未知，streak 未达上限
