@@ -44,7 +44,7 @@ class ThinkOut:     text: str            # 思考增量（→ UI）
 @dataclass(frozen=True)
 class ToolCallStart: id: str; name: str; input: dict    # 调用已收齐，将执行
 @dataclass(frozen=True)
-class ToolCallEnd:   id: str; name: str; is_error: bool; summary: str  # 执行完
+class ToolCallEnd:   id: str; name: str; result: ToolResult  # 执行完（含完整结果）
 @dataclass(frozen=True)
 class RoundStart:    n: int              # 第 n 轮 LLM 请求开始
 @dataclass(frozen=True)
