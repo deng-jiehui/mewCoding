@@ -124,11 +124,20 @@ class ToolContext:
     confirm: Callable[[str, str], Awaitable[bool]] | None  # (tool名, 展示串) -> bool
 
 class Tool(ABC):
-    name: str; description: str; parameters: dict
-    # 需要确认的工具
+    name: str; description: str
+    params_model: type[BaseModel]          # pydantic 生成 JSON Schema + 校验入参
+    @property
+    def parameters(self) -> dict           # → params_model.model_json_schema()
+    # 元信息字段（策略标注，供后续阶段消费）
+    category: Literal["read","write","execute"] = "read"
+    is_concurrency_safe: bool = False      # 可并行执行（Phase 3+）
+    is_system_tool: bool = False           # 框架内部工具
+    should_defer: bool = False             # 延迟加载
+    # 行为字段
     requires_confirmation: bool = False
+    timeout: float = 60.0
     def confirm_text(self, kwargs) -> str:  # 生成给人看的确认串
-    async def run(self, ctx: ToolContext, **kwargs) -> ToolResult
+    async def run(self, ctx: ToolContext, **kwargs) -> ToolResult  # kwargs 已过 pydantic 校验
 ```
 
 ### 3.5 tools/registry.py
@@ -140,7 +149,7 @@ class ToolRegistry:
     def specs(self) -> list[ToolSpec]
     async def execute(self, ctx, name, arguments: dict) -> ToolResult:
         # 未知名 → ToolResult("未知工具: x", is_error)
-        # 参数校验（按 parameters.required + type 粗校验）→ is_error
+        # 参数校验（params_model.model_validate，错误压成字段级提示）→ is_error
         # requires_confirmation 且 ctx.confirm → await confirm，拒 → ToolResult("用户拒绝执行", is_error=True)
         # asyncio.wait_for(tool.run, tool.timeout 或默认) → 超时 is_error
         # except Exception → ToolResult(f"{type(e).__name__}: {e}", is_error)

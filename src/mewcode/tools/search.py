@@ -6,6 +6,8 @@ import fnmatch
 import re
 from pathlib import Path
 
+from pydantic import BaseModel, Field
+
 from mewcode.tools.base import Tool, ToolContext, ToolResult
 
 # 默认排除目录/模式（spec NFR-4）
@@ -47,23 +49,20 @@ def _is_binary(path: Path) -> bool:
         return True  # 读不了的当二进制跳过
 
 
+class FindFilesParams(BaseModel):
+    pattern: str = Field(description="glob 模式，如 *.py、src/**/*.ts")
+    path: str | None = Field(default=None, description="搜索根目录，默认启动目录")
+
+
 class FindFilesTool(Tool):
     name = "find_files"
     description = (
         "按 glob 模式找文件（支持 ** 递归），返回相对路径列表。"
         "默认排除 .git/node_modules/.venv 等目录。"
     )
-    parameters = {
-        "type": "object",
-        "properties": {
-            "pattern": {
-                "type": "string",
-                "description": "glob 模式，如 *.py、src/**/*.ts",
-            },
-            "path": {"type": "string", "description": "搜索根目录，默认启动目录"},
-        },
-        "required": ["pattern"],
-    }
+    params_model = FindFilesParams
+    category = "read"
+    is_concurrency_safe = True
 
     async def run(
         self, ctx: ToolContext, pattern: str, path: str | None = None
@@ -84,24 +83,21 @@ class FindFilesTool(Tool):
         return ToolResult(out)
 
 
+class SearchCodeParams(BaseModel):
+    pattern: str = Field(description="正则表达式")
+    path: str | None = Field(default=None, description="搜索根目录，默认启动目录")
+    include: str | None = Field(default=None, description="文件名 glob 过滤，如 *.py")
+
+
 class SearchCodeTool(Tool):
     name = "search_code"
     description = (
         "按正则表达式搜索代码内容，返回 file:line: 内容 格式。"
         "可用 include 过滤文件名（glob）。默认排除 .git/node_modules/.venv 等。"
     )
-    parameters = {
-        "type": "object",
-        "properties": {
-            "pattern": {"type": "string", "description": "正则表达式"},
-            "path": {"type": "string", "description": "搜索根目录，默认启动目录"},
-            "include": {
-                "type": "string",
-                "description": "文件名 glob 过滤，如 *.py",
-            },
-        },
-        "required": ["pattern"],
-    }
+    params_model = SearchCodeParams
+    category = "read"
+    is_concurrency_safe = True
 
     async def run(
         self, ctx: ToolContext, pattern: str, path: str | None = None,

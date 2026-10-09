@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pydantic import BaseModel, Field
+
 from mewcode.tools.base import Tool, ToolContext, ToolResult
 
 
@@ -17,21 +19,21 @@ def _is_binary(data: bytes) -> bool:
     return b"\x00" in data[:8192]
 
 
+class ReadFileParams(BaseModel):
+    path: str = Field(description="文件路径（相对启动目录或绝对）")
+    offset: int = Field(default=1, description="起始行号（1 基），默认 1")
+    limit: int | None = Field(default=None, description="最多读取行数")
+
+
 class ReadFileTool(Tool):
     name = "read_file"
     description = (
         "读取文本文件内容，带行号返回（cat -n 风格）。"
         "大文件用 offset/limit 分段读。"
     )
-    parameters = {
-        "type": "object",
-        "properties": {
-            "path": {"type": "string", "description": "文件路径（相对启动目录或绝对）"},
-            "offset": {"type": "integer", "description": "起始行号（1 基），默认 1"},
-            "limit": {"type": "integer", "description": "最多读取行数"},
-        },
-        "required": ["path"],
-    }
+    params_model = ReadFileParams
+    category = "read"
+    is_concurrency_safe = True
 
     async def run(
         self, ctx: ToolContext, path: str, offset: int = 1, limit: int | None = None
@@ -57,17 +59,16 @@ class ReadFileTool(Tool):
         return ToolResult(header + body)
 
 
+class WriteFileParams(BaseModel):
+    path: str = Field(description="文件路径（相对启动目录或绝对）")
+    content: str = Field(description="完整文件内容")
+
+
 class WriteFileTool(Tool):
     name = "write_file"
     description = "写入文件（覆盖式），自动创建父目录。改已有文件请优先用 edit_file。"
-    parameters = {
-        "type": "object",
-        "properties": {
-            "path": {"type": "string", "description": "文件路径（相对启动目录或绝对）"},
-            "content": {"type": "string", "description": "完整文件内容"},
-        },
-        "required": ["path", "content"],
-    }
+    params_model = WriteFileParams
+    category = "write"
 
     async def run(self, ctx: ToolContext, path: str, content: str) -> ToolResult:
         p = _resolve(ctx, path)
@@ -76,21 +77,20 @@ class WriteFileTool(Tool):
         return ToolResult(f"已写入 {p}（{len(str(content).encode('utf-8'))} 字节）")
 
 
+class EditFileParams(BaseModel):
+    path: str = Field(description="文件路径（相对启动目录或绝对）")
+    old_string: str = Field(description="要被替换的原文（须在文件中恰好出现一次）")
+    new_string: str = Field(description="替换成的新内容")
+
+
 class EditFileTool(Tool):
     name = "edit_file"
     description = (
         "按原文唯一匹配替换文件内容：old_string 必须在文件中恰好出现一次，"
         "否则报错让调用方补充上下文重试。"
     )
-    parameters = {
-        "type": "object",
-        "properties": {
-            "path": {"type": "string", "description": "文件路径（相对启动目录或绝对）"},
-            "old_string": {"type": "string", "description": "要被替换的原文（须唯一）"},
-            "new_string": {"type": "string", "description": "替换成的新内容"},
-        },
-        "required": ["path", "old_string", "new_string"],
-    }
+    params_model = EditFileParams
+    category = "write"
 
     async def run(
         self, ctx: ToolContext, path: str, old_string: str, new_string: str

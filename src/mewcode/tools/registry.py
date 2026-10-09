@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+from pydantic import ValidationError
+
 from mewcode.providers.base import ToolSpec
 from mewcode.tools.base import Tool, ToolContext, ToolResult
 
@@ -42,13 +44,12 @@ class ToolRegistry:
     def specs(self) -> list[ToolSpec]:
         return [t.spec() for t in self._tools.values()]
 
-    def _validate(self, tool: Tool, arguments: dict) -> str | None:
-        """按 JSON Schema 的 required 做必填校验，返回 None 表示通过。"""
-        required = (tool.parameters or {}).get("required", [])
-        missing = [k for k in required if k not in arguments]
-        if missing:
-            return f"缺少必填参数: {', '.join(missing)}"
-        return None
+    @staticmethod
+    def _fmt_errors(e: ValidationError) -> str:
+        """pydantic 错误压成单行可读的字段级提示。"""
+        return "; ".join(
+            f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors()
+        )
 
     async def execute(
         self, ctx: ToolContext, name: str, arguments: dict
@@ -59,19 +60,20 @@ class ToolRegistry:
             known = ", ".join(sorted(self._tools)) or "（无）"
             return ToolResult(f"未知工具: {name}。可用工具: {known}", is_error=True)
 
-        err = self._validate(tool, arguments or {})
-        if err:
-            return ToolResult(err, is_error=True)
+        try:
+            args = tool.params_model.model_validate(arguments or {})
+        except ValidationError as e:
+            return ToolResult(f"参数校验失败: {self._fmt_errors(e)}", is_error=True)
 
         if tool.requires_confirmation:
             if ctx.confirm is None or not await ctx.confirm(
-                tool.name, tool.confirm_text(arguments)
+                tool.name, tool.confirm_text(args.model_dump())
             ):
                 return ToolResult("用户拒绝执行该操作", is_error=True)
 
         try:
             result = await asyncio.wait_for(
-                tool.run(ctx, **arguments), timeout=tool.timeout
+                tool.run(ctx, **args.model_dump()), timeout=tool.timeout
             )
         except (asyncio.TimeoutError, TimeoutError):
             return ToolResult(f"执行超时（{tool.timeout:.0f}s）", is_error=True)

@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import asyncio
 
+from pydantic import BaseModel, Field
+
 from mewcode.tools.base import Tool, ToolContext, ToolResult
 
 # create_subprocess_shell 跟随系统：Windows → %COMSPEC% /c，POSIX → sh -c（spec §5）
+
+
+class RunCommandParams(BaseModel):
+    command: str = Field(description="要执行的命令")
+    timeout: int = Field(default=60, description="超时秒数，默认 60")
 
 
 class RunCommandTool(Tool):
@@ -15,14 +22,8 @@ class RunCommandTool(Tool):
         "在工作目录执行 shell 命令，返回 exit code + stdout + stderr。"
         "用于构建、测试、脚本等场景；命令执行前会向用户确认。"
     )
-    parameters = {
-        "type": "object",
-        "properties": {
-            "command": {"type": "string", "description": "要执行的命令"},
-            "timeout": {"type": "integer", "description": "超时秒数，默认 60"},
-        },
-        "required": ["command"],
-    }
+    params_model = RunCommandParams
+    category = "execute"
     requires_confirmation = True
     # registry 硬超时兜底；实际超时由 run 内 wait_for（用 arguments.timeout）控制
     timeout = 610.0

@@ -4,19 +4,20 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
 from mewcode.tools.base import Tool, ToolContext, ToolResult
 from mewcode.tools.registry import ToolRegistry, truncate
 
 
+class EchoParams(BaseModel):
+    text: str
+
+
 class EchoTool(Tool):
     name = "echo"
     description = "回显"
-    parameters = {
-        "type": "object",
-        "properties": {"text": {"type": "string"}},
-        "required": ["text"],
-    }
+    params_model = EchoParams
 
     async def run(self, ctx, text):
         return ToolResult(f"echo:{text}")
@@ -24,7 +25,6 @@ class EchoTool(Tool):
 
 class BoomTool(Tool):
     name = "boom"
-    parameters = {"type": "object"}
 
     async def run(self, ctx):
         raise ValueError("炸了")
@@ -33,7 +33,6 @@ class BoomTool(Tool):
 class SlowTool(Tool):
     name = "slow"
     timeout = 0.05
-    parameters = {"type": "object"}
 
     async def run(self, ctx):
         await asyncio.sleep(10)
@@ -42,7 +41,6 @@ class SlowTool(Tool):
 
 class DangerTool(Tool):
     name = "danger"
-    parameters = {"type": "object"}
     requires_confirmation = True
 
     def confirm_text(self, arguments):
@@ -90,7 +88,11 @@ async def test_timeout():
 
 async def test_confirm_reject_and_accept():
     r = reg(DangerTool())
-    r1 = await r.execute(ctx_with(confirm=lambda n, d: asyncio.sleep(0, False)), "danger", {})
+
+    async def no(n, d):
+        return False
+
+    r1 = await r.execute(ctx_with(confirm=no), "danger", {})
     assert r1.is_error and "拒绝" in r1.content
 
     async def yes(n, d):
@@ -109,7 +111,8 @@ async def test_no_confirm_callback_means_deny():
 def test_specs():
     specs = reg(EchoTool()).specs()
     assert specs[0].name == "echo"
-    assert specs[0].parameters["required"] == ["text"]
+    assert "text" in specs[0].parameters["properties"]
+    assert "text" in specs[0].parameters["required"]
 
 
 def test_truncate_lines():
