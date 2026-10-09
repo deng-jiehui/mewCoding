@@ -106,4 +106,4 @@ class FakeProvider(Provider):
 | T2 Loop+停止条件 | ☑ |
 | T3 分批执行 | ☑ |
 | T4 接线+PlanMode | ☑ |
-| T5 端到端验收 | ☐ |
+| T5 端到端验收 | ☑ |
