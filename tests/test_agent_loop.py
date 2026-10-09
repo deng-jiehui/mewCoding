@@ -239,6 +239,55 @@ async def test_batch_parallel_segments_order_preserved():
     assert log.index(("end", 2)) > log.index(("start", 2))
 
 
+# ---- reminder 注入 ----
+
+
+class ConstReminder:
+    """固定文本策略：每轮都注入同一句话。"""
+
+    def __init__(self, text="记住只读"):
+        self.text = text
+
+    def reminder_for(self, n):
+        return self.text
+
+
+def _last_msg_texts(msg):
+    return [
+        getattr(b, "text", "")
+        for b in (msg.content if isinstance(msg.content, list) else [msg])
+    ]
+
+
+async def test_reminder_appended_to_last_user_message_copy_only():
+    provider = FakeProvider([
+        [call("c1", "read_it"), Done("tool_use", {})],
+        [TextDelta("done"), Done("end_turn", {})],
+    ])
+    conv = new_conv()
+    loop = AgentLoop(provider, reg(ReadT()), ctx(), reminder=ConstReminder())
+    await drive(loop, conv)
+
+    # 第二轮请求的末条 user 消息尾部带 ReminderBlock 文本
+    sent = provider.requests[1]
+    last_texts = _last_msg_texts(sent[-1])
+    assert any(t == "记住只读" for t in last_texts)
+    # 原件不被污染：conv 里末条 user 消息不含 reminder
+    orig_texts = _last_msg_texts(conv.messages[2])
+    assert not any(t == "记住只读" for t in orig_texts)
+    # 第一轮请求 messages 也带 reminder（拼进 user 提问）
+    assert any(
+        t == "记住只读" for t in _last_msg_texts(provider.requests[0][-1])
+    )
+
+
+async def test_no_reminder_messages_unchanged():
+    provider = FakeProvider([[TextDelta("x"), Done("end_turn", {})]])
+    conv = new_conv()
+    await drive(AgentLoop(provider, reg(), ctx()), conv)
+    assert provider.requests[0][-1].content == "go"  # 原样 str
+
+
 async def test_unknown_name_goes_serial_with_error():
     provider = FakeProvider([[
         call("u1", "ghost_tool"),  # 未注册 → is_read_only False → 串行 + 未知工具错误

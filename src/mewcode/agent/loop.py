@@ -20,13 +20,37 @@ from mewcode.agent.events import (
 )
 from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
-from mewcode.providers.base import Provider, ToolResultBlock, ToolSpec
+from mewcode.providers.base import (
+    Message,
+    Provider,
+    ReminderBlock,
+    SystemBlock,
+    TextBlock,
+    ToolResultBlock,
+    ToolSpec,
+)
+from mewcode.sysprompt.reminders import ReminderPolicy
 from mewcode.tools.base import ToolContext, ToolResult
 from mewcode.tools.registry import ToolRegistry
 
 # 执行被取消时补进历史的中断结果（保证悬空 tool_use 都有 tool_result）
 _INTERRUPTED = "（执行被用户中断）"
 _UNKNOWN_PREFIX = "未知工具"
+
+
+def _with_reminder(msgs: list[Message], text: str) -> list[Message]:
+    """把 reminder 拼进末条 user 消息尾部（副本，不改 conv 原件）。
+
+    循环语义保证末条消息必为 user（提问或 tool_results）。
+    """
+    last = msgs[-1]
+    content = (
+        list(last.content)
+        if isinstance(last.content, list)
+        else [TextBlock(last.content)]
+    )
+    content.append(ReminderBlock(text))
+    return msgs[:-1] + [Message("user", content)]
 
 
 class AgentLoop:
@@ -38,18 +62,20 @@ class AgentLoop:
         *,
         max_iterations: int = 30,
         unknown_tool_limit: int = 2,
+        reminder: ReminderPolicy | None = None,
     ) -> None:
         self._provider = provider
         self._reg = registry
         self._ctx = ctx
         self.max_iterations = max_iterations
         self.unknown_tool_limit = unknown_tool_limit
+        self._reminder = reminder
 
     async def run(
         self,
         conv: Conversation,
         *,
-        system: str,
+        system: "str | list[SystemBlock]",
         tools: list[ToolSpec],
     ) -> AsyncIterator[AgentEvent]:
         unknown_streak = 0
@@ -57,10 +83,13 @@ class AgentLoop:
             yield RoundStart(n)
 
             # ---- 一轮 LLM 流式响应 ----
+            msgs = conv.messages
+            if self._reminder and (rtext := self._reminder.reminder_for(n)):
+                msgs = _with_reminder(msgs, rtext)
             collector = StreamCollector()
             try:
                 async for ev in self._provider.stream(
-                    conv.messages, system=system, tools=tools
+                    msgs, system=system, tools=tools
                 ):
                     if out := collector.feed(ev):
                         yield out
