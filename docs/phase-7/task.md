@@ -41,6 +41,7 @@
 - CircuitBreaker：连挂 3 次开闸；成功复位
 - 迟滞保护：`last_compact_len`；新增 <5 条且仍超阈值 → 不再 auto 压缩
 - 被动兜底：ProviderError 含 context/too_long → 强制 compact 重试一次
+- `snip` 降级：breaker 开/摘要失败时逐条丢最旧消息（配对保护），头部插"已移除未摘要"边界消息；被丢 id 清账本
 - `off.forget(被摘要id)` 账本清理 + 锚点重置
 
 **测试要点**：
@@ -55,6 +56,7 @@
 # 熔断：连续 3 次 provider 抛错 → breaker_open，第 4 次不调用直接返回 False
 # 迟滞：压缩成功后历史未增长（<5 新消息）且仍超阈值 → 不再自动压缩
 # 被动兜底：FakeProvider 先抛 prompt_too_long → compact 触发后重试成功
+# snip：breaker 开 + 超阈值 → 最旧消息被丢、头插边界消息、尾部原文在、账本清
 # 重建：conv 首消息是 <system-reminder> 压缩消息，尾部原文保留
 # 账本：被摘要段的 seen/replacements 清理；保留段的项仍在
 ```

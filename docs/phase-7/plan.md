@@ -9,7 +9,7 @@ src/mewcode/compaction/
 ├── __init__.py      # Compactor 统一入口 + Compacted 事件 re-export
 ├── estimate.py      # TokenEstimator（锚定 + 字符增量）
 ├── offload.py       # ContentReplacementState + 阈值判定 + 视图组装
-└── summarize.py     # 摘要 prompt + stream 调用 + CircuitBreaker + 分割点
+└── summarize.py     # 摘要 prompt + stream 调用 + CircuitBreaker + 分割点 + snip 降级
 
 src/mewcode/agent/events.py      # +Compacted
 src/mewcode/agent/loop.py        # compactor 接线（view 组装位置）

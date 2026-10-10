@@ -134,6 +134,16 @@ anchor    = 上次 API 响应的 prompt 总 token
 - 重试再失败 → 正常 AgentError 结束（估算误差兜底只救一次，不循环）
 - 该路径同样计摘要失败数（走统一 breaker）
 
+### FR-5c 紧急降级（snip，非 LLM 兜底）
+
+触发链：`needs_compact` 成立 → 先试正常摘要 → **breaker 已开 或 本次摘要失败** → 降级 `snip`
+
+- `snip(conv)`：从头逐条丢弃最旧消息（同一套尾部 ≥5 条/≥10K 保留规则 + tool_use/result 配对保护），直到 `est < context_window − max_tokens − AUTO_MARGIN` 或只剩尾部
+- 头部插边界消息：`<system-reminder>早前 N 条消息因上下文不足被直接移除（未生成摘要）。</system-reminder>`——如实告知模型，不冒充摘要
+- 纯机械操作不调 LLM，永不失败 → 真正的最后一道（摘要熔断时会话仍不死）
+- 被丢弃的 id 同步移出 `seen_ids`/`replacements`（同 FR-3 账本清理）
+- 紧急降级也发 `Compacted(kind="snip")` 事件，TUI 显示 `· 压缩: 丢弃 N 条旧消息`
+
 ### FR-6 接线
 
 - `AgentLoop` 新增可选 `compactor`；每轮 `RoundStart` 后 stream 前：
