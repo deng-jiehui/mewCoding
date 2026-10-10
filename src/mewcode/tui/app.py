@@ -19,6 +19,7 @@ from rich.console import Console
 from mewcode.agent.events import (
     AgentDone,
     AgentError,
+    Compacted,
     TextOut,
     ThinkOut,
     ToolCallEnd,
@@ -26,6 +27,7 @@ from mewcode.agent.events import (
     UsageOut,
 )
 from mewcode.agent.loop import AgentLoop
+from mewcode.compaction import Compactor
 from mewcode.config import Config
 from mewcode.conversation import Conversation
 from mewcode.permission import PermissionEngine
@@ -44,6 +46,7 @@ _HELP = """\
   /do      退出计划模式，恢复全部工具
   /mode    查看或切换权限模式（strict | default | permissive）
            输入状态下按 Shift+Tab 也可循环切换
+  /compact 手动压缩上下文（工具结果存盘 + 摘要）
   /exit    退出（同 /quit、Ctrl+D）
 
 流式输出中按 Esc 或 Ctrl+C 中断当前任务"""
@@ -197,6 +200,9 @@ async def run_repl(
     )
     conv = Conversation()
     renderer = StreamRenderer()
+    compactor = Compactor(
+        Path.cwd(), config.protocol, config.context_window, config.max_tokens
+    )
 
     # 权限确认走 Future 通道：工厂产单次 Future，弹窗在独立 task 里
     # set_result 回传（永不阻塞）；取消竞态下由 ask() 清理段兜底送 "n"
@@ -244,6 +250,7 @@ async def run_repl(
             ctx,
             max_iterations=config.max_iterations,
             reminder=plan_policy,
+            compactor=compactor,
         )
         agent = loop.run(conv, system=build_system(config), tools=specs)
         reason: str | None = None
@@ -265,6 +272,8 @@ async def run_repl(
                         emit_line(f"  ✓ {r.content.count(chr(10)) + 1} 行", "dim")
                 elif isinstance(ev, UsageOut):
                     emit_line(f"  · {_usage_line(ev.usage)}", "dim")
+                elif isinstance(ev, Compacted):
+                    emit_line(f"  · 压缩[{ev.kind}]: {ev.detail}", "dim")
                 elif isinstance(ev, AgentError):
                     emit_line(f"错误：{ev.message}", "error")
                 elif isinstance(ev, AgentDone):
@@ -313,7 +322,17 @@ async def run_repl(
                 return 0
             elif cmd == "/clear":
                 conv.clear()
+                compactor = Compactor(
+                    Path.cwd(), config.protocol,
+                    config.context_window, config.max_tokens,
+                )
                 emit_line("历史已清空", "dim")
+            elif cmd == "/compact":
+                _, cevs = await compactor.before_request(
+                    conv, provider, manual=True
+                )
+                for ce in cevs:
+                    emit_line(f"  · 压缩[{ce.kind}]: {ce.detail}", "dim")
             elif cmd == "/plan":
                 plan_policy = PlanModeReminder()
                 emit_line("已进入计划模式（只读工具）· /do 退出", "dim")

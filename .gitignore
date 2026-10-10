@@ -8,3 +8,4 @@ history
 dist/
 build/
 .mewcode/rules.local.yaml
+.mewcode/tool-results/

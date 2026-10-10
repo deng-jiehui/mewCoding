@@ -14,10 +14,12 @@ from mewcode.agent.events import (
     AgentDone,
     AgentError,
     AgentEvent,
+    Compacted,
     RoundStart,
     ToolCallEnd,
     ToolCallStart,
 )
+from mewcode.compaction import Compactor, is_overflow_error
 from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
 from mewcode.providers.base import (
@@ -63,6 +65,7 @@ class AgentLoop:
         max_iterations: int = 30,
         unknown_tool_limit: int = 2,
         reminder: ReminderPolicy | None = None,
+        compactor: Compactor | None = None,
     ) -> None:
         self._provider = provider
         self._reg = registry
@@ -70,6 +73,7 @@ class AgentLoop:
         self.max_iterations = max_iterations
         self.unknown_tool_limit = unknown_tool_limit
         self._reminder = reminder
+        self._compactor = compactor
 
     async def run(
         self,
@@ -82,29 +86,66 @@ class AgentLoop:
         for n in range(1, self.max_iterations + 1):
             yield RoundStart(n)
 
-            # ---- 一轮 LLM 流式响应 ----
+            # ---- 压缩：轻层视图 → 必要时重层（先轻后重）----
             msgs = conv.messages
-            if self._reminder and (rtext := self._reminder.reminder_for(n)):
+            if self._compactor:
+                msgs, cevs = await self._compactor.before_request(
+                    conv, self._provider
+                )
+                for ce in cevs:
+                    yield ce
+            rtext = (
+                self._reminder.reminder_for(n) if self._reminder else None
+            )
+            if rtext:
                 msgs = _with_reminder(msgs, rtext)
-            collector = StreamCollector()
-            try:
-                async for ev in self._provider.stream(
-                    msgs, system=system, tools=tools
-                ):
-                    if out := collector.feed(ev):
-                        yield out
-            except ProviderError as e:
-                yield AgentError(str(e))
-                yield AgentDone("error")
-                return
-            except asyncio.CancelledError:
-                yield AgentDone("cancelled")
-                return
+
+            # ---- 一轮 LLM 流式响应（overflow → 强制压缩重试一次）----
+            retried = False
+            while True:
+                collector = StreamCollector()
+                try:
+                    async for ev in self._provider.stream(
+                        msgs, system=system, tools=tools
+                    ):
+                        if out := collector.feed(ev):
+                            yield out
+                    break
+                except ProviderError as e:
+                    if (
+                        self._compactor
+                        and not retried
+                        and is_overflow_error(e)
+                    ):
+                        retried = True
+                        yield Compacted(
+                            "retry", "上下文超限，强制压缩后重试"
+                        )
+                        msgs, cevs = await self._compactor.before_request(
+                            conv, self._provider, manual=True
+                        )
+                        for ce in cevs:
+                            yield ce
+                        if rtext:
+                            msgs = _with_reminder(msgs, rtext)
+                        continue
+                    yield AgentError(str(e))
+                    yield AgentDone("error")
+                    return
+                except asyncio.CancelledError:
+                    yield AgentDone("cancelled")
+                    return
 
             if not collector.done:
                 yield AgentError("流未正常结束（未收到 Done）")
                 yield AgentDone("error")
                 return
+
+            if self._compactor and collector.done.usage:
+                # 锚点按"发送时 conv 条数"计（reminder 视图与 conv 同长）
+                self._compactor.observe_usage(
+                    collector.done.usage, len(conv.messages)
+                )
 
             conv.add_assistant(collector.text, collector.calls)
             if not collector.calls:

@@ -34,6 +34,7 @@ class Config:
     max_iterations: int = 30  # Agent Loop 单轮任务最大迭代数
     cache_prompt: bool = True  # anthropic 打 cache_control 断点；调试用
     permission_mode: str = "default"  # strict | default | permissive
+    context_window: int = 200_000  # 模型上下文窗口（压缩触发基准）
 
 
 def find_config_path(cli_path: str | None) -> Path:
@@ -107,6 +108,7 @@ def load_config(path: Path) -> Config:
             max_iterations=_opt_int(raw, "max_iterations", 30),
             cache_prompt=_opt_bool(raw, "cache_prompt", True),
             permission_mode=str(raw.get("permission_mode") or "default"),
+            context_window=_opt_int(raw, "context_window", 200_000),
         )
     except (TypeError, ValueError) as e:
         raise ConfigError(f"配置数值字段非法: {e}") from e
@@ -120,6 +122,8 @@ def load_config(path: Path) -> Config:
         )
     if cfg.thinking_budget < 0:
         raise ConfigError("thinking_budget 不能为负数")
+    if cfg.context_window <= 0:
+        raise ConfigError("context_window 必须为正整数")
     if cfg.thinking_budget and cfg.thinking_budget >= cfg.max_tokens:
         raise ConfigError(
             f"thinking_budget({cfg.thinking_budget}) 必须小于 max_tokens({cfg.max_tokens})"

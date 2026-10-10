@@ -62,7 +62,7 @@ class UsageOut:
 class Compacted:
     """压缩动作提示（offload 存盘 / summary 摘要 / snip 丢弃）。"""
 
-    kind: Literal["offload", "summary", "snip"]
+    kind: Literal["offload", "summary", "snip", "skip", "retry"]
     detail: str
 
 
