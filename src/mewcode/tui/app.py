@@ -207,6 +207,7 @@ async def run_repl(
     # 权限确认走 Future 通道：工厂产单次 Future，弹窗在独立 task 里
     # set_result 回传（永不阻塞）；取消竞态下由 ask() 清理段兜底送 "n"
     ask_paused = threading.Event()   # 弹窗期间暂停按键监听，防 watcher 抢输入
+    prompt_lock = asyncio.Lock()     # 并发工具调用共用同一 Application，弹窗必须串行
     pending_asks: set[asyncio.Future] = set()
     prompt_tasks: set[asyncio.Task] = set()
 
@@ -218,10 +219,11 @@ async def run_repl(
         async def _prompt() -> None:
             ask_paused.set()
             try:
-                ans = await session.prompt_async(
-                    f'权限确认 ▸ {name}("{detail}")\n'
-                    "[y] 本次 / [a] 本会话 / [p] 永久 / [n] 拒绝: "
-                )
+                async with prompt_lock:
+                    ans = await session.prompt_async(
+                        f'权限确认 ▸ {name}("{detail}")\n'
+                        "[y] 本次 / [a] 本会话 / [p] 永久 / [n] 拒绝: "
+                    )
                 if not fut.done():
                     fut.set_result(ans.strip().lower() or "n")
             except (EOFError, KeyboardInterrupt, asyncio.CancelledError):
