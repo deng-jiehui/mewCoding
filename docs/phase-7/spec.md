@@ -51,6 +51,7 @@ anchor    = 上次 API 响应的 prompt 总 token
 - 锚点取协议对应字段：anthropic = `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`；openai = `input_tokens`（已含 cached 子集，不可重复加）
 - 锚点记录覆盖的消息数 `anchor_len`；新增消息逐条 `est` 累加
 - 无锚点时（首轮/摘要后）全量字符估算
+- **摘要重建后锚点作废**：`anchor=None` 退回全量估算，直到下一次 `observe_usage` 再锚定（旧锚点的 anchor_len 与新历史条数无对应关系，不复用）
 - 阈值可配置：`context_window`（默认 200000）；触发线 = `context_window − max_tokens − margin`
 
 ### FR-2 第一层·轻量预防（`offload.py`）
@@ -101,9 +102,19 @@ anchor    = 上次 API 响应的 prompt 总 token
 ### FR-6 接线
 
 - `AgentLoop` 新增可选 `compactor`；每轮 `RoundStart` 后 stream 前：
-  1. `view = compactor.apply_view(conv)`（含第一层判定）
-  2. `if compactor.needs_compact()`: `await compactor.summarize(conv)` → 重新取 view
-  3. `provider.stream(view + reminder, ...)`——**reminder 拼接在视图之后**，不污染 conv
+  1. `view = compactor.apply_view(conv)`（含第一层判定+存盘）
+  2. `needs_compact` 在**视图估算**上判（替换后的大块已是预览，轻层先跑能真实减压、可能直接避免摘要）
+  3. 需摘要 → `await compactor.compact(conv)` → 重新 `apply_view`
+  4. `provider.stream(view + reminder, ...)`——**reminder 拼接在视图之后**，不污染 conv
+
+层间交接约定：
+
+| 交接点 | 约定 |
+|--------|------|
+| 账本悬空 | 被摘要段包含的 id 从 seen_ids/replacements 移除（FR-3） |
+| 锚点作废 | 摘要重建后 anchor=None，全量估算到下次 usage 再锚定（FR-1） |
+| 摘要输入 | 渲染的是 **conv 原文**（非视图）——被存盘结果的全文喂给摘要模型，摘要质量不吃预览折扣；这也是视图模型的红利 |
+| 孤儿文件 | 被摘要段引用的 `.mewcode/tool-results/*.txt` 不删（无害残留，session 结束即意义终结） |
 - 每轮 `UsageOut` → `compactor.observe_usage(usage)`
 - 压缩动作发 `Compacted(kind: "offload"|"summary", detail)` 事件，TUI 显示 `  · 压缩: 存盘 N 块` / `  · 压缩: 摘要 K→1 + 保留 M`
 
