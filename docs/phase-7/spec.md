@@ -75,6 +75,7 @@ anchor    = 上次 API 响应的 prompt 总 token
 
 - 触发：`est_total ≥ context_window − max_tokens − margin`；auto margin=13K、manual=3K
 - **分割点**：从尾部往回取，保留 `≥5 条` 且 `≥10K token` 的近期原文；更早的整段进摘要
+- **配对保护**：分割索引不得切断 tool_use ↔ tool_result 配对——若保留段首条消息含 ToolResultBlock，继续向前扩，把对应的 assistant(ToolUse) 消息也纳入保留段（孤悬 tool_result 会直接导致 API 400）
 - 摘要调用：`provider.stream(渲染文本, system=摘要prompt, tools=[])` 收集文本
   - 摘要 system prompt 明令：**禁止调用任何工具**；先写 `<analysis>` 草稿再写 `<summary>` 正式稿，草稿用完即弃
   - 固定六段结构：背景与目标 / 关键决策与约定 / 重要发现 / 已完成事项 / 未完成事项 / 相关文件与代码位置
@@ -84,13 +85,35 @@ anchor    = 上次 API 响应的 prompt 总 token
 - **历史重建**（本层是唯一允许改写 conv 的操作）：
 
 ```
-新历史 = [压缩消息(user,<system-reminder>摘要+边界语+存盘清单), 保留的近期消息…]
+新历史 = [压缩消息(user,<system-reminder>摘要+边界语+存盘清单),
+          文件恢复消息(user,<system-reminder>,可选),
+          保留的近期消息…]
 压缩消息 = "<system-reminder>\n上下文已压缩。早前对话摘要：\n{summary}\n
            边界：需文件细节请 read_file 重读，勿凭摘要脑补。\n
            早前工具结果全文存盘：\n{仍存活的 tool-results 路径列表}\n</system-reminder>"
 ```
 
 - 存盘清单 = 被摘要段内 `replacements` 的 id → `.mewcode/tool-results/{id}.txt`，逐行列出；清单为空则不追加该段
+
+- **重新附加**（摘要之外的恢复项，跟在压缩消息后）：
+
+  | 项 | 规则 |
+  |----|------|
+  | 最近访问的文件 | 从 conv 扫 `read_file` 调用的 path，按最近顺序去重取 ≤5 个；压缩时**重新读盘取当前内容**（不恢复旧快照——文件可能已被改），每个截断 ~5K token（est 15K 字符）；读不到跳过 |
+  | Skill 定义 | 本阶段无 Skill 系统，插槽预留 |
+  | 工具列表 | 无需处理——tools 是每轮请求参数，独立于历史，摘要后自动照常携带 |
+
+  文件恢复消息格式（单条 user 消息，`<system-reminder>` 包裹）：
+
+  ```
+  <system-reminder>
+  上下文已压缩，以下为压缩前最近读取的文件当前内容：
+  === {path1} ===
+  {内容，超长截断}
+  === {path2} ===
+  …
+  </system-reminder>
+  ```
 
 - **账本重置**：被摘要掉的 id 从 `seen_ids`/`replacements` 移除（其消息已不存在，账本对应项清理）；保留段的账本不动
 

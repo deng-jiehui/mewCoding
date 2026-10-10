@@ -34,7 +34,8 @@
 
 **文件**：`compaction/summarize.py`、`tests/test_compaction_summarize.py`
 
-- `split_point`：尾部 ≥5 条且 ≥10K est token → 返回切分索引
+- `split_point`：尾部 ≥5 条且 ≥10K est token + **配对保护**（保留段首条含 ToolResultBlock 则前移）→ 切分索引
+- `recent_files`：被摘要段内 read_file path 提取（≤5、去重、按最近序），压缩时重读当前内容、每文件截 5K tok
 - `summarize(provider, conv)`：渲染旧段 → `provider.stream(tools=[])` → 提取 `<summary>` → `conv.replace_range` 重建为 `[压缩消息]+保留段`
 - 渲染：role+text+工具名+结果摘录；150K cap 头尾保留
 - CircuitBreaker：连挂 3 次开闸；成功复位
@@ -43,7 +44,10 @@
 **测试要点**：
 
 ```python
-# split_point：短历史全部保留（不切）；长历史切在 ≥5msg/≥10K 处
+# split_point：短历史全部保留（不切）；长历史切在 ≥5msg/≥10K 处；
+#   保留段首条是 ToolResultBlock → 前移包含其 assistant(ToolUse) 消息
+# recent_files：被摘要段含 3 次 read_file → 恢复消息含 3 个文件当前内容；
+#   文件已删 → 跳过；超 5K tok → 截断
 # FakeProvider 输出 <analysis>x</analysis><summary>S</summary> → 摘要=S
 # 无标签输出 → 全文兜底为摘要
 # 熔断：连续 3 次 provider 抛错 → breaker_open，第 4 次不调用直接返回 False
