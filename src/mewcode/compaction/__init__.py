@@ -30,7 +30,8 @@ __all__ = [
 ]
 
 _OVERFLOW_RE = re.compile(
-    r"prompt.{0,12}too.{0,12}long|context.{0,20}(length|window|exceed|overflow)|"
+    r"prompt.{0,12}too.{0,12}long|"
+    r"context.{0,20}(length|window|tokens|exceed|overflow)|"
     r"too.{0,12}long|token.{0,12}limit",
     re.I,
 )

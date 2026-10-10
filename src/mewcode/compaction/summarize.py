@@ -50,6 +50,7 @@ SUMMARY_SYSTEM = """你是对话压缩器。你的输出只用于给 AI 编程�
 6. 相关文件与代码位置"""
 
 _SUMMARY_RE = re.compile(r"<summary>(.*?)</summary>", re.S)
+_ANALYSIS_RE = re.compile(r"<analysis>.*?</analysis>", re.S)
 
 
 def _has_tool_result(m: Message) -> bool:
@@ -140,8 +141,13 @@ def recent_read_files(
 
 
 def _summary_text(chunks: list[str]) -> str | None:
-    m = _SUMMARY_RE.search("".join(chunks))
-    return m.group(1).strip() if m else None
+    """取 <summary> 内文；无标签则剥掉 <analysis> 草稿取全文兜底。"""
+    raw = "".join(chunks)
+    m = _SUMMARY_RE.search(raw)
+    if m:
+        return m.group(1).strip() or None
+    fallback = _ANALYSIS_RE.sub("", raw).strip()
+    return fallback or None
 
 
 class Summarizer:

@@ -166,15 +166,17 @@ class TestCompact:
         assert "gone" not in off.state.seen_ids
 
     async def test_analysis_dropped(self, tmp_path):
+        """无 <summary> 标签 → 剥 <analysis> 取全文兜底（spec FR-3）。"""
         s, off, est, _ = make_parts(tmp_path)
         conv = make_conv([txt("user", 30)] + big_tail(5))
         provider = FakeProvider([[
-            TextDelta("<analysis>不该出现</analysis>无summary标签"),
+            TextDelta("<analysis>不该出现</analysis>无标签正文"),
             Done("x", None),
         ]])
         kind = await s.compact(conv, provider, off, est)
-        assert kind == "snip"  # 无 <summary> → 视为失败降级
-        assert s.failures == 1
+        assert kind == "summary"
+        boundary = conv.messages[0].content[0].text
+        assert "无标签正文" in boundary and "不该出现" not in boundary
 
     async def test_breaker_after_3_failures(self, tmp_path):
         s, off, est, _ = make_parts(tmp_path)

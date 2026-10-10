@@ -7,7 +7,7 @@ stream → 收集调用 → 分批执行 → 结果回灌 → 再 stream，
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncIterator
+from typing import TYPE_CHECKING, AsyncIterator
 
 from mewcode.agent.collector import StreamCollector
 from mewcode.agent.events import (
@@ -19,7 +19,6 @@ from mewcode.agent.events import (
     ToolCallEnd,
     ToolCallStart,
 )
-from mewcode.compaction import Compactor, is_overflow_error
 from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
 from mewcode.providers.base import (
@@ -34,6 +33,9 @@ from mewcode.providers.base import (
 from mewcode.sysprompt.reminders import ReminderPolicy
 from mewcode.tools.base import ToolContext, ToolResult
 from mewcode.tools.registry import ToolRegistry
+
+if TYPE_CHECKING:
+    from mewcode.compaction import Compactor
 
 # 执行被取消时补进历史的中断结果（保证悬空 tool_use 都有 tool_result）
 _INTERRUPTED = "（执行被用户中断）"
@@ -65,7 +67,7 @@ class AgentLoop:
         max_iterations: int = 30,
         unknown_tool_limit: int = 2,
         reminder: ReminderPolicy | None = None,
-        compactor: Compactor | None = None,
+        compactor: "Compactor | None" = None,
     ) -> None:
         self._provider = provider
         self._reg = registry
@@ -82,6 +84,9 @@ class AgentLoop:
         system: "str | list[SystemBlock]",
         tools: list[ToolSpec],
     ) -> AsyncIterator[AgentEvent]:
+        # 惰性导入：loop ← compaction ← agent.events 存在包级循环，运行时解
+        from mewcode.compaction import is_overflow_error
+
         unknown_streak = 0
         for n in range(1, self.max_iterations + 1):
             yield RoundStart(n)
@@ -141,10 +146,10 @@ class AgentLoop:
                 yield AgentDone("error")
                 return
 
-            if self._compactor and collector.done.usage:
+            if self._compactor and collector.usage:
                 # 锚点按"发送时 conv 条数"计（reminder 视图与 conv 同长）
                 self._compactor.observe_usage(
-                    collector.done.usage, len(conv.messages)
+                    collector.usage, len(conv.messages)
                 )
 
             conv.add_assistant(collector.text, collector.calls)
