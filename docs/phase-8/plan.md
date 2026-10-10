@@ -55,17 +55,17 @@ class SessionStore:
     def bind(self, conv: Conversation)      # 挂 listener
     # listener 协议
     def message_added(self, msg)            # append m 行
-    def history_rebuilt(self, conv)         # append snapshot 行
+    def history_rebuilt(self, conv)         # append compact 标记 + 全量 m 行
     def list_sessions(self) -> list[Meta]   # 扫描算元信息
     def load(self, ident: str) -> LoadResult  # 解析+修复，ident=N 或 id 前缀
     def gc(self, days=30)                   # 删过期
 ```
 
-`Conversation` 加 `listener` 钩子（默认 None，四处调用点）。
+`Conversation` 构造注入 `listener`（默认 None，四处调用点）。每行 `flush()+fsync`。
 
 - 序列化/反序列化互为往返，ReminderBlock 保留
 - `load` 返回 `(messages, warnings)`；悬空配对截断逻辑独立函数可测
-- 测试：m/snapshot 行往返、坏行跳过、悬空截断、snapshot 优先、meta 扫描、GC
+- 测试：m/compact 行往返、坏行跳过、悬空截断、compact 标记优先、meta 扫描、GC
 
 ### T3 自动笔记
 
@@ -82,7 +82,8 @@ class NoteStore:
     def rebuild_index(self, scope)          # 目录 → MEMORY.md
 ```
 
-- frontmatter 读写：手写简单解析（`---` 首行块 + `key: value`），不引依赖
+- frontmatter：生成用 `yaml.safe_dump`，解析手写 `---` 块切分 + `yaml.safe_load`
+- `should_update(user_text) -> bool`：5 回合计数 + 关键词检测，封装触发决策
 - slug：name → 小写、非字母数字→`_`、截 40 字
 - 测试：write 建文件+frontmatter、同名覆盖、delete、索引重生成、200 行截断、坏 JSON/缺字段丢弃、四类枚举校验、双 scope 分流
 

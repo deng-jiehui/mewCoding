@@ -30,9 +30,9 @@
 **文件**：`memory/session.py`、`conversation.py`（listener 钩子）、`tests/test_session.py`
 
 - `SessionStore`：`new_session`（`YYYYMMDD-HHMMSS-xxxx`）、`bind`、`message_added`、`history_rebuilt`、`list_sessions`、`load`、`gc`
-- 行协议：m 行逐消息；snapshot 行存全量 msgs
-- `Conversation.listener`：`add*`/`add_tool_results` → `message_added`；`replace_range`/`clear` → `history_rebuilt`
-- `load`：坏行跳过计数；最后 snapshot + 其后 m 行；悬空 tool_use 截断；返回 `(messages, warnings)`
+- 行协议：m 行逐消息；compact 标记行 + 全量重发 m 行；每行 `flush()+fsync`
+- `Conversation(listener=None)` 构造注入：`add*`/`add_tool_results` → `message_added`；`replace_range`/`clear` → `history_rebuilt`
+- `load`：坏行跳过计数；最后 compact 标记之后的 m 行；悬空 tool_use 截断；返回 `(messages, warnings)`
 - `gc(30)`：mtime 超龄删除
 
 **测试要点**：
@@ -40,7 +40,7 @@
 ```python
 # 写三消息 → 文件 3 行 → load 还原等值（含 ToolUse/ToolResult/Reminder 往返）
 # 中间插坏行 → 跳过，warnings 记数
-# history_rebuilt 后 load → 用 snapshot 内容（旧 m 行不回魂）
+# history_rebuilt 后 load → 只读 compact 标记后的内容（旧 m 行不回魂）
 # 尾部 assistant 带 tool_use 无结果 → 截断到该消息之前
 # list_sessions：mtime 倒序、标题=首条 user 截 60 字、msg 计数正确
 # gc：伪造 31 天 mtime → 删除；7 天保留
@@ -55,13 +55,15 @@
 
 **文件**：`memory/notes.py`、`tests/test_notes.py`
 
-- `NoteStore`：双域路径、`_slugify`、`index_text`、`rebuild_index`、`_parse_ops`、`_apply`、`update`
-- frontmatter 手写解析（`---` 块 + `k: v`）
+- `NoteStore`：双域路径、`_slugify`、`index_text`、`rebuild_index`、`_parse_ops`、`_apply`、`update`、`should_update`
+- frontmatter：`yaml.safe_dump` 生成 + `---` 块切分解析
+- `should_update`：5 回合计数 OR 用户消息含记忆关键词
 - `update`：`stream(tools=[])` → JSON ops → 应用 → 双域 `rebuild_index`
 
 **测试要点**：
 
 ```python
+# should_update：连续 4 次普通输入 False，第 5 次 True；含"记住"立即 True
 # write op → 文件存在、frontmatter 三字段、正文落盘
 # 同名 write → 覆盖更新
 # delete op → 文件消失
@@ -84,7 +86,7 @@
 - config：`memory_enabled=True`、`session_persist=True` + 非 bool 报错
 - 启动：instructions → extra_modules 常驻；SessionStore bind + `gc()`
 - `ask()`：`build_system(config, extra_modules=[*instr_blocks, *note_index_blocks])`
-- `AgentDone("completed")` → fire-and-forget `notes.update`（全吞异常）
+- `AgentDone("completed")` → `should_update` 判定 → fire-and-forget `notes.update`（全吞异常）
 - `/resume`（列表/加载/悬空截断/超时提醒/超限先压） + `/memory` 显示 + `/clear` 换新 session
 - `.gitignore`：`.mewcode/sessions/`、`.mewcode/memory/`
 

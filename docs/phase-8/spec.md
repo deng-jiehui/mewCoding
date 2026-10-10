@@ -40,14 +40,14 @@
 - 位置：`{cwd}/.mewcode/sessions/`；文件名 `{id}.jsonl`，id = `YYYYMMDD-HHMMSS-xxxx`（4 位随机 hex 防同秒撞车）
 - 行协议（每行一条 JSON）：
   - `{"t":"m","role":...,"content":[blocks...]}` —— 消息追加
-  - `{"t":"snapshot","msgs":[...]}` —— 历史被 `replace_range`/`clear` 重建后的全量快照
+  - `{"t":"compact"}` —— 历史被重建的标记行；标记后**逐条重发当前全量历史的 m 行**（加载时从最后标记之后读，格式与正常消息行统一）
 - ContentBlock 序列化：`text` / `tool_use{id,name,input}` / `tool_result{tool_use_id,content,is_error}` / `reminder{text}`（压缩边界消息也在历史里，必须能往返）
-- 追加打开-写-关，不保持句柄；单行失败不阻塞后续（best-effort，记 warning）
+- 追加打开-写-关，不保持句柄；每行 `flush() + os.fsync()` 物理落盘（崩溃只丢最后一行）；单行失败不阻塞后续（best-effort，记 warning）
 
 #### `Conversation` 监听钩子
 
-- 新增 `listener` 属性（默认 None）：`add`/`add_assistant`/`add_tool_results` → `message_added(msg)`；`replace_range`/`clear` → `history_rebuilt()`
-- `SessionStore` 实现该协议：前者追加 m 行，后者追加 snapshot 行
+- 构造注入：`Conversation(listener=None)`——最小侵入、未注入时零开销；`add`/`add_assistant`/`add_tool_results` → `message_added(msg)`；`replace_range`/`clear` → `history_rebuilt()`
+- `SessionStore` 实现该协议：前者追加 m 行，后者追加 compact 标记行 + 当前历史逐条 m 行
 - `/clear` → 换发新 session id 新文件（旧文件仍可 resume）
 
 #### 元信息（无 meta 文件）
@@ -58,7 +58,7 @@
 
 - `/resume` 无参 → 按 mtime 倒序列最近 20 个（序号 + id + 时间 + 消息数 + 标题）
 - `/resume N` 或 `/resume <id前缀>` → 加载：
-  1. 解析所有行：坏行跳过（计数 warning）；取最后 snapshot + 其后 m 行（无 snapshot 则全部 m 行）
+  1. 解析所有行：坏行跳过（计数 warning）；定位最后一条 compact 标记，从其后的 m 行重建（无标记则全部 m 行）
   2. **悬空配对修复**：遍历 assistant 的 ToolUseBlock id，若其 tool_result 不在紧邻后续消息中 → 从该 assistant 消息起整体截断
   3. 重建 `conv`（`replace_range(0, len, msgs)`）
   4. est 超阈值 → 走一遍 `compactor.before_request`（自动 margin）
@@ -71,7 +71,7 @@
 #### 存储
 
 - 项目域 `{cwd}/.mewcode/memory/` + 用户域 `~/.mewcode/memory/`；各含 `MEMORY.md` 索引 + 笔记文件
-- 笔记文件名 `{type}_{slug}.md`（slug = name 清洗小写化）；frontmatter：
+- 笔记文件名 `{type}_{slug}.md`（slug = name 清洗小写化）；frontmatter 用 `yaml.safe_dump` 生成（防 name 含冒号等特殊字符炸格式）：
   ```yaml
   ---
   name: <名称>
@@ -89,7 +89,9 @@
 
 #### 更新调用
 
-- 触发：`AgentDone("completed")`（自然停止）后 `asyncio.create_task` 后台执行；不阻塞下一条用户输入
+- 触发（满足其一即发起，`asyncio.create_task` 后台执行不阻塞交互）：
+  - **周期**：每累计 5 个 `AgentDone("completed")` 回合
+  - **关键词**：本轮 user 消息含显式记忆意图（`记住|记一下|别忘了|remember|keep in mind|note that`，大小写不敏感）——保证显式请求不被周期漏掉
 - 输入：本轮 user 文本 + assistant 终复文本 + 两个域的现有索引
 - system prompt 要点：只挑"值得跨会话记住"的信息；宁可不记；四类定义；输出 JSON ops 数组
 - ops 协议：
@@ -111,7 +113,7 @@
 ## 不变量
 
 - I-1 存档 append-only：任何时刻文件尾部可截断不损坏已写入行
-- I-2 历史唯一改写口 `replace_range` → snapshot 行紧随其后，加载永不还原已压缩段
+- I-2 历史唯一改写口 `replace_range` → compact 标记行紧随其后，加载永不还原已压缩段
 - I-3 指令文件只读：Agent 任何工具不得写 `MEWCODE.md`（由权限规则约束，不特殊编码）
 - I-4 笔记更新是后台任务：取消/失败不影响主循环事件流
 - I-5 索引即目录真相：`MEMORY.md` 内容必然等于扫描产物，不允许手工编辑漂移（加载时若文件缺失直接扫描生成）
