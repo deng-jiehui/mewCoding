@@ -59,6 +59,14 @@ class UsageOut:
 
 
 @dataclass(frozen=True)
+class Compacted:
+    """压缩动作提示（offload 存盘 / summary 摘要 / snip 丢弃）。"""
+
+    kind: Literal["offload", "summary", "snip"]
+    detail: str
+
+
+@dataclass(frozen=True)
 class AgentError:
     """可恢复展示的错误信息（ProviderError 等）。"""
 
@@ -79,6 +87,7 @@ AgentEvent = Union[
     ToolCallEnd,
     RoundStart,
     UsageOut,
+    Compacted,
     AgentError,
     AgentDone,
 ]

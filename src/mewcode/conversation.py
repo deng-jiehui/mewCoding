@@ -41,5 +41,11 @@ class Conversation:
         """返回副本，外部修改不影响内部状态。"""
         return list(self._messages)
 
+    def replace_range(
+        self, start: int, stop: int, new_messages: list[Message]
+    ) -> None:
+        """用 new_messages 替换 [start, stop) 区间——摘要层重建历史的唯一入口。"""
+        self._messages[start:stop] = list(new_messages)
+
     def clear(self) -> None:
         self._messages.clear()
