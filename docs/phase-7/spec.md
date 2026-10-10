@@ -80,13 +80,17 @@ anchor    = 上次 API 响应的 prompt 总 token
   - 固定六段结构：背景与目标 / 关键决策与约定 / 重要发现 / 已完成事项 / 未完成事项 / 相关文件与代码位置
   - 只提取 `<summary>...</summary>` 内文；无标签则取全文兜底
 - 被摘要段渲染：role + text + 工具名 + 结果摘录，逐消息文本化；总渲染量 cap 150K 字符（超额时头尾各留一半、中间 `…[省略 N 字符]…`）
+- **存盘标记**：渲染时若某 ToolResultBlock 的 id 在 `replacements` 中，原文前加 `[注：该结果全文已存盘至 .mewcode/tool-results/{id}.txt]`——让摘要模型能把路径收进"相关文件与代码位置"段
 - **历史重建**（本层是唯一允许改写 conv 的操作）：
 
 ```
-新历史 = [压缩消息(user,<system-reminder>摘要+边界语), 保留的近期消息…]
+新历史 = [压缩消息(user,<system-reminder>摘要+边界语+存盘清单), 保留的近期消息…]
 压缩消息 = "<system-reminder>\n上下文已压缩。早前对话摘要：\n{summary}\n
-           边界：需文件细节请 read_file 重读，勿凭摘要脑补。\n</system-reminder>"
+           边界：需文件细节请 read_file 重读，勿凭摘要脑补。\n
+           早前工具结果全文存盘：\n{仍存活的 tool-results 路径列表}\n</system-reminder>"
 ```
+
+- 存盘清单 = 被摘要段内 `replacements` 的 id → `.mewcode/tool-results/{id}.txt`，逐行列出；清单为空则不追加该段
 
 - **账本重置**：被摘要掉的 id 从 `seen_ids`/`replacements` 移除（其消息已不存在，账本对应项清理）；保留段的账本不动
 
@@ -114,7 +118,7 @@ anchor    = 上次 API 响应的 prompt 总 token
 | 账本悬空 | 被摘要段包含的 id 从 seen_ids/replacements 移除（FR-3） |
 | 锚点作废 | 摘要重建后 anchor=None，全量估算到下次 usage 再锚定（FR-1） |
 | 摘要输入 | 渲染的是 **conv 原文**（非视图）——被存盘结果的全文喂给摘要模型，摘要质量不吃预览折扣；这也是视图模型的红利 |
-| 孤儿文件 | 被摘要段引用的 `.mewcode/tool-results/*.txt` 不删（无害残留，session 结束即意义终结） |
+| 存盘续命 | 被摘要段的存盘文件不删；渲染打标 + 边界消息附路径清单，恢复路径不因摘要断链 |
 - 每轮 `UsageOut` → `compactor.observe_usage(usage)`
 - 压缩动作发 `Compacted(kind: "offload"|"summary", detail)` 事件，TUI 显示 `  · 压缩: 存盘 N 块` / `  · 压缩: 摘要 K→1 + 保留 M`
 
