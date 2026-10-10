@@ -51,6 +51,7 @@ anchor    = 上次 API 响应的 prompt 总 token
 - 锚点取协议对应字段：anthropic = `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`；openai = `input_tokens`（已含 cached 子集，不可重复加）
 - 锚点记录覆盖的消息数 `anchor_len`；新增消息逐条 `est` 累加
 - 无锚点时（首轮/摘要后）全量字符估算
+- **估算对象一律为视图**：`needs_compact`、激活门、增量累加都按视图内容算（冻结块计预览长度，非原长）——est 的含义是"下个请求实际会发多少"
 - **摘要重建后锚点作废**：`anchor=None` 退回全量估算，直到下一次 `observe_usage` 再锚定（旧锚点的 anchor_len 与新历史条数无对应关系，不复用）
 - 阈值可配置：`context_window`（默认 200000）；触发线 = `context_window − max_tokens − margin`
 
@@ -117,14 +118,21 @@ anchor    = 上次 API 响应的 prompt 总 token
 
 - **账本重置**：被摘要掉的 id 从 `seen_ids`/`replacements` 移除（其消息已不存在，账本对应项清理）；保留段的账本不动
 
-### FR-4 熔断
+### FR-4 熔断与迟滞
 
 - 摘要调用（LLM 侧）连续失败 3 次 → `breaker_open`：auto 压缩关闭，发一次警告事件
 - 成功一次即复位计数；`/compact` 手动触发绕过熔断但仍计失败数
+- **迟滞保护**：记录上次压缩时的消息数 `last_compact_len`；`len(messages) − last_compact_len < 5` 且 est 仍超阈值 → 不再自动压缩（摘要成功但没腾够空间的病态场景防循环烧钱），每轮只发一次警告事件
 
 ### FR-5 手动触发
 
-- `/compact` 斜杠命令：输入态立即执行第二层，`margin=3000`，绕过熔断；完成输出 `已压缩：x 条消息 → 摘要 + y 条保留`
+- `/compact` 斜杠命令：输入态立即执行；先跑一遍 `apply_view`（L1 冻结+存盘），再按 `margin=3000` 触发第二层；绕过熔断；完成输出 `已压缩：x 条消息 → 摘要 + y 条保留`
+
+### FR-5b 被动兜底（估算误差的安全网）
+
+- `provider.stream` 抛 `ProviderError` 且消息含 `context`/`prompt_too_long`/`too_long`/`maximum` → 不 yield AgentError，强制 `compact(manual=True)` 后重试本轮 stream **一次**
+- 重试再失败 → 正常 AgentError 结束（估算误差兜底只救一次，不循环）
+- 该路径同样计摘要失败数（走统一 breaker）
 
 ### FR-6 接线
 

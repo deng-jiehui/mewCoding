@@ -89,6 +89,7 @@ SUMMARY_SYSTEM = """你是对话压缩器。禁止调用任何工具。
 class Summarizer:
     failures: int = 0                # 连续失败计数
     breaker_open: bool = False
+    last_compact_len: int = 0        # 迟滞保护：上次压缩后消息数
     def split_point(self, messages) -> int      # 从尾部 ≥5 条且 ≥10K tok + 配对保护前移
     def recent_files(self, messages) -> list[Path]  # 被摘要段 read_file path，≤5 去重
     async def summarize(self, provider, conv) -> Message | None:

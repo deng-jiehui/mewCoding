@@ -39,6 +39,8 @@
 - `summarize(provider, conv)`：渲染旧段 → `provider.stream(tools=[])` → 提取 `<summary>` → `conv.replace_range` 重建为 `[压缩消息]+保留段`
 - 渲染：role+text+工具名+结果摘录；150K cap 头尾保留
 - CircuitBreaker：连挂 3 次开闸；成功复位
+- 迟滞保护：`last_compact_len`；新增 <5 条且仍超阈值 → 不再 auto 压缩
+- 被动兜底：ProviderError 含 context/too_long → 强制 compact 重试一次
 - `off.forget(被摘要id)` 账本清理 + 锚点重置
 
 **测试要点**：
@@ -51,6 +53,8 @@
 # FakeProvider 输出 <analysis>x</analysis><summary>S</summary> → 摘要=S
 # 无标签输出 → 全文兜底为摘要
 # 熔断：连续 3 次 provider 抛错 → breaker_open，第 4 次不调用直接返回 False
+# 迟滞：压缩成功后历史未增长（<5 新消息）且仍超阈值 → 不再自动压缩
+# 被动兜底：FakeProvider 先抛 prompt_too_long → compact 触发后重试成功
 # 重建：conv 首消息是 <system-reminder> 压缩消息，尾部原文保留
 # 账本：被摘要段的 seen/replacements 清理；保留段的项仍在
 ```
