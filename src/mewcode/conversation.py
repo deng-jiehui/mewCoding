@@ -14,11 +14,22 @@ from mewcode.providers.base import ToolCallDone  # noqa: F401  # 类型引用
 
 
 class Conversation:
-    def __init__(self) -> None:
+    def __init__(self, listener=None) -> None:
         self._messages: list[Message] = []
+        self.listener = listener  # 可选观察者：message_added / history_rebuilt
+
+    def _notify_added(self, m: Message) -> None:
+        if self.listener is not None:
+            self.listener.message_added(m)
+
+    def _notify_rebuilt(self) -> None:
+        if self.listener is not None:
+            self.listener.history_rebuilt()
 
     def add(self, role: Role, content: "str | list[ContentBlock]") -> None:
-        self._messages.append(Message(role, content))
+        m = Message(role, content)
+        self._messages.append(m)
+        self._notify_added(m)
 
     def add_assistant(
         self, text: str, tool_calls: list[ToolCallDone] | None = None
@@ -29,12 +40,16 @@ class Conversation:
             blocks.append(TextBlock(text))
         for c in tool_calls or []:
             blocks.append(ToolUseBlock(c.id, c.name, c.input))
-        self._messages.append(Message("assistant", blocks if blocks else ""))
+        m = Message("assistant", blocks if blocks else "")
+        self._messages.append(m)
+        self._notify_added(m)
 
     def add_tool_results(self, results: list[ToolResultBlock]) -> None:
         """工具结果回灌：以 user 角色装 ToolResultBlock（anthropic 约定；
         openai 序列化时展开为 role:"tool" 消息）。"""
-        self._messages.append(Message("user", list(results)))
+        m = Message("user", list(results))
+        self._messages.append(m)
+        self._notify_added(m)
 
     @property
     def messages(self) -> list[Message]:
@@ -46,6 +61,8 @@ class Conversation:
     ) -> None:
         """用 new_messages 替换 [start, stop) 区间——摘要层重建历史的唯一入口。"""
         self._messages[start:stop] = list(new_messages)
+        self._notify_rebuilt()
 
     def clear(self) -> None:
         self._messages.clear()
+        self._notify_rebuilt()
