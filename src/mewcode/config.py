@@ -35,6 +35,8 @@ class Config:
     cache_prompt: bool = True  # anthropic 打 cache_control 断点；调试用
     permission_mode: str = "default"  # strict | default | permissive
     context_window: int = 200_000  # 模型上下文窗口（压缩触发基准）
+    memory_enabled: bool = True    # 自动笔记 + 指令文件 + 记忆索引注入
+    session_persist: bool = True   # 会话 JSONL 存档与 /resume
 
 
 def find_config_path(cli_path: str | None) -> Path:
@@ -109,6 +111,8 @@ def load_config(path: Path) -> Config:
             cache_prompt=_opt_bool(raw, "cache_prompt", True),
             permission_mode=str(raw.get("permission_mode") or "default"),
             context_window=_opt_int(raw, "context_window", 200_000),
+            memory_enabled=_opt_bool(raw, "memory_enabled", True),
+            session_persist=_opt_bool(raw, "session_persist", True),
         )
     except (TypeError, ValueError) as e:
         raise ConfigError(f"配置数值字段非法: {e}") from e

@@ -17,6 +17,9 @@ api_key: ${ANTHROPIC_API_KEY}          # 支持 ${ENV_VAR} 展开，也可直接
 # max_iterations: 30                   # Agent Loop 单任务最大迭代数，默认 30
 # cache_prompt: true                   # anthropic 打 cache_control 断点（默认开，调试可关）
 # permission_mode: default             # 权限模式：strict | default | permissive（默认 default）
+# context_window: 200000               # 模型上下文窗口（压缩触发基准），默认 200000
+# memory_enabled: true                 # 指令文件 + 自动笔记 + 记忆索引注入（默认开）
+# session_persist: true                # 会话 JSONL 存档与 /resume（默认开）
 
 # ===== MCP Server（可选）=====
 # 两层合并：~/.mewcode/config.yaml 铺底，本文件同名条目覆盖。

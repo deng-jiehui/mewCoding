@@ -30,10 +30,19 @@ from mewcode.agent.loop import AgentLoop
 from mewcode.compaction import Compactor
 from mewcode.config import Config
 from mewcode.conversation import Conversation
+from mewcode.memory.instructions import load_instructions
+from mewcode.memory.notes import NoteStore
+from mewcode.memory.session import SessionStore
 from mewcode.permission import PermissionEngine
 from mewcode.prompt import render_banner
-from mewcode.providers.base import Provider, TextDelta, ThinkingDelta
+from mewcode.providers.base import (
+    Provider,
+    ReminderBlock,
+    TextDelta,
+    ThinkingDelta,
+)
 from mewcode.sysprompt import PlanModeReminder, build_system
+from mewcode.sysprompt.modules import PromptModule
 from mewcode.tools.base import ToolContext
 from mewcode.tools.registry import ToolRegistry
 from mewcode.tui.renderer import StreamRenderer, emit_line
@@ -47,6 +56,8 @@ _HELP = """\
   /mode    查看或切换权限模式（strict | default | permissive）
            输入状态下按 Shift+Tab 也可循环切换
   /compact 手动压缩上下文（工具结果存盘 + 摘要）
+  /resume  恢复历史会话（无参列表，/resume N 或 id 前缀加载）
+  /memory  查看当前记忆索引
   /exit    退出（同 /quit、Ctrl+D）
 
 流式输出中按 Esc 或 Ctrl+C 中断当前任务"""
@@ -207,6 +218,21 @@ async def run_repl(
         Path.cwd(), config.protocol, config.context_window, config.max_tokens
     )
 
+    # ---- 记忆三件套：指令文件 / 会话存档 / 自动笔记 ----
+    cwd, home = Path.cwd(), Path.home()
+    instr_blocks = (
+        load_instructions(cwd, home) if config.memory_enabled else []
+    )
+    note_store = NoteStore(cwd, home) if config.memory_enabled else None
+    session_store = SessionStore(cwd) if config.session_persist else None
+    if session_store is not None:
+        removed = session_store.gc()
+        if removed:
+            emit_line(f"已清理 {removed} 个过期会话存档", "dim")
+        session_store.bind(conv)
+        session_store.new_session()
+        conv.listener = session_store
+
     # 权限确认走 Future 通道：工厂产单次 Future，弹窗在独立 task 里
     # set_result 回传（永不阻塞）；取消竞态下由 ask() 清理段兜底送 "n"
     ask_paused = threading.Event()   # 弹窗期间暂停按键监听，防 watcher 抢输入
@@ -249,6 +275,20 @@ async def run_repl(
         in_plan = plan_policy is not None
         specs = registry.specs(read_only_only=in_plan)
         ctx.allow_read_only = in_plan
+
+        # 记忆索引每次 ask 重读注入（后台更新下一轮自然生效）
+        extra: list[PromptModule] = list(instr_blocks)
+        if note_store is not None:
+            for scope, label in (
+                ("user", "用户记忆"), ("project", "项目记忆")
+            ):
+                idx = note_store.index_text(scope)
+                if idx:
+                    extra.append(
+                        PromptModule(
+                            f"mem:{scope}", f"# {label}索引\n{idx}", cache=False
+                        )
+                    )
         loop = AgentLoop(
             provider,
             registry,
@@ -257,13 +297,19 @@ async def run_repl(
             reminder=plan_policy,
             compactor=compactor,
         )
-        agent = loop.run(conv, system=build_system(config), tools=specs)
+        agent = loop.run(
+            conv,
+            system=build_system(config, extra_modules=extra),
+            tools=specs,
+        )
         reason: str | None = None
+        reply_parts: list[str] = []
 
         async def consume() -> None:
             nonlocal reason
             async for ev in agent:
                 if isinstance(ev, TextOut):
+                    reply_parts.append(ev.text)
                     renderer.feed(TextDelta(ev.text))
                 elif isinstance(ev, ThinkOut):
                     renderer.feed(ThinkingDelta(ev.text))
@@ -309,6 +355,21 @@ async def run_repl(
         elif reason == "unknown_tool":
             emit_line("⚠ 模型连续调用了未知工具，已停止", "warn")
 
+        # 自然停止 → 触发判定 → 后台笔记更新（异常全吞不打断）
+        if reason == "completed" and note_store is not None:
+            if note_store.should_update(text):
+                reply = "".join(reply_parts)
+
+                async def _update() -> None:
+                    try:
+                        n = await note_store.update(provider, text, reply)
+                        if n:
+                            emit_line(f"  · 记忆更新 {n} 条", "dim")
+                    except Exception:
+                        pass  # best-effort，静默
+
+                asyncio.create_task(_update())
+
     while True:
         try:
             text = (await session.prompt_async("❯ ")).strip()
@@ -326,12 +387,66 @@ async def run_repl(
                 emit_line("再见", "dim")
                 return 0
             elif cmd == "/clear":
+                if session_store is not None:
+                    session_store.new_session()  # 旧文件封存可 resume
                 conv.clear()
                 compactor = Compactor(
                     Path.cwd(), config.protocol,
                     config.context_window, config.max_tokens,
                 )
                 emit_line("历史已清空", "dim")
+            elif cmd == "/memory":
+                if note_store is None:
+                    emit_line("记忆功能已禁用（memory_enabled=false）", "dim")
+                else:
+                    for scope, label in (
+                        ("user", "用户记忆"), ("project", "项目记忆")
+                    ):
+                        idx = note_store.index_text(scope) or "（空）"
+                        emit_line(f"── {label}索引 ──\n{idx}", "dim")
+            elif cmd == "/resume" or cmd.startswith("/resume "):
+                if session_store is None:
+                    emit_line("会话存档已禁用（session_persist=false）", "warn")
+                    continue
+                arg = cmd[7:].strip()
+                if not arg:
+                    metas = session_store.list_sessions()
+                    if not metas:
+                        emit_line("没有可恢复的会话", "dim")
+                    else:
+                        lines = [
+                            f"{i + 1}. {m.id}  {time.strftime('%m-%d %H:%M', time.localtime(m.mtime))}"
+                            f"  {m.msg_count}条  {m.title}"
+                            for i, m in enumerate(metas)
+                        ]
+                        emit_line(
+                            "可恢复会话（/resume N 或 id 前缀）：\n"
+                            + "\n".join(lines)
+                        )
+                    continue
+                loaded = session_store.load(arg)
+                if loaded is None:
+                    emit_line(f"找不到会话 {arg}", "warn")
+                    continue
+                msgs, path, warns = loaded
+                session_store.new_session()   # 封存旧档，换新文件续写
+                conv.replace_range(0, len(conv.messages), msgs)
+                gap_h = (time.time() - path.stat().st_mtime) / 3600
+                if gap_h > 12:
+                    span = (
+                        f"{gap_h / 24:.0f} 天" if gap_h > 24
+                        else f"{gap_h:.0f} 小时"
+                    )
+                    conv.add("user", [ReminderBlock(
+                        f"本次会话恢复自 {span} 前，注意上下文时效"
+                    )])
+                for w in warns:
+                    emit_line(f"  · {w}", "warn")
+                # est 超阈值 → 自动先压一次
+                _, cevs = await compactor.before_request(conv, provider)
+                for ce in cevs:
+                    emit_line(f"  · 压缩[{ce.kind}]: {ce.detail}", "dim")
+                emit_line(f"已恢复会话 {path.stem}（{len(msgs)} 条消息）", "dim")
             elif cmd == "/compact":
                 _, cevs = await compactor.before_request(
                     conv, provider, manual=True

@@ -9,3 +9,5 @@ dist/
 build/
 .mewcode/rules.local.yaml
 .mewcode/tool-results/
+.mewcode/sessions/
+.mewcode/memory/

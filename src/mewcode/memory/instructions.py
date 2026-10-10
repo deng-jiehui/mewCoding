@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from mewcode.providers.base import SystemBlock
+from mewcode.sysprompt.modules import PromptModule
 
 _INCLUDE_RE = re.compile(r"^@(\S+)\s*$", re.M)
 MAX_DEPTH = 5
@@ -24,9 +24,9 @@ def _layers(cwd: Path, home: Path) -> list[tuple[Path, Path]]:
     ]
 
 
-def load_instructions(cwd: Path, home: Path) -> list[SystemBlock]:
-    """三层加载拼 SystemBlock 列表；缺失/读失败的层跳过。"""
-    blocks: list[SystemBlock] = []
+def load_instructions(cwd: Path, home: Path) -> list[PromptModule]:
+    """三层加载拼 PromptModule 列表（extra_modules 用）；缺失/读失败跳过。"""
+    blocks: list[PromptModule] = []
     for path, root in _layers(Path(cwd), Path(home)):
         try:
             text = path.read_text(encoding="utf-8")
@@ -36,7 +36,11 @@ def load_instructions(cwd: Path, home: Path) -> list[SystemBlock]:
             text, path.parent, root, {path.resolve()}, 0
         )
         blocks.append(
-            SystemBlock(f"# 项目指令（{path}）\n{expanded}")
+            PromptModule(
+                f"instr:{path.name}",
+                f"# 项目指令（{path}）\n{expanded}",
+                cache=False,
+            )
         )
     return blocks
 
