@@ -198,6 +198,9 @@ async def run_repl(
             + ("" if permission.mode == "default" else f" · {permission.mode}")
         ),
     )
+    # 权限弹窗独立 session：与主输入框各持一个 Application，
+    # 结构性规避 "Application is already running" 重入冲突
+    ask_session: PromptSession = PromptSession()
     conv = Conversation()
     renderer = StreamRenderer()
     compactor = Compactor(
@@ -220,7 +223,7 @@ async def run_repl(
             ask_paused.set()
             try:
                 async with prompt_lock:
-                    ans = await session.prompt_async(
+                    ans = await ask_session.prompt_async(
                         f'权限确认 ▸ {name}("{detail}")\n'
                         "[y] 本次 / [a] 本会话 / [p] 永久 / [n] 拒绝: "
                     )
