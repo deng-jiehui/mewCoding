@@ -38,3 +38,27 @@ class PlanModeReminder:
         if self._round == 1 or self._round % REMINDER_FULL_EVERY == 0:
             return PLAN_FULL
         return PLAN_BRIEF
+
+
+class ChainReminder:
+    """组合多个注入策略：各非 None 文本按序拼接，全 None → None。"""
+
+    def __init__(self, policies) -> None:
+        self._policies = [p for p in policies if p is not None]
+
+    def reminder_for(self, round_in_session: int) -> str | None:
+        parts = [
+            t for p in self._policies
+            if (t := p.reminder_for(round_in_session))
+        ]
+        return "\n\n".join(parts) or None
+
+
+class SkillReminder:
+    """激活 Skill 的 SOP 注入策略：每轮全量（不走 FULL/BRIEF 节奏）。"""
+
+    def __init__(self, manager) -> None:
+        self._manager = manager
+
+    def reminder_for(self, _round_in_session: int) -> str | None:
+        return self._manager.rendered_sops()

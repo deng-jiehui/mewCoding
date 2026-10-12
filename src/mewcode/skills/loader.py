@@ -56,7 +56,7 @@ def _dir_tool_names(skill_dir: Path) -> tuple[str, ...]:
     return tuple(p.stem for p in sorted(tdir.glob("*.json")))
 
 
-def _parse_stub(
+def parse_stub(
     md_path: Path, layer: str, known_tools: set[str]
 ) -> SkillStub:
     """frontmatter → SkillStub；校验失败抛 SkillParseError（该文件禁用）。"""
@@ -111,7 +111,7 @@ def scan_layers(
             continue
         for md in _iter_entries(root):
             try:
-                stub = _parse_stub(md, layer, known_tools)
+                stub = parse_stub(md, layer, known_tools)
             except (SkillParseError, OSError) as e:
                 errors.append(f"skill[{layer}] {md}: {e}")
                 continue

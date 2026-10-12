@@ -36,6 +36,9 @@ class ToolContext:
     # 权限系统（Phase 5）：None = 不启用权限管线（测试/极简场景全放行）
     permission: "PermissionEngine | None" = None
     permission_ask: "AskFn | None" = None
+    # Skill 白名单（Phase 10）：None = 不收窄；命中集合外的工具在
+    # execute 硬拦。is_system_tool 恒豁免（激活入口不被锁死）。
+    allowed_tools: "frozenset[str] | None" = None
 
 
 class Tool(ABC):

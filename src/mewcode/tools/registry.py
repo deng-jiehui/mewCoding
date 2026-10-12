@@ -38,6 +38,10 @@ class ToolRegistry:
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
 
+    def unregister(self, name: str) -> None:
+        """摘除工具（Skill 专属工具随 /clear 注销）。"""
+        self._tools.pop(name, None)
+
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
@@ -48,6 +52,16 @@ class ToolRegistry:
             for t in self._tools.values()
             if not read_only_only or t.read_only
         ]
+
+    def specs_filtered(
+        self, read_only_only: bool = False,
+        allowed: "frozenset[str] | None" = None,
+    ) -> list[ToolSpec]:
+        """specs ∩ 白名单：模型只见允许的工具（execute 侧另有硬拦兜底）。"""
+        specs = self.specs(read_only_only)
+        if allowed is None:
+            return specs
+        return [s for s in specs if s.name in allowed]
 
     def is_read_only(self, name: str) -> bool:
         """分批判定；未知工具返回 False（按非只读串行处理）。"""
@@ -69,6 +83,13 @@ class ToolRegistry:
         if tool is None:
             known = ", ".join(sorted(self._tools)) or "（无）"
             return ToolResult(f"未知工具: {name}。可用工具: {known}", is_error=True)
+
+        # Skill 白名单硬拦：skill 工具在 allowed 集里故不拦；
+        # fork 集刻意不含 skill → 禁嵌套
+        if ctx.allowed_tools is not None and name not in ctx.allowed_tools:
+            return ToolResult(
+                f"工具不在当前 Skill 白名单: {name}", is_error=True
+            )
 
         if tool.params_model is None:
             # 远端 schema 工具（MCP）：跳过本地校验，原始参数直传
