@@ -28,6 +28,7 @@ from mewcode.agent.events import (
 )
 from mewcode.agent.loop import AgentLoop
 from mewcode.commands import (
+    Command,
     CommandEnv,
     CommandRegistry,
     dispatch,
@@ -42,8 +43,17 @@ from mewcode.memory.notes import NoteStore
 from mewcode.memory.session import SessionStore
 from mewcode.permission import PermissionEngine
 from mewcode.prompt import render_banner
+from mewcode.providers import create_provider
 from mewcode.providers.base import Provider, TextDelta, ThinkingDelta
-from mewcode.sysprompt import PlanModeReminder, build_system
+from mewcode.skills import scan_layers
+from mewcode.skills.manager import SkillManager
+from mewcode.skills.tool import SkillTool
+from mewcode.sysprompt import (
+    ChainReminder,
+    PlanModeReminder,
+    SkillReminder,
+    build_system,
+)
 from mewcode.sysprompt.modules import PromptModule
 from mewcode.tools.base import ToolContext
 from mewcode.tools.registry import ToolRegistry
@@ -163,6 +173,27 @@ def _usage_line(usage: dict | None) -> str:
     return " · ".join(parts)
 
 
+def _skill_command(env: CommandEnv, name: str):
+    """skill 斜杠入口工厂：shared 激活+送提示；fork 独立跑摘要回流。"""
+
+    async def handler(host, args: str) -> None:
+        mgr = env.skill_manager
+        skill, msg = await mgr.activate(name, args)
+        if skill is None:
+            host.show(msg, "warn")
+            return
+        if skill.stub.mode == "fork":
+            host.show(f"  · skill {name} 独立执行中", "dim")
+            summary = await mgr.run_fork(skill, args, env.tool_ctx)
+            await host.send_prompt(
+                f"[{name} 独立执行结果]\n{summary}\n请向用户汇报要点。"
+            )
+        else:
+            await host.send_prompt(args or f"请按 {name} 的 SOP 指令执行")
+
+    return handler
+
+
 async def run_repl(
     config: Config,
     provider: Provider,
@@ -210,14 +241,38 @@ async def run_repl(
         session_store.new_session()
         conv.listener = session_store
 
+    # ---- Phase 10：Skill 三级扫描 + 管理器 ----
+    skill_roots = [
+        ("project", cwd / ".mewcode" / "skills"),
+        ("user", home / ".mewcode" / "skills"),
+        ("builtin", Path(__file__).parent.parent / "skills" / "builtin"),
+    ]
+    known_tools = {s.name for s in registry.specs()} | {"skill"}
+    skill_index, skill_errors = scan_layers(skill_roots, known_tools)
+    for e in skill_errors:
+        emit_line(f"skill 警告: {e}", "warn")
+    skill_manager = SkillManager(
+        registry, config, create_provider, conv,
+        skill_index, skill_errors, known_tools,
+    )
+    registry.register(SkillTool(skill_manager))  # 系统级激活入口
+    skill_reminder = SkillReminder(skill_manager)
+
     # ---- Phase 9：命令注册中心（冲突即启动期炸） ----
     env = CommandEnv(
         conv=conv, compactor=compactor, provider=provider, config=config,
         permission=permission, session_store=session_store,
-        note_store=note_store,
+        note_store=note_store, skill_manager=skill_manager,
     )
     cmd_registry = CommandRegistry()
     register_builtins(cmd_registry, env)
+    for stub in skill_index.values():
+        cmd_registry.register(Command(
+            name=stub.name,
+            handler=_skill_command(env, stub.name),
+            kind="prompt", desc=stub.desc,
+            usage=f"/{stub.name} [参数]", arg_hint="skill 参数",
+        ))
 
     session: PromptSession = PromptSession(
         key_bindings=kb,
@@ -267,6 +322,7 @@ async def run_repl(
     ctx = ToolContext(
         cwd=Path.cwd(), permission=permission, permission_ask=permission_ask
     )
+    env.tool_ctx = ctx  # fork 执行复用同一 ctx 模板（权限管线继承）
 
     quit_requested = False
 
@@ -300,8 +356,12 @@ async def run_repl(
     async def ask(text: str) -> None:
         conv.add("user", text)
         in_plan = plan_policy is not None
-        specs = registry.specs(read_only_only=in_plan)
         ctx.allow_read_only = in_plan
+        # Skill 白名单每轮重算（激活态可变）
+        ctx.allowed_tools = skill_manager.allowed()
+        specs = registry.specs_filtered(
+            read_only_only=in_plan, allowed=ctx.allowed_tools
+        )
 
         # 记忆索引每次 ask 重读注入（后台更新下一轮自然生效）
         extra: list[PromptModule] = list(instr_blocks)
@@ -316,12 +376,18 @@ async def run_repl(
                             f"mem:{scope}", f"# {label}索引\n{idx}", cache=False
                         )
                     )
+        # Skills stage1 索引：只含 name+desc，正文待激活
+        skills_idx = skill_manager.index_text()
+        if skills_idx:
+            extra.append(
+                PromptModule("skills:index", skills_idx, cache=False)
+            )
         loop = AgentLoop(
             provider,
             registry,
             ctx,
             max_iterations=config.max_iterations,
-            reminder=plan_policy,
+            reminder=ChainReminder([plan_policy, skill_reminder]),
             compactor=env.compactor,  # /clear 会重建，每次从 env 取
         )
         agent = loop.run(

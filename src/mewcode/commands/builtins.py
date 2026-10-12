@@ -28,6 +28,8 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
     async def clear(host: CommandHost, args: str) -> None:
         if env.session_store is not None:
             env.session_store.new_session()  # 旧档封存
+        if env.skill_manager is not None:
+            env.skill_manager.clear_active()  # 顺带复位激活 skill
         env.conv.clear()
         env.compactor = Compactor(
             Path.cwd(), env.config.protocol,
@@ -117,6 +119,21 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
         ]
         host.show("\n".join(lines))
 
+    async def skills(host: CommandHost, args: str) -> None:
+        mgr = env.skill_manager
+        if mgr is None:
+            host.show("Skill 功能未启用", "warn")
+            return
+        active = mgr.active_names()
+        lines = [
+            f"{'*' if s.name in active else ' '} /{s.name}"
+            f"  [{s.layer}] {s.desc}（{s.mode}）"
+            for s in sorted(mgr.index.values(), key=lambda x: x.name)
+        ]
+        host.show(
+            "可用 Skills（* = 已激活）：\n" + ("\n".join(lines) or "（无）")
+        )
+
     async def review(host: CommandHost, args: str) -> None:
         target = args or "当前工作区未提交的改动（用 git diff/status 查看）"
         await host.send_prompt(
@@ -162,6 +179,10 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
         desc="查看或切换权限模式（strict | default | permissive）",
         usage="/permission [模式]", aliases=("mode",),
         arg_hint="strict|default|permissive",
+    ))
+    reg.register(Command(
+        name="skills", handler=skills, kind="local",
+        desc="列出可用 Skills 及激活状态",
     ))
     reg.register(Command(
         name="status", handler=status, kind="local",

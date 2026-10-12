@@ -7,8 +7,10 @@ from mewcode.sysprompt.reminders import (
     PLAN_BRIEF,
     PLAN_FULL,
     REMINDER_FULL_EVERY,
+    ChainReminder,
     PlanModeReminder,
     ReminderPolicy,
+    SkillReminder,
 )
 
 __all__ = [
@@ -16,8 +18,10 @@ __all__ = [
     "build_env_block",
     "FIXED_MODULES",
     "PromptModule",
+    "ChainReminder",
     "PlanModeReminder",
     "ReminderPolicy",
+    "SkillReminder",
     "PLAN_FULL",
     "PLAN_BRIEF",
     "REMINDER_FULL_EVERY",

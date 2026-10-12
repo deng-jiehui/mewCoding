@@ -132,6 +132,9 @@ class SkillManager:
         out.add(SKILL_TOOL_NAME)  # 激活入口恒在，不被白名单锁死
         return frozenset(out)
 
+    def active_names(self) -> set[str]:
+        return set(self._active)
+
     def clear_active(self) -> None:
         """/clear 联动：清 active + 专属工具从 registry 摘除。"""
         for s, _ in self._active.values():

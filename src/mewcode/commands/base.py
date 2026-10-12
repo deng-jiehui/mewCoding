@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from mewcode.memory.session import SessionStore
     from mewcode.permission import PermissionEngine
     from mewcode.providers.base import Provider
+    from mewcode.skills.manager import SkillManager
+    from mewcode.tools.base import ToolContext
 
 CommandKind = Literal["local", "ui", "prompt"]
 
@@ -79,3 +81,6 @@ class CommandEnv:
     permission: "PermissionEngine | None" = None
     session_store: "SessionStore | None" = None
     note_store: "NoteStore | None" = None
+    # Phase 10：skill 激活态管理 + fork 用 ctx 模板（app.py 装配后填）
+    skill_manager: "SkillManager | None" = None
+    tool_ctx: "ToolContext | None" = None
