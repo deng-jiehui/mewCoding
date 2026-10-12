@@ -67,7 +67,9 @@ foo/
 | mode | 语义 |
 |---|---|
 | shared | SOP 钉进当前对话，模型原地执行，全部消息留在主历史 |
-| fork | 新建 Conversation（种子 = 主历史末 `history` 条 + `SOP({{args}})` 为 user 消息）→ 独立 AgentLoop → 终复文本作结果回流主历史 |
+| fork | 新建 Conversation（种子 = 主历史末 `history` 条**边界对齐截取** + `SOP({{args}})` 为 user 消息）→ 独立 AgentLoop → 终复文本作结果回流主历史 |
+
+- 截取边界对齐：取末 N 条后向前扩展——若切片首条为 assistant 或 tool_result 型 user，继续前含直到首条是普通 user 文本消息（防悬空 tool_result / 首条非 user）
 
 - fork 的 `model` 有值 → `dataclasses.replace(config, model=x)` + `provider_factory` 另建 provider
 - fork 内 `allowed_tools` = 该 skill 白名单 ∪ 专属工具（**不含 skill 工具**——禁嵌套）

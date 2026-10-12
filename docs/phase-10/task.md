@@ -48,7 +48,8 @@
 # clear_active → active 空 + 专属工具从 registry 摘除 + allowed → None
 # SkillReminder 无 active → None；有 → 每轮全量 SOP
 # ChainReminder 拼接 plan + skill
-# run_fork：FakeProvider 脚本 → 返回终复文本；fork ctx 无 skill 工具；history 截取正确
+# run_fork：FakeProvider 脚本 → 返回终复文本；fork ctx 无 skill 工具
+# history 截取边界对齐：首条为 assistant/tool_result 型 → 向前扩展至普通 user 文本
 # model 覆盖 → provider_factory 收到 replace 后的 config
 # 激活不存在 → 错误文本含可用列表
 ```
