@@ -410,13 +410,9 @@ async def run_repl(
             continue
         # 分流：/ 开头走命令分发（本地/UI/prompt），其余进 ask() 对话通道
         if text.startswith("/"):
-            handled = await dispatch(text, host, cmd_registry)
+            await dispatch(text, host, cmd_registry)
             if quit_requested:
                 emit_line("再见", "dim")
                 return 0
-            if not handled:  # 无法解析的 / 输入（如单独的 "/"）
-                emit_line(
-                    f"未知命令 {text}，输入 /help 查看可用命令", "warn"
-                )
             continue
         await ask(text)
