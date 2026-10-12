@@ -20,6 +20,7 @@ from mewcode.agent.events import (
     AgentDone,
     AgentError,
     Compacted,
+    RoundStart,
     TextOut,
     ThinkOut,
     ToolCallEnd,
@@ -38,6 +39,7 @@ from mewcode.commands.completer import CommandCompleter
 from mewcode.compaction import Compactor
 from mewcode.config import Config
 from mewcode.conversation import Conversation
+from mewcode.hooks.engine import HookEngine, HookReminder
 from mewcode.memory.instructions import load_instructions
 from mewcode.memory.notes import NoteStore
 from mewcode.memory.session import SessionStore
@@ -324,6 +326,18 @@ async def run_repl(
     )
     env.tool_ctx = ctx  # fork 执行复用同一 ctx 模板（权限管线继承）
 
+    # ---- Phase 11：Hook 引擎（三层 hooks.yaml，mtime 懒热更） ----
+    hook_engine = HookEngine(
+        [
+            cwd / ".mewcode" / "hooks.local.yaml",
+            cwd / ".mewcode" / "hooks.yaml",
+            home / ".mewcode" / "hooks.yaml",
+        ],
+        log=lambda t: emit_line(t, "warn"),
+    )
+    ctx.hooks = hook_engine
+    hook_reminder = HookReminder(hook_engine)
+
     quit_requested = False
 
     class _Host:
@@ -354,6 +368,7 @@ async def run_repl(
     host = _Host()
 
     async def ask(text: str) -> None:
+        await hook_engine.fire("user_message", {"text": text})
         conv.add("user", text)
         in_plan = plan_policy is not None
         ctx.allow_read_only = in_plan
@@ -387,7 +402,9 @@ async def run_repl(
             registry,
             ctx,
             max_iterations=config.max_iterations,
-            reminder=ChainReminder([plan_policy, skill_reminder]),
+            reminder=ChainReminder(
+                [plan_policy, skill_reminder, hook_reminder]
+            ),
             compactor=env.compactor,  # /clear 会重建，每次从 env 取
         )
         agent = loop.run(
@@ -401,7 +418,9 @@ async def run_repl(
         async def consume() -> None:
             nonlocal reason
             async for ev in agent:
-                if isinstance(ev, TextOut):
+                if isinstance(ev, RoundStart):
+                    await hook_engine.fire("round_start", {"round": ev.n})
+                elif isinstance(ev, TextOut):
                     reply_parts.append(ev.text)
                     renderer.feed(TextDelta(ev.text))
                 elif isinstance(ev, ThinkOut):
@@ -422,7 +441,6 @@ async def run_repl(
                     emit_line(f"错误：{ev.message}", "error")
                 elif isinstance(ev, AgentDone):
                     reason = ev.reason
-                # RoundStart 静默
 
         renderer.begin()
         task = asyncio.create_task(consume())
@@ -448,7 +466,11 @@ async def run_repl(
         elif reason == "unknown_tool":
             emit_line("⚠ 模型连续调用了未知工具，已停止", "warn")
 
-        # 自然停止 → 触发判定 → 后台笔记更新（异常全吞不打断）
+        # 自然停止 → assistant_message hook + 后台笔记更新（异常全吞不打断）
+        if reason == "completed":
+            await hook_engine.fire(
+                "assistant_message", {"text": "".join(reply_parts)}
+            )
         if reason == "completed" and note_store is not None:
             if note_store.should_update(text):
                 reply = "".join(reply_parts)
@@ -463,11 +485,18 @@ async def run_repl(
 
                 asyncio.create_task(_update())
 
+    async def _shutdown() -> None:
+        await hook_engine.fire("session_end", {})
+        await hook_engine.aclose()
+
+    await hook_engine.fire("session_start", {"cwd": str(cwd)})
+
     while True:
         try:
             text = (await session.prompt_async("❯ ")).strip()
         except EOFError:  # Ctrl+D
             emit_line("再见", "dim")
+            await _shutdown()
             return 0
         except KeyboardInterrupt:  # 空输入上的 Ctrl+C：清行继续
             continue
@@ -479,6 +508,7 @@ async def run_repl(
             await dispatch(text, host, cmd_registry)
             if quit_requested:
                 emit_line("再见", "dim")
+                await _shutdown()
                 return 0
             continue
         await ask(text)

@@ -110,6 +110,14 @@ class ToolRegistry:
                 f"计划模式下不允许执行非只读工具: {name}", is_error=True
             )
 
+        # Hook tool_pre：参数校验后、权限前——被拦不浪费确认弹窗
+        if ctx.hooks is not None:
+            deny = await ctx.hooks.tool_pre(
+                name, raw, tool.rule_arg(raw)
+            )
+            if deny is not None:
+                return ToolResult(f"hook 拦截: {deny}", is_error=True)
+
         # 权限管线：黑名单 → 沙箱 → 规则 → 模式 → 人在回路
         if ctx.permission is not None:
             verdict = await ctx.permission.decide(
@@ -131,5 +139,15 @@ class ToolRegistry:
             raise
         except Exception as e:  # noqa: BLE001 —— 兜底包装回灌，不向上抛
             return ToolResult(f"{type(e).__name__}: {e}", is_error=True)
+
+        # Hook tool_post：拿到结果后触发（观察/日志/注入，engine 内部隔离）
+        if ctx.hooks is not None:
+            await ctx.hooks.fire("tool_post", {
+                "tool": name,
+                "arg": tool.rule_arg(raw) or "",
+                "args": raw,
+                "result": result.content[:4000],
+                "is_error": result.is_error,
+            })
         result.content = truncate(result.content)
         return result

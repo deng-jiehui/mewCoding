@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Any
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -39,6 +40,8 @@ class ToolContext:
     # Skill 白名单（Phase 10）：None = 不收窄；命中集合外的工具在
     # execute 硬拦。is_system_tool 恒豁免（激活入口不被锁死）。
     allowed_tools: "frozenset[str] | None" = None
+    # Hook 引擎（Phase 11）：None = 无 hook；tool_pre/tool_post 经此到达
+    hooks: "Any | None" = None
 
 
 class Tool(ABC):
