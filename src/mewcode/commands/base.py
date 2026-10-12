@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Awaitable, Callable, Literal, Protocol
 
 from mewcode.errors import MewCodeError
@@ -67,7 +67,10 @@ class CommandHost(Protocol):
 
 @dataclass
 class CommandEnv:
-    """注册时注入的业务依赖（可选项为禁用态 None）。"""
+    """注册时注入的业务依赖（可选项为禁用态 None）。
+
+    compactor 可被 /clear 重建——ask() 每次从 env 读取，不用缓存引用。
+    """
 
     conv: "Conversation"
     compactor: "Compactor"
@@ -76,6 +79,3 @@ class CommandEnv:
     permission: "PermissionEngine | None" = None
     session_store: "SessionStore | None" = None
     note_store: "NoteStore | None" = None
-    set_plan: Callable[[bool], None] = field(
-        default=lambda _on: None
-    )
