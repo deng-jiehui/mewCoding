@@ -72,10 +72,16 @@ def main() -> None:
         finally:
             await manager.aclose()
 
+    from mewcode.commands.base import CommandConflictError
+
     try:
         code = asyncio.run(_run())
     except KeyboardInterrupt:
         code = 130
+    except CommandConflictError as e:
+        # 命令名/别名撞车——启动期炸，不留到运行时
+        stderr.print(f"[red]命令注册冲突：{e}[/]")
+        code = 2
     sys.exit(code)
 
 
