@@ -5,9 +5,10 @@
 
 ## 范围
 
-**做**：统一 `agent` 工具（type 分流 role|fork）、Markdown+frontmatter 角色定义（四层加载）、
-两种执行形态、运行时隔离+基础设施共享、跑到底非交互执行、后台任务管理器（三种进入方式）、
-多层工具过滤防嵌套、`/tasks` 命令、Phase 11 agent 动作占位兑现。
+**做**：统一 `agent` 工具（subagent_type 分流）、Markdown+frontmatter 角色定义（四层加载）、
+定义式/Fork 两种形态、隔离+共享边界、跑到底非交互、后台管理器（显式/超时/ESC 三种进入）、
+`task_list/task_get/task_stop/send_message` 模型可见工具、`/tasks` 命令、
+Skill fork 重构走公共底座、Phase 11 agent 动作兑现、`enable_subagent_background` 开关。
 
 **不做**：Worktree 文件隔离、多 Agent 团队编排、后台任务跨会话持久化。
 
@@ -15,140 +16,188 @@
 
 ### FR-1 角色定义文件
 
-- 位置（低→高优先级，同名后者覆盖）：
-  `builtin/`（包内） < `plugin/`（保留层，本期空目录） < `~/.mewcode/agents/` < `./.mewcode/agents/`
-- 格式：`name.md` = YAML frontmatter + Markdown 正文（正文 = 子 Agent 系统提示）
-- frontmatter 字段：
+- 位置（低→高，同名后者覆盖）：
+  `builtin/`（包内） < `plugin/`（保留层，空目录） < `~/.mewcode/agents/` < `./.mewcode/agents/`
+- 格式：`name.md` = YAML frontmatter + Markdown 正文
+- frontmatter（camelCase，CC 对齐）：
 
 ```yaml
 ---
-name: explore                    # 必填，唯一；与命令撞名不管（不注册斜杠）
-description: 代码库只读探索        # 必填，一句话
-tools: [read_file, find_files]   # 可选，白名单；缺省 = 不收窄
-deny_tools: [run_command]        # 可选，黑名单，从生效集剔除
-model: inherit                   # 可选：inherit|haiku|sonnet|opus|<具体模型名>
-max_iterations: 20               # 可选，缺省复用 config
-permission_mode: default         # 可选：default|strict|permissive，缺省 default
+name: explore                      # 必填，唯一
+description: 只读探索代码库         # 必填，一句话
+tools: [read_file, find_files]     # 可选，白名单；缺省 = 不收窄
+disallowedTools: [run_command]     # 可选，黑名单，从生效集剔除
+model: inherit                     # inherit|haiku|sonnet|opus|<具体名>
+permissionMode: default            # default|strict|permissive|dontAsk
+maxTurns: 20                       # 可选，缺省复用 config
+systemPrompt: "..."                # 可选，覆盖正文作为系统提示
 ---
-你是代码库探索专家……（正文 = 子 Agent 的系统提示，全程伴随）
+正文 Markdown = 默认系统提示（systemPrompt 字段优先）
 ```
 
-- 集中校验于加载期：坏文件（无 name/desc、字段非法）跳过 + warning，不阻断其余
+- **校验**（加载期，AC22）：
+  - 缺 name/description/非 dict → 跳过 + warning
+  - `model` 未知值 → warning + fallback `inherit`
+  - `permissionMode` 未知值 → warning + fallback `default`
+  - `dontAsk` 映射引擎 `permissive`（Ask 类工具自动放行）
 
 ### FR-2 统一 `agent` 工具
 
 ```
 agent(
-    type: "role" | "fork",     # 必填，分流
-    role: str = "",            # type=role 必填，角色名
-    prompt: str,               # 必填，任务描述
-    background: bool = False,  # 显式后台
-    timeout: int = 240,        # 前台等待上限（秒），超时自动转后台
+    prompt: str,                       # 必填，任务描述
+    subagent_type: str | None = None,  # 给出=定义式；缺省=Fork 式
+    run_in_background: bool = False,   # 显式后台
+    timeout: int = 120,                # 前台等待上限（秒），超时自动转后台
 )
 ```
 
-- `is_system_tool=True`，工具列表恒定（两条路径同一个工具）
-- `type=fork` 时 `role` 忽略、`background` 强制 True
-- `type=role` 时 role 不存在 → is_error 返回（附可用角色列表）
+- `is_system_tool=True`，主 Agent 工具列表 schema 恒定（AC1）
+- `subagent_type` 给出但不存在 → is_error「未知 subagent_type」+ 可用列表（AC3）
+- Fork 路径（subagent_type 缺省）**强制后台**
+- `enable_subagent_background: false` 时：fork 调用 / run_in_background:true →
+  结构化错误「后台执行被禁用」（AC18）
 
 ### FR-3 两种执行形态
 
-**定义式（role）**：
+**定义式**：
 - 空白 `Conversation`
-- system = `build_system(config, extra)` + `PromptModule("agent:{role}", role_body, cache=False)`
-- 生效工具集 = `registry 全集 − NESTED_DENY ∩ role.tools − role.deny_tools`（role 无白名单字段则不减交集项）
+- system = `build_system(config)` + `PromptModule("agent:{name}", systemPrompt|body, cache=False)`
+- 工具列表 = `registry − ROLE_DENY ∩ tools − disallowedTools`
+  （`ROLE_DENY = {"agent","skill"}`——定义式看不到 agent 工具，AC6）
 
-**Fork 式（fork）**：
-- 种子 = 父 `conv.messages` 边界对齐截取（`_align_seed` 提为 `conversation.align_seed` 公共函数，skills 复用）
-- system = 父 agent 同路径装配（instr + mem + skills 索引）→ 前缀命中 prompt cache
-- 生效工具集 = 父 `ctx.allowed_tools − NESTED_DENY`（父 None 则全集减嵌套禁表）
+**Fork 式**：
+- 首条 user 以 `<fork_boilerplate>` 起头（AC4），其后接 prompt；种子 = 父历史边界对齐截取
+  （`_align_seed` 上提 `conversation.align_seed`，skills 复用）
+- system = 父 agent 同路径装配 → 前缀命中 prompt cache
+- 工具列表 = 父 allowed − `{skill}`——**保留 `agent` 工具在列表中**（AC5，F22 设计）
 
-**`NESTED_DENY = {"agent", "skill"}`**：子 Agent 不得再委派、不得激活 Skill——防无限嵌套。
+### FR-4 嵌套拦截（双防线）
 
-### FR-4 隔离与共享
+- `ctx.subagent_kind: str|None`（"role"|"fork"，主 agent 为 None）
+- 定义式：agent 工具直接从 allowed 剔除（第一道）
+- Fork：agent 工具在列表中，但 run() 检查 `ctx.subagent_kind == "fork"` →
+  is_error「Fork 子 Agent 不能再启动 Agent」（AC5）
+- 兜底（AC19）：fork 种子首条含 `<fork_boilerplate>`——即便 ctx 标记丢失，
+  agent 工具检测到 boilerplate 存在（ctx 携带 `fork_marker` 布尔）同样拦截
 
-| 隔离（每子 Agent 新建） | 共享 |
+### FR-5 隔离与共享
+
+| 隔离 | 共享 |
 |---|---|
-| `Conversation` | provider（role.model ≠ inherit 才 `replace(config, model=...)` 另建） |
-| `PermissionEngine`（mode 按角色）——**共享 rules 对象**（用户 p 批准不浪费） | HookEngine（子 agent 内 hook 照常生效） |
-| `ToolContext`（allowed_tools 按 FR-3 过滤） | cwd、provider_factory、permission_ask 主通道 |
-| usage 累计（UsageOut → task.usage） | emit_line（子事件输出主 TUI） |
+| Conversation | provider（model≠inherit 才 replace(config) 另建） |
+| PermissionEngine（mode 按角色，dontAsk→permissive）——**共享 rules 对象** | HookEngine |
+| ToolContext（allowed/subagent_kind/fork_marker） | cwd、provider_factory |
+| usage / tool_count 计数 | emit_line、permission_ask 主通道 |
 
-- 子 Agent "跑到底"非交互 ≠ 无权限确认：`permission_ask` 复用主通道（串行锁已有），
-  后台任务可弹确认；角色声明 `permission_mode: permissive` 才是无人值守
-- 子 Agent 工具 timeout/输出截断复用 registry 现有逻辑
+- `permissionMode ≠ dontAsk` 且命中 ask 路径 → 复用主 permission_ask（串行锁），
+  弹窗前 emit `[来自 SubAgent {name}] 等待审批`（AC8）
+- dontAsk → 子 PermissionEngine mode=permissive，Ask 类直接放行（AC7）
 
-### FR-5 执行与结果回流
+### FR-6 执行、超时与后台
 
-- 标准 `AgentLoop`，终复（模型不再调工具）即完成，末轮文本 = 结果
-- **前台**：`asyncio.wait_for(task, timeout)` → 结果作 tool_result 返回（附 usage 行）
-- **后台**：立即返回 `task tN 已启动`；完成时 `manager.notices.append(summary)` →
-  `NoticeReminder` 下轮请求注入末条 user（复用 reminder 通道，不插消息——不破坏交替）
-- 前台超时 → 自动转后台，返回 `已转后台 tN`
-- **手动切**：`_KeyWatcher` 增加 `\x02`（Ctrl+B）→ `ctx.detach_event.set()` →
-  前台等待轮询到标志即转后台返回（任务不取消）
-- 子 Agent 中途失败/被取消 → task.status=failed/cancelled，notices 照样回流错误摘要
+- 标准 `AgentLoop` 跑到底，**终复 = 最后一条 assistant 文本**（AC2）+ usage 行
+- **前台**：`wait_for(task, timeout=120)`
+  - 完成 → tool_result(text+usage)
+  - 超时 → 自动转后台，返回 `status:"timed_out_to_background"` + task_id（AC10）
+  - **ESC** → 转后台（AC11）：`_KeyWatcher` ESC 时若 `subagent_active` 置位 →
+    `detach_event.set()` 不取消主 task；否则维持原取消语义
+- **后台**：`run_in_background:true` → 立即返回 `{task_id, status:"async_launched"}`（AC9）
+- 完成 → `manager.notices.append(...)` → `NoticeReminder` 下轮请求注入
+  `<task-notification>` 块（含 task_id/status/result 摘要，AC12）
+- 子 agent 异常/panic → status=failed + notification 含错误描述，主程序不崩（AC20）
 
-### FR-6 后台任务管理器
+### FR-7 后台任务管理器 + 四个模型可见工具
 
 ```python
 @dataclass
+class SubAgentHandle:      # 可复活句柄
+    conv: Conversation
+    ctx: ToolContext
+    deps: RunnerDeps
+    role: AgentRole | None
+
+@dataclass
 class TaskInfo:
-    id: str          # "t1","t2"…
-    kind: str        # "role:explore" | "fork" | "hook"
-    title: str       # 首行摘要（prompt 前 50 字）
-    status: str      # running|done|failed|cancelled
-    task: asyncio.Task
+    id: str            # "t1"…
+    name: str          # role 名 或 "fork"
+    kind: str          # role|fork|hook|skill
+    status: str        # running|done|failed|cancelled
+    handle: SubAgentHandle | None   # send_message 复活用
     result: str | None
-    usage: dict      # {"input": n, "output": n}
-    started: float
-    finished: float | None
+    usage: dict        # {"input":n,"output":n}
+    tool_count: int
+    task: asyncio.Task | None
+    started/finished: float
 ```
 
-- `spawn(coro, kind, title) -> TaskInfo`；`list()`；`get(id)`
-- 完成回调统一写 status/result/usage + notices 入队
-- session 结束：残余 running 任务 cancel + 短暂 await
+- `task_list` → 列表 `{id,name,status,tool_count}`（AC13）
+- `task_get(task_id)` → result（AC14）
+- `task_stop(task_id)` → cancel，status=cancelled（AC14）
+- `send_message(name, message)` → 匹配存活 handle（done 状态可复活）：
+  append user message → 重新跑 loop → 结果作新 `<task-notification>` 注入（AC15）
+- 四个工具均为 `is_system_tool`，主 Agent 可见；子 agent 同受 allowed 过滤
 
-### FR-7 `/tasks` 命令
+### FR-8 `/tasks` 命令
 
-- `/tasks`：列表 `id 状态 耗时 标题`
-- `/tasks N`：结果全文（done）或当前状态（running）
-- kind=`ui`，`CommandEnv` 加 `task_manager` 字段
+`/tasks` 列表、`/tasks N` 结果全文（CommandEnv 加 task_manager，kind=ui）
 
-### FR-8 Phase 11 占位兑现
+### FR-9 Skill fork 重构（AC17）
 
-- `HookEngine` 构造加 `agent_runner: Callable[[str], Awaitable] | None`
-- agent 动作 → `agent_runner(rendered_prompt)`（走 fork 后台路径）
-- `None` 时维持现状只记日志
+`skills/manager._run` fork 分支改调 `subagent.runner.launch_fork(...)`（公共函数）：
+装饰参数（SOP 模块 + history 对齐种子 + 禁 skill 工具）后走同一底座。
 
-### FR-9 内置样板
+### FR-10 Hook 兑现
 
-`builtin/explore.md`：
+`HookEngine(agent_runner)`：agent 动作 → `manager.spawn(launch_fork(prompt,...), kind="hook")`
+
+### FR-11 配置
 
 ```yaml
-name: explore
-description: 只读探索代码库，返回结构与关键位置摘要
-tools: [read_file, find_files, search_code]
-permission_mode: permissive        # 只读工具集，无需打扰
-max_iterations: 15
+enable_subagent_background: true    # false → fork/run_in_background 报错（AC18）
 ```
 
-## 非功能需求
+### FR-12 内置样板
 
-- 子 Agent 输出走 emit_line（`[tN·role]` 前缀标识来源）
-- 主 Agent 取消（Esc）不连带杀后台任务（detached 存活）
-- 全部隔离件异常不传染主会话（runner 内 try/except → failed 状态）
+`builtin/explore.md`：`tools:[read_file,find_files,search_code]`、`permissionMode: dontAsk`、`maxTurns:15`
 
 ## 边界场景
 
 | 场景 | 行为 |
 |---|---|
-| role 名不存在 | is_error + 可用列表 |
-| 子 Agent 超 max_iterations | AgentDone(incomplete) → 按已有逻辑回流说明 |
-| 后台任务完成时主 agent 空闲 | notices 留队列，下次请求注入 |
-| fork 时父 conv 为空 | 种子空 → 退化为纯 prompt 启动 |
-| Ctrl+B 无前台 agent 在跑 | detach_event 置位但无人消费，下次调用前清零 |
+| role 不存在 | is_error「未知 subagent_type」+ 列表（AC3） |
+| fork 时父 conv 空 | boilerplate+prompt 直接启动 |
+| ESC 无前台 subagent | 维持取消主 task 原语义 |
+| 后台完成时主 agent 空闲 | notices 留队列，下次请求注入 |
+| send_message 到已 cancelled | is_error「任务已终止」 |
+| enable_subagent_background=false + fork | 结构化错误（AC18） |
 
 ## 依赖
 
 无新增第三方依赖。
+
+## 验收标准映射（AC1–AC22）
+
+| AC | 对应条目 |
+|---|---|
+| AC1 工具注册/schema/定义式不可见 | FR-2、FR-3 ROLE_DENY |
+| AC2 终复文本回流 | FR-6 |
+| AC3 未知 type 结构化错误 | FR-2 |
+| AC4 fork boilerplate+前缀一致 | FR-3 |
+| AC5 fork 列表有 agent 但拦截 | FR-4 |
+| AC6 定义式剔除 agent | FR-3 ROLE_DENY |
+| AC7 dontAsk 放行 | FR-1/FR-5 |
+| AC8 弹窗 [来自 SubAgent X] | FR-5 |
+| AC9 async_launched | FR-6 |
+| AC10 120s 超时转后台 | FR-6 |
+| AC11 ESC 转后台 | FR-6 |
+| AC12 task-notification | FR-6 |
+| AC13/14 task_list/get/stop | FR-7 |
+| AC15 send_message 复活 | FR-7 SubAgentHandle |
+| AC16 四层覆盖 | FR-1 |
+| AC17 skill fork 走底座 | FR-9 |
+| AC18 开关禁用 | FR-2/FR-11 |
+| AC19 boilerplate 兜底 | FR-4 |
+| AC20 panic 隔离 | FR-6 |
+| AC21 自定义角色字段全生效 | FR-1/FR-3/FR-5 |
+| AC22 非法字段 fallback | FR-1 校验 |

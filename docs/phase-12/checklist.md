@@ -1,52 +1,50 @@
 # MewCode · Phase 12 验收清单（Checklist）
 
-> 手动验收用。跑 `mewcode` 进入 REPL 逐项验证。准备：`.mewcode/agents/greeter.md`
-> 写个自定义角色（`description: 打招呼`，正文让它固定回复"你好我是greeter"）。
+> 对应 AC1–AC22。跑 `mewcode` 进入 REPL 逐项验证。
+> 准备：`.mewcode/agents/greeter.md` 自定义角色（`description: 打招呼`）。
+> 自动化覆盖的 AC 标注 [auto]，手动为主标 [manual]。
 
-## C-1 角色加载与覆盖
+## A. 工具与分流
 
-- [ ] 启动无报错；`/tasks` 可用（空列表）
-- [ ] `.mewcode/agents/` 写 `explore.md` 同名覆盖内置 → `agent(type=role, role=explore)` 用的是项目版
-- [ ] 写个坏文件（缺 description）→ 启动 warning 行，其余角色正常
+- [ ] AC1[auto] 主 Agent 工具列表含 `agent` schema；定义式子 Agent 列表无 agent
+- [ ] AC2[auto] `agent(prompt, subagent_type="explore")` → tool_result = 子 agent 末条文本
+- [ ] AC3[auto] `subagent_type="non-existent"` → 结构化错误「未知 subagent_type」+ 可用列表
+- [ ] AC4[auto] 不传 subagent_type → 子首条 user `<fork_boilerplate>` 起头、历史前缀一致
 
-## C-2 定义式执行
+## B. 嵌套拦截
 
-- [ ] 对话中说"派 explore 看一下项目结构"→ 模型调 `agent(type=role, role=explore)`
-- [ ] 子 agent 输出带 `[tN·explore]` 前缀标识
-- [ ] 完成后 tool_result 含结果文本 + usage 行
-- [ ] explore 尝试调 `run_command` → 被白名单拦（allowed_tools 硬拦报错回流）
+- [ ] AC5[auto] fork 列表有 agent 但调用 → 「Fork 子 Agent 不能再启动 Agent」
+- [ ] AC6[auto] 定义式列表无 agent（ROLE_DENY 剔除）
+- [ ] AC19[auto] boilerplate 存在 + agent 调用 → 兜底拦截
 
-## C-3 Fork 式执行
+## C. 权限模式
 
-- [ ] 对话中先说几轮上下文，再让模型 `agent(type=fork, prompt=...)` → 立即返回 `task tN 已启动`
-- [ ] fork 能看到父历史（让它回答"我刚才说了什么"验证）
-- [ ] 完成后下轮请求注入 notices（`<system-reminder>` 里带结果摘要）
+- [ ] AC7[manual] 角色写 `permissionMode: dontAsk` → 子 agent 调 run_command 无弹窗直接跑
+- [ ] AC8[manual] 不写 dontAsk → 弹审批，前置 `[来自 SubAgent X]` 标识
 
-## C-4 后台三种进入
+## D. 后台与超时
 
-- [ ] `background: true` → 立即返回 tN
-- [ ] 前台超时（起个慢任务 + 小 timeout）→ 自动转后台，返回"已转后台"
-- [ ] 前台跑 agent 时按 **Ctrl+B** → 转后台，返回 tN（Esc 仍走取消主流程）
+- [ ] AC9[auto] `run_in_background:true` → `{task_id, async_launched}` 不阻塞
+- [ ] AC10[auto] 前台超时 → `timed_out_to_background` + task_id
+- [ ] AC11[manual] 前台跑 agent 按 ESC → 转后台，TUI 不卡（再按 ESC 才取消主 agent）
+- [ ] AC12[manual] 后台完成 → 下轮请求 `<task-notification>` 块含 Result
 
-## C-5 任务表与回流
+## E. 任务工具
 
-- [ ] `/tasks` 列表：id/状态/耗时/标题
-- [ ] 起两个后台任务 → `/tasks` 显示 running；完成后 done + 结果可 `/tasks N` 查看
-- [ ] notices 在下轮请求注入（后台完成后随便发一句，观察 `<system-reminder>`）
+- [ ] AC13[auto] `task_list` → id/name/status/tool_count
+- [ ] AC14[auto] `task_get(t1)` 取结果；`task_stop(t1)` → cancelled
+- [ ] AC15[manual] `send_message(name, msg)` → done 任务复活重跑 → 新 notification
 
-## C-6 隔离与共享
+## F. 角色加载
 
-- [ ] 子 agent 里模型想调 `agent` 再派生 → 被 NESTED_DENY 拦（工具不存在/allowed 外）
-- [ ] 子 agent `permission_mode: default` 的角色调写工具 → 主通道弹出权限确认（串行锁生效）
-- [ ] 子 agent 的 token 用量独立累计（`/tasks N` 里 usage 字段）
+- [ ] AC16[auto] `.mewcode/agents/explore.md` 覆盖内置版
+- [ ] AC21[manual] 自定义角色 disallowedTools/permissionMode/maxTurns/systemPrompt 全生效
+- [ ] AC22[auto] 非法 model/permissionMode → warning + fallback，仍可调用
 
-## C-7 Hook 对接
+## G. 集成与回归
 
-- [ ] hooks.yaml 写 `user_message` + `type: agent` 动作 → 发消息后 agent_runner 起 fork 后台跑（`/tasks` 可见 kind=hook）
-
-## C-8 回归
-
-- [ ] 无 `.mewcode/agents/` 目录也能正常启动、对话、工具调用
-- [ ] Esc 取消主 agent 不杀已 detached 的后台任务
-- [ ] session 退出时 running 任务被 cancel（不悬挂）
-- [ ] 全量 `pytest` 绿
+- [ ] AC17[auto] skill fork 走 `launch_fork` 底座
+- [ ] AC18[auto] `enable_subagent_background: false` → fork/后台调用结构化错误
+- [ ] AC20[auto] 子 agent 异常 → failed + notification，主程序不崩
+- [ ] hook `type: agent` 动作 → 后台 fork 启动（/tasks 可见 kind=hook）
+- [ ] 无 agents 目录正常启动；session 退出 running 任务被 cancel；`pytest` 全绿
