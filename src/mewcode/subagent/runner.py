@@ -172,10 +172,13 @@ def launch_fork(
     extra_modules: "list[PromptModule] | None" = None,
     first_user_prefix: str = "",
     mark: bool = True,
+    allowed: "frozenset[str] | None" = None,
+    provider: "Provider | None" = None,
 ) -> SubAgentHandle:
     """Fork 式：继承父历史（对齐+截断）+ 父 system 装配 → 前缀命中缓存。
 
-    seed 缺省 = 父 conv 全部历史；skill fork 传自定义种子/模块复用本底座。
+    seed 缺省 = 父 conv 全部历史；skill fork 传自定义种子/allowed/provider
+    复用本底座（AC17）。
     """
     parent_msgs = (
         seed if seed is not None
@@ -200,13 +203,16 @@ def launch_fork(
     else:
         conv.add("user", f"{first_user_prefix or FORK_BOILERPLATE}\n{prompt}")
 
-    parent_allowed = deps.parent_ctx.allowed_tools
-    base = (
-        set(parent_allowed)
-        if parent_allowed is not None
-        else {s.name for s in deps.registry.specs()}
-    )
-    allowed = frozenset(base - FORK_DENY)
+    if allowed is None:
+        parent_allowed = deps.parent_ctx.allowed_tools
+        base = (
+            set(parent_allowed)
+            if parent_allowed is not None
+            else {s.name for s in deps.registry.specs()}
+        )
+        allowed = frozenset(base - FORK_DENY)
+    else:
+        allowed = frozenset(set(allowed) - FORK_DENY)
 
     system = build_system(
         deps.config,
@@ -215,7 +221,8 @@ def launch_fork(
     return SubAgentHandle(
         name="fork", kind="fork", conv=conv,
         ctx=_sub_ctx("fork", "fork", "default", allowed, deps, fork_marker=mark),
-        deps=deps, role=None, provider=deps.provider, system=system,
+        deps=deps, role=None,
+        provider=provider or deps.provider, system=system,
         specs=_specs_for(deps, allowed),
         max_iterations=deps.config.max_iterations,
     )

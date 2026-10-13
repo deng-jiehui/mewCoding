@@ -134,6 +134,31 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
             "可用 Skills（* = 已激活）：\n" + ("\n".join(lines) or "（无）")
         )
 
+    async def tasks(host: CommandHost, args: str) -> None:
+        mgr = env.task_manager
+        if mgr is None:
+            host.show("后台任务功能未启用", "warn")
+            return
+        if args:
+            info = mgr.get(args.strip())
+            if info is None:
+                host.show(f"找不到任务 {args}", "warn")
+                return
+            host.show(
+                f"{info.id} [{info.status}] {info.name}\n"
+                f"{info.result or info.error or '（尚无结果）'}"
+            )
+            return
+        rows = mgr.list()
+        if not rows:
+            host.show("没有后台任务", "dim")
+            return
+        lines = [
+            f"{t.id}  {t.status:<10}  {t.name}  {t.title}"
+            for t in rows
+        ]
+        host.show("后台任务（/tasks N 看详情）：\n" + "\n".join(lines))
+
     async def review(host: CommandHost, args: str) -> None:
         target = args or "当前工作区未提交的改动（用 git diff/status 查看）"
         await host.send_prompt(
@@ -187,6 +212,11 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
     reg.register(Command(
         name="status", handler=status, kind="local",
         desc="查看模型 / 会话 / token 估算等状态",
+    ))
+    reg.register(Command(
+        name="tasks", handler=tasks, kind="local",
+        desc="查看后台子 Agent 任务列表 / 结果",
+        usage="/tasks [id]", arg_hint="任务 id",
     ))
     reg.register(Command(
         name="review", handler=review, kind="prompt",

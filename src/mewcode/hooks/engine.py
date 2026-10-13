@@ -17,10 +17,14 @@ from mewcode.hooks.model import Hook, load_files
 
 class HookEngine:
     def __init__(
-        self, paths: list[Path], log: Callable[[str], None]
+        self,
+        paths: list[Path],
+        log: Callable[[str], None],
+        agent_runner: Callable[[str], None] | None = None,
     ) -> None:
         self._paths = list(paths)
         self._log = log
+        self._agent_runner = agent_runner
         self._rules, warns = load_files(self._paths)
         for w in warns:
             self._log(f"hook 警告: {w}")
@@ -80,10 +84,12 @@ class HookEngine:
             code = await run_http(a, payload)
             self._log(f"hook {hook.source} http → {code}")
         elif a.type == "agent":
-            self._log(
-                f"hook {hook.source} agent 动作命中"
-                "（待 SubAgent 章节对接，未执行）"
-            )
+            if self._agent_runner is None:
+                self._log(f"hook {hook.source} agent 动作未配置执行器")
+            else:
+                prompt = render_tmpl(a.prompt, payload)
+                self._agent_runner(prompt)
+                self._log(f"hook {hook.source} agent 动作已派发")
 
     # ---- 对外 ----
 

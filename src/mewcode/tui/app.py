@@ -50,8 +50,19 @@ from mewcode.providers.base import Provider, TextDelta, ThinkingDelta
 from mewcode.skills import scan_layers
 from mewcode.skills.manager import SkillManager
 from mewcode.skills.tool import SkillTool
+from mewcode.subagent.manager import BackgroundManager
+from mewcode.subagent.model import scan as scan_agent_roles
+from mewcode.subagent.runner import RunnerDeps, launch_fork
+from mewcode.subagent.tool import (
+    AgentTool,
+    SendMessageTool,
+    TaskGetTool,
+    TaskListTool,
+    TaskStopTool,
+)
 from mewcode.sysprompt import (
     ChainReminder,
+    NoticeReminder,
     PlanModeReminder,
     SkillReminder,
     build_system,
@@ -67,16 +78,26 @@ _HISTORY_DIR = Path.home() / ".mewcode"
 
 
 class _KeyWatcher:
-    """流式期间监听 Esc 按键 → cancel 当前任务。
+    """流式期间监听 Esc 按键 → cancel 当前任务（或 detach 前台子 Agent）。
 
     守护线程以 cbreak/kbhit 方式读单字符；Ctrl+C 走 KeyboardInterrupt 主路径，
-    此处顺带捕获 \\x03 兜底。终端不支持时静默退化（Ctrl+C 依然可用）。
-    paused 期间（如工具确认 prompt 在跑）不抢输入。
+    此处顺带捕获 \\x03 兜底（\\x03 恒取消，不触发 detach）。终端不支持时
+    静默退化（Ctrl+C 依然可用）。paused 期间（如工具确认 prompt 在跑）不抢输入。
+    ESC 双语义：subagent_active 置位（前台子 Agent 等待中）→ detach_event
+    置位转后台；否则取消主任务。
     """
 
-    def __init__(self, task: asyncio.Task, paused: threading.Event) -> None:
+    def __init__(
+        self,
+        task: asyncio.Task,
+        paused: threading.Event,
+        subagent_active: threading.Event | None = None,
+        detach_event: threading.Event | None = None,
+    ) -> None:
         self._task = task
         self._paused = paused
+        self._subagent_active = subagent_active
+        self._detach = detach_event
         self._stop = threading.Event()
         self._fd: int | None = None
         self._old_attrs = None
@@ -111,6 +132,17 @@ class _KeyWatcher:
     def _should_cancel(self) -> bool:
         return not self._stop.is_set() and not self._paused.is_set()
 
+    def _on_esc(self) -> None:
+        """ESC：前台子 Agent 在跑 → detach；否则取消主任务。"""
+        if (
+            self._subagent_active is not None
+            and self._subagent_active.is_set()
+            and self._detach is not None
+        ):
+            self._detach.set()  # 转后台不取消，继续监听（下次 ESC 才杀主任务）
+            return
+        self._task.cancel()
+
     def _run_nt(self) -> None:
         import msvcrt
 
@@ -118,9 +150,12 @@ class _KeyWatcher:
             if self._paused.is_set():
                 time.sleep(0.05)
             elif msvcrt.kbhit():
-                if msvcrt.getwch() in ("\x1b", "\x03"):
+                ch = msvcrt.getwch()
+                if ch == "\x03":
                     self._task.cancel()
                     return
+                if ch == "\x1b":
+                    self._on_esc()
             else:
                 time.sleep(0.05)
 
@@ -132,9 +167,13 @@ class _KeyWatcher:
                 time.sleep(0.05)
                 continue
             r, _, _ = select.select([self._fd], [], [], 0.05)
-            if r and os.read(self._fd, 1) in (b"\x1b", b"\x03"):
-                self._task.cancel()
-                return
+            if r:
+                ch = os.read(self._fd, 1)
+                if ch == b"\x03":
+                    self._task.cancel()
+                    return
+                if ch == b"\x1b":
+                    self._on_esc()
 
 
 def _arg_summary(call: ToolCallStart, width: int = 40) -> str:
@@ -322,9 +361,32 @@ async def run_repl(
         return fut
 
     ctx = ToolContext(
-        cwd=Path.cwd(), permission=permission, permission_ask=permission_ask
+        cwd=Path.cwd(), permission=permission, permission_ask=permission_ask,
+        subagent_active=threading.Event(), detach_event=threading.Event(),
     )
     env.tool_ctx = ctx  # fork 执行复用同一 ctx 模板（权限管线继承）
+
+    def build_extra() -> list[PromptModule]:
+        """system 可选模块装配：指令/记忆索引/Skill 索引（ask 与 fork 共用）。"""
+        extra: list[PromptModule] = list(instr_blocks)
+        if note_store is not None:
+            for scope, label in (
+                ("user", "用户记忆"), ("project", "项目记忆")
+            ):
+                idx = note_store.index_text(scope)
+                if idx:
+                    extra.append(
+                        PromptModule(
+                            f"mem:{scope}", f"# {label}索引\n{idx}",
+                            cache=False,
+                        )
+                    )
+        skills_idx = skill_manager.index_text()
+        if skills_idx:
+            extra.append(
+                PromptModule("skills:index", skills_idx, cache=False)
+            )
+        return extra
 
     # ---- Phase 11：Hook 引擎（三层 hooks.yaml，mtime 懒热更） ----
     hook_engine = HookEngine(
@@ -334,9 +396,40 @@ async def run_repl(
             home / ".mewcode" / "hooks.yaml",
         ],
         log=lambda t: emit_line(t, "warn"),
+        # agent 动作 → fork 后台；名称调用期解析（装配顺序后向引用）
+        agent_runner=lambda p: task_manager.spawn(
+            launch_fork(p, runner_deps), "hook", p
+        ),
     )
     ctx.hooks = hook_engine
     hook_reminder = HookReminder(hook_engine)
+
+    # ---- Phase 12：SubAgent 四层角色 + 后台任务管理器 ----
+    agent_roots = [
+        ("project", cwd / ".mewcode" / "agents"),
+        ("user", home / ".mewcode" / "agents"),
+        ("builtin", Path(__file__).parent.parent / "subagent" / "builtin"),
+        ("plugin", cwd / ".mewcode" / "plugins" / "agents"),
+    ]
+    agent_roles, agent_warns = scan_agent_roles(agent_roots)
+    for w in agent_warns:
+        emit_line(w, "warn")
+    task_manager = BackgroundManager()
+    runner_deps = RunnerDeps(
+        registry=registry, config=config, provider=provider,
+        provider_factory=create_provider, rules=permission.rules,
+        permission_ask=permission_ask, hooks=hook_engine,
+        emit=lambda s: emit_line(s, "dim"),
+        parent_ctx=ctx, parent_conv=conv,
+        extra_modules=build_extra,
+    )
+    registry.register(AgentTool(task_manager, runner_deps, agent_roles))
+    registry.register(TaskListTool(task_manager))
+    registry.register(TaskGetTool(task_manager))
+    registry.register(TaskStopTool(task_manager))
+    registry.register(SendMessageTool(task_manager))
+    env.task_manager = task_manager
+    notice_reminder = NoticeReminder(task_manager)
 
     quit_requested = False
 
@@ -378,38 +471,20 @@ async def run_repl(
             read_only_only=in_plan, allowed=ctx.allowed_tools
         )
 
-        # 记忆索引每次 ask 重读注入（后台更新下一轮自然生效）
-        extra: list[PromptModule] = list(instr_blocks)
-        if note_store is not None:
-            for scope, label in (
-                ("user", "用户记忆"), ("project", "项目记忆")
-            ):
-                idx = note_store.index_text(scope)
-                if idx:
-                    extra.append(
-                        PromptModule(
-                            f"mem:{scope}", f"# {label}索引\n{idx}", cache=False
-                        )
-                    )
-        # Skills stage1 索引：只含 name+desc，正文待激活
-        skills_idx = skill_manager.index_text()
-        if skills_idx:
-            extra.append(
-                PromptModule("skills:index", skills_idx, cache=False)
-            )
+        # 记忆索引/Skill 索引每次 ask 重读（后台更新下一轮自然生效）
         loop = AgentLoop(
             provider,
             registry,
             ctx,
             max_iterations=config.max_iterations,
             reminder=ChainReminder(
-                [plan_policy, skill_reminder, hook_reminder]
+                [plan_policy, skill_reminder, hook_reminder, notice_reminder]
             ),
             compactor=env.compactor,  # /clear 会重建，每次从 env 取
         )
         agent = loop.run(
             conv,
-            system=build_system(config, extra_modules=extra),
+            system=build_system(config, extra_modules=build_extra()),
             tools=specs,
         )
         reason: str | None = None
@@ -444,7 +519,9 @@ async def run_repl(
 
         renderer.begin()
         task = asyncio.create_task(consume())
-        with patch_stdout(), _KeyWatcher(task, ask_paused):
+        with patch_stdout(), _KeyWatcher(
+            task, ask_paused, ctx.subagent_active, ctx.detach_event
+        ):
             try:
                 await task
             except asyncio.CancelledError:
@@ -488,6 +565,7 @@ async def run_repl(
     async def _shutdown() -> None:
         await hook_engine.fire("session_end", {})
         await hook_engine.aclose()
+        await task_manager.cancel_all()
 
     await hook_engine.fire("session_start", {"cwd": str(cwd)})
 

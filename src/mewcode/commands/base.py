@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from mewcode.permission import PermissionEngine
     from mewcode.providers.base import Provider
     from mewcode.skills.manager import SkillManager
+    from mewcode.subagent.manager import BackgroundManager
     from mewcode.tools.base import ToolContext
 
 CommandKind = Literal["local", "ui", "prompt"]
@@ -84,3 +85,5 @@ class CommandEnv:
     # Phase 10：skill 激活态管理 + fork 用 ctx 模板（app.py 装配后填）
     skill_manager: "SkillManager | None" = None
     tool_ctx: "ToolContext | None" = None
+    # Phase 12：后台子 Agent 任务表（/tasks）
+    task_manager: "BackgroundManager | None" = None

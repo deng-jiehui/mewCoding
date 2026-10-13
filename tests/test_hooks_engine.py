@@ -39,10 +39,13 @@ def _cmd(py_code, extra=""):
     )
 
 
-def _mk(tmp_path, rules_yaml="", logs=None):
+def _mk(tmp_path, rules_yaml="", logs=None, agent_runner=None):
     logs = logs if logs is not None else []
     p = _write(tmp_path, "hooks.yaml", rules_yaml)
-    return HookEngine([p], logs.append), p, logs
+    return (
+        HookEngine([p], logs.append, agent_runner=agent_runner),
+        p, logs,
+    )
 
 
 class TestFire:
@@ -104,12 +107,21 @@ class TestFire:
         await e.fire("user_message", {})   # 不抛
         assert any("执行失败" in x for x in logs)
 
-    async def test_agent_placeholder(self, tmp_path):
+    async def test_agent_no_runner(self, tmp_path):
         e, _, logs = _mk(tmp_path, _yaml([_rule(
             "user_message",
             "      type: agent\n      prompt: \"干活\"\n")]))
         await e.fire("user_message", {})
-        assert any("待 SubAgent" in x for x in logs)
+        assert any("未配置执行器" in x for x in logs)
+
+    async def test_agent_runner_dispatched(self, tmp_path):
+        got = []
+        e, _, _ = _mk(tmp_path, _yaml([_rule(
+            "user_message",
+            "      type: agent\n      prompt: \"干活\"\n")]),
+            agent_runner=got.append)
+        await e.fire("user_message", {})
+        assert got == ["干活"]
 
 
 class TestToolPre:

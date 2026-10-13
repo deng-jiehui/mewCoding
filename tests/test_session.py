@@ -7,7 +7,7 @@ import time
 import pytest
 
 from mewcode.conversation import Conversation
-from mewcode.memory.session import SessionStore, _truncate_dangling
+from mewcode.memory.session import SessionStore, truncate_dangling as _truncate_dangling
 from mewcode.providers.base import (
     Message,
     ReminderBlock,

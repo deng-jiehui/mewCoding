@@ -62,3 +62,18 @@ class SkillReminder:
 
     def reminder_for(self, _round_in_session: int) -> str | None:
         return self._manager.rendered_sops()
+
+
+class NoticeReminder:
+    """后台任务通知注入通道：<task-notification> 队列攒到下轮，消费即清。"""
+
+    def __init__(self, manager) -> None:
+        self._manager = manager
+
+    def reminder_for(self, _round_in_session: int) -> str | None:
+        q = self._manager.notices
+        if not q:
+            return None
+        parts = list(q)
+        q.clear()
+        return "\n\n".join(parts)

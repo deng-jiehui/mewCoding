@@ -10,12 +10,11 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from mewcode.agent.events import AgentError, TextOut
-from mewcode.agent.loop import AgentLoop
 from mewcode.conversation import Conversation, align_seed
+from mewcode.permission.rules import RuleSet
 from mewcode.skills.loader import load_body, parse_stub
 from mewcode.skills.model import Skill, SkillParseError, SkillStub
-from mewcode.sysprompt import build_system
+from mewcode.subagent.runner import RunnerDeps, launch_fork, run_once
 
 if TYPE_CHECKING:
     from mewcode.config import Config
@@ -132,7 +131,7 @@ class SkillManager:
     async def run_fork(
         self, skill: Skill, args: str, ctx: "ToolContext"
     ) -> str:
-        """独立对话跑完回流终复文本。异常一律转文本不抛出。"""
+        """独立对话跑完回流终复文本——SubAgent launch_fork 底座（AC17）。"""
         stub = skill.stub
         cfg = self._config
         if stub.model:
@@ -142,40 +141,25 @@ class SkillManager:
         except Exception as e:
             return f"fork provider 创建失败: {e}"
 
-        # 种子：边界对齐的末 history 条 + 渲染 SOP 为 user 消息
-        sub = Conversation()
-        sub.replace_range(
-            0, 0, align_seed(list(self._conv.messages), stub.history)
-        )
-        sub.add("user", skill.render(args))
-
-        # 白名单 ∪ 专属工具，skill 工具刻意排除（禁嵌套）；
-        # 无白名单时扩成全集再剔除 skill，allowed 永不 None
+        # 白名单 ∪ 专属工具；launch_fork 内部再剔 FORK_DENY（禁 skill 嵌套）
         allowed = set(stub.tools) | {t.name for t in skill.script_tools}
         if not allowed:
             allowed = {s.name for s in self._reg.specs()}
-        allowed -= {SKILL_TOOL_NAME}
-        allowed_frozen = frozenset(allowed)
-        sub_ctx = dataclasses.replace(ctx, allowed_tools=allowed_frozen)
-        specs = [
-            s for s in self._reg.specs()
-            if s.name != SKILL_TOOL_NAME
-            and (allowed_frozen is None or s.name in allowed_frozen)
-        ]
 
-        loop = AgentLoop(
-            provider, self._reg, sub_ctx,
-            max_iterations=self._config.max_iterations,
+        deps = RunnerDeps(
+            registry=self._reg, config=cfg, provider=provider,
+            provider_factory=self._provider_factory,
+            rules=(
+                ctx.permission.rules if ctx.permission else RuleSet()
+            ),
+            permission_ask=ctx.permission_ask, hooks=ctx.hooks,
+            emit=lambda s: None,
+            parent_ctx=ctx, parent_conv=self._conv,
         )
-        parts: list[str] = []
-        try:
-            async for ev in loop.run(
-                sub, system=build_system(cfg), tools=specs
-            ):
-                if isinstance(ev, TextOut):
-                    parts.append(ev.text)
-                elif isinstance(ev, AgentError):
-                    return f"fork 执行出错: {ev.message}"
-        except Exception as e:
-            return f"fork 执行失败: {e}"
-        return "".join(parts).strip() or "(无输出)"
+        handle = launch_fork(
+            skill.render(args), deps,
+            seed=align_seed(list(self._conv.messages), stub.history),
+            allowed=frozenset(allowed),
+        )
+        text, _ = await run_once(handle)
+        return text
