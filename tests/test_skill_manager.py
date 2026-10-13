@@ -5,7 +5,7 @@ import os
 import pytest
 
 from mewcode.config import Config
-from mewcode.conversation import Conversation
+from mewcode.conversation import Conversation, align_seed as _align_seed
 from mewcode.providers.base import (
     Done,
     Message,
@@ -15,7 +15,7 @@ from mewcode.providers.base import (
     ToolUseBlock,
 )
 from mewcode.skills import scan_layers
-from mewcode.skills.manager import SkillManager, _align_seed
+from mewcode.skills.manager import SkillManager
 from mewcode.skills.tool import SkillTool
 from mewcode.sysprompt.reminders import (
     ChainReminder,

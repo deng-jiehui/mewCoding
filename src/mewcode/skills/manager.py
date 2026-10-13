@@ -12,8 +12,7 @@ from typing import TYPE_CHECKING, Callable
 
 from mewcode.agent.events import AgentError, TextOut
 from mewcode.agent.loop import AgentLoop
-from mewcode.conversation import Conversation
-from mewcode.providers.base import Message, ToolResultBlock
+from mewcode.conversation import Conversation, align_seed
 from mewcode.skills.loader import load_body, parse_stub
 from mewcode.skills.model import Skill, SkillParseError, SkillStub
 from mewcode.sysprompt import build_system
@@ -25,30 +24,6 @@ if TYPE_CHECKING:
     from mewcode.tools.registry import ToolRegistry
 
 SKILL_TOOL_NAME = "skill"
-
-
-def _is_plain_user(m: Message) -> bool:
-    """普通 user 文本消息（非 tool_result 载荷）。"""
-    if m.role != "user":
-        return False
-    if isinstance(m.content, list):
-        return not any(isinstance(b, ToolResultBlock) for b in m.content)
-    return True
-
-
-def _align_seed(msgs: list[Message], n: int) -> list[Message]:
-    """末 N 条向前扩展到干净边界：切片首条须为普通 user 文本。
-
-    防悬空 tool_result（assistant tool_use 被切掉）与首条非 user。
-    """
-    if n <= 0 or not msgs:
-        return []
-    seed = list(msgs[-n:])
-    i = len(msgs) - len(seed)
-    while i > 0 and not _is_plain_user(seed[0]):
-        i -= 1
-        seed.insert(0, msgs[i])
-    return seed
 
 
 class SkillManager:
@@ -170,7 +145,7 @@ class SkillManager:
         # 种子：边界对齐的末 history 条 + 渲染 SOP 为 user 消息
         sub = Conversation()
         sub.replace_range(
-            0, 0, _align_seed(list(self._conv.messages), stub.history)
+            0, 0, align_seed(list(self._conv.messages), stub.history)
         )
         sub.add("user", skill.render(args))
 
