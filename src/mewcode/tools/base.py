@@ -48,7 +48,9 @@ class ToolContext:
     subagent_kind: "str | None" = None
     # Fork 兜底标记：fork 种子首条含 <fork_boilerplate> 时置真
     fork_marker: bool = False
-    # 手动切后台：ESC 置位 → 前台 agent 等待转后台
+    # 手动切后台：前台 agent 等待期间置真 → ESC 语义改为 detach 不取消
+    subagent_active: "threading.Event | None" = None
+    # ESC 置位 → 前台 agent 等待转后台
     detach_event: "threading.Event | None" = None
 
 

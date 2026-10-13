@@ -122,6 +122,7 @@ def _sub_ctx(
         hooks=deps.hooks,
         subagent_kind=kind,
         fork_marker=fork_marker,
+        subagent_active=deps.parent_ctx.subagent_active,
         detach_event=deps.parent_ctx.detach_event,
     )
 
