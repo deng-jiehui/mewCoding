@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -37,6 +37,9 @@ class Config:
     context_window: int = 200_000  # 模型上下文窗口（压缩触发基准）
     memory_enabled: bool = True    # 自动笔记 + 指令文件 + 记忆索引注入
     session_persist: bool = True   # 会话 JSONL 存档与 /resume
+    # SubAgent（Phase 12）
+    enable_subagent_background: bool = True   # false → fork/后台调用报错
+    model_tiers: dict = field(default_factory=dict)  # haiku/sonnet/opus → 模型名
 
 
 def find_config_path(cli_path: str | None) -> Path:
@@ -113,6 +116,13 @@ def load_config(path: Path) -> Config:
             context_window=_opt_int(raw, "context_window", 200_000),
             memory_enabled=_opt_bool(raw, "memory_enabled", True),
             session_persist=_opt_bool(raw, "session_persist", True),
+            enable_subagent_background=_opt_bool(
+                raw, "enable_subagent_background", True
+            ),
+            model_tiers={
+                str(k): str(v)
+                for k, v in (raw.get("model_tiers") or {}).items()
+            },
         )
     except (TypeError, ValueError) as e:
         raise ConfigError(f"配置数值字段非法: {e}") from e

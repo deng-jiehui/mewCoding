@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
@@ -42,6 +43,13 @@ class ToolContext:
     allowed_tools: "frozenset[str] | None" = None
     # Hook 引擎（Phase 11）：None = 无 hook；tool_pre/tool_post 经此到达
     hooks: "Any | None" = None
+    # SubAgent 标记（Phase 12）：子 Agent 身份；主 Agent 为 None。
+    # agent 工具据此拦截 fork 再委派。
+    subagent_kind: "str | None" = None
+    # Fork 兜底标记：fork 种子首条含 <fork_boilerplate> 时置真
+    fork_marker: bool = False
+    # 手动切后台：ESC 置位 → 前台 agent 等待转后台
+    detach_event: "threading.Event | None" = None
 
 
 class Tool(ABC):

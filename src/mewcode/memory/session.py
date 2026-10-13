@@ -81,7 +81,7 @@ def _line_to_msg(d: dict) -> Message | None:
     return Message(role, blocks)
 
 
-def _truncate_dangling(msgs: list[Message]) -> tuple[list[Message], bool]:
+def truncate_dangling(msgs: list[Message]) -> tuple[list[Message], bool]:
     """末尾 assistant 的 tool_use 若无紧邻 tool_result 配对 → 从该处截断。"""
     for i, m in enumerate(msgs):
         if m.role != "assistant" or not isinstance(m.content, list):
@@ -231,7 +231,7 @@ class SessionStore:
             return None
         msgs, bad = self._parse_file(target)
         warnings = [f"跳过坏行 {bad} 条"] if bad else []
-        msgs, truncated = _truncate_dangling(msgs)
+        msgs, truncated = truncate_dangling(msgs)
         if truncated:
             warnings.append("末尾存在未配对的工具调用，已截断")
         return msgs, target, warnings
