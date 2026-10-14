@@ -17,6 +17,7 @@ import yaml
 MODEL_TIERS = ("haiku", "sonnet", "opus")
 _MODEL_LIT_RE = re.compile(r"^[a-zA-Z0-9][\w.\-]{2,}$")
 _PERM_MODES = ("strict", "default", "permissive", "dontask")
+_ISOLATIONS = ("", "worktree")
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class AgentRole:
     permission_mode: str = "default"   # strict|default|permissive（dontAsk 已映射）
     max_turns: int = 0                 # 0 = 继承 config.max_iterations
     system_prompt: str = ""            # systemPrompt 字段优先，否则正文
+    isolation: str = ""                # "" | "worktree"（非法值 fallback ""）
 
 
 def _split_frontmatter(text: str) -> tuple[dict, str]:
@@ -105,6 +107,15 @@ def parse_role(path: Path, layer: str) -> tuple[AgentRole | None, list[str]]:
         warns.append(f"agent[{layer}] {path}: maxTurns 非法，fallback 0")
         max_turns = 0
 
+    raw_iso = str(meta.get("isolation") or "").strip().lower()
+    if raw_iso in _ISOLATIONS:
+        isolation = raw_iso
+    else:
+        warns.append(
+            f"agent[{layer}] {path}: isolation 非法 {raw_iso!r}，fallback 无隔离"
+        )
+        isolation = ""
+
     return AgentRole(
         name=name, desc=desc, source=path, layer=layer,
         mtime=path.stat().st_mtime,
@@ -112,6 +123,7 @@ def parse_role(path: Path, layer: str) -> tuple[AgentRole | None, list[str]]:
         disallowed=tuple(str(t) for t in (meta.get("disallowedTools") or [])),
         model=model, permission_mode=mode, max_turns=max_turns,
         system_prompt=str(meta.get("systemPrompt") or "").strip() or body.strip(),
+        isolation=isolation,
     ), warns
 
 

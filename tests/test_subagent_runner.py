@@ -92,7 +92,7 @@ class TestLaunchRole:
             [TextDelta("探索完成"), Done("x", {"input_tokens": 5,
                                              "output_tokens": 3})],
         ])
-        h = launch_role(_role(), "看结构", deps)
+        h = await launch_role(_role(), "看结构", deps)
         text, usage = await run_once(h)
         assert "探索完成" in text
         assert usage["input"] == 5 and usage["output"] == 3
@@ -101,37 +101,37 @@ class TestLaunchRole:
         prov = FakeProvider()
         deps, *_ = _deps(tmp_path)
         deps.provider = prov
-        h = launch_role(_role(), "x", deps)
+        h = await launch_role(_role(), "x", deps)
         names = [s.name for s in h.specs]
         assert "agent" not in names and "skill" not in names
         assert set(names) == {"read_file", "run_command", "write_file"}
 
     async def test_whitelist_narrows(self, tmp_path):
         deps, *_ = _deps(tmp_path)
-        h = launch_role(_role(tools=("read_file",)), "x", deps)
+        h = await launch_role(_role(tools=("read_file",)), "x", deps)
         assert [s.name for s in h.specs] == ["read_file"]
         assert h.ctx.allowed_tools == frozenset({"read_file"})
 
     async def test_disallowed_removed(self, tmp_path):
         deps, *_ = _deps(tmp_path)
-        h = launch_role(
+        h = await launch_role(
             _role(disallowed=("run_command",)), "x", deps
         )
         assert "run_command" not in [s.name for s in h.specs]
 
     async def test_model_tier_uses_factory(self, tmp_path):
         deps, _, calls = _deps(tmp_path)
-        launch_role(_role(model="sonnet"), "x", deps)
+        await launch_role(_role(model="sonnet"), "x", deps)
         assert calls == ["sonnet-x"]  # model_tiers 解析
 
     async def test_model_inherit_shares_provider(self, tmp_path):
         deps, _, calls = _deps(tmp_path)
-        h = launch_role(_role(), "x", deps)
+        h = await launch_role(_role(), "x", deps)
         assert calls == [] and h.provider is deps.provider
 
     async def test_dontask_is_permissive(self, tmp_path):
         deps, *_ = _deps(tmp_path)
-        h = launch_role(_role(permission_mode="permissive"), "x", deps)
+        h = await launch_role(_role(permission_mode="permissive"), "x", deps)
         assert h.ctx.permission.mode == "permissive"
 
     async def test_default_mode_wraps_ask_with_tag(self, tmp_path):
@@ -143,20 +143,20 @@ class TestLaunchRole:
 
         deps, emitted, _ = _deps(tmp_path)
         deps.permission_ask = lambda t, d: _ask(t, d)
-        h = launch_role(_role(), "x", deps)
+        h = await launch_role(_role(), "x", deps)
         fut = h.ctx.permission_ask("run_command", "ls")
         assert (await fut) == "y" and asked == ["run_command"]
         assert any("[来自 SubAgent explore]" in e for e in emitted)
 
     async def test_rules_shared(self, tmp_path):
         deps, *_ = _deps(tmp_path)
-        h = launch_role(_role(), "x", deps)
+        h = await launch_role(_role(), "x", deps)
         assert h.ctx.permission.rules is deps.rules
 
     async def test_exception_isolated(self, tmp_path):
         deps, *_ = _deps(tmp_path, scripts=[[RuntimeError("boom")]])
         deps.provider = FakeProvider([[RuntimeError("boom")]])
-        h = launch_role(_role(), "x", deps)
+        h = await launch_role(_role(), "x", deps)
         text, _ = await run_once(h)
         assert "异常" in text or "出错" in text  # AC20：不抛出
 

@@ -91,9 +91,15 @@ class BackgroundManager:
         return info
 
     async def _drive(self, info: TaskInfo) -> None:
-        """spawn 路径的执行体：run_once → 落表 → notification。"""
+        """spawn 路径的执行体：run_once → finalize → 落表 → notification。"""
         try:
             text, usage = await run_once(info.handle)
+            # isolation: worktree 按需清理（clean 自动删、dirty 保留+路径）
+            if info.handle and info.handle.worktree is not None:
+                mgr = info.handle.deps.worktree_mgr
+                if mgr is not None:
+                    note = await mgr.finalize(info.handle.worktree)
+                    text = f"{text}\n\n---\n{note}"
             info.result = text
             info.usage = usage
             info.status = "done"

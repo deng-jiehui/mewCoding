@@ -121,7 +121,10 @@ class AgentTool(Tool):
                 f"未知 subagent_type: {subagent_type}。可用: {avail}",
                 is_error=True,
             )
-        h = launch_role(role, prompt, self._deps)
+        try:
+            h = await launch_role(role, prompt, self._deps)
+        except ValueError as e:
+            return ToolResult(str(e), is_error=True)
 
         if run_in_background:
             if not self._deps.config.enable_subagent_background:

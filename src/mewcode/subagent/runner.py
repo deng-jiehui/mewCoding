@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from mewcode.agent.events import (
@@ -25,9 +27,12 @@ from mewcode.memory.session import truncate_dangling
 from mewcode.permission.engine import PermissionEngine
 from mewcode.providers.base import Message, TextBlock
 from mewcode.subagent.model import MODEL_TIERS, AgentRole
+from mewcode.subagent.model import MODEL_TIERS, AgentRole
 from mewcode.sysprompt import build_system
+from mewcode.sysprompt.env import build_env_block
 from mewcode.sysprompt.modules import PromptModule
 from mewcode.tools.base import ToolContext
+from mewcode.worktree.names import agent_name
 
 if TYPE_CHECKING:
     from mewcode.config import Config
@@ -35,6 +40,7 @@ if TYPE_CHECKING:
     from mewcode.permission.rules import RuleSet
     from mewcode.providers.base import Provider
     from mewcode.tools.registry import ToolRegistry
+    from mewcode.worktree.manager import WorktreeManager
 
 FORK_BOILERPLATE = "<fork_boilerplate>"
 # 定义式子 Agent 全局禁表：防无限委派与 Skill 套娃
@@ -60,6 +66,7 @@ class RunnerDeps:
     parent_ctx: ToolContext             # 主 agent 的 ctx（fork 继承源）
     parent_conv: Conversation           # 主对话（fork 种子源）
     extra_modules: Callable[[], list[PromptModule]] = list  # 父 extra 装配
+    worktree_mgr: "WorktreeManager | None" = None  # None=无 git/未启用
 
 
 @dataclass
@@ -78,6 +85,7 @@ class SubAgentHandle:
     max_iterations: int
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     tool_count: int = 0
+    worktree: "Path | None" = None      # isolation: worktree 的目录
 
 
 def _resolve_model(role: AgentRole, deps: RunnerDeps) -> str | None:
@@ -111,11 +119,13 @@ def _sub_ctx(
     name: str, kind: str, mode: str,
     allowed: frozenset[str], deps: RunnerDeps,
     fork_marker: bool = False,
+    cwd: "Path | None" = None,
 ) -> ToolContext:
-    perm = PermissionEngine(deps.parent_ctx.cwd, mode=mode)  # type: ignore[arg-type]
+    root = cwd or deps.parent_ctx.cwd
+    perm = PermissionEngine(root, mode=mode)  # type: ignore[arg-type]
     perm.rules = deps.rules  # 共享规则对象：用户 p 批准跨 agent 生效
     return ToolContext(
-        cwd=deps.parent_ctx.cwd,
+        cwd=root,
         permission=perm,
         permission_ask=_wrap_ask(name, deps),
         allowed_tools=allowed,
@@ -131,10 +141,29 @@ def _specs_for(deps: RunnerDeps, allowed: frozenset[str]) -> list:
     return [s for s in deps.registry.specs() if s.name in allowed]
 
 
-def launch_role(role: AgentRole, prompt: str, deps: RunnerDeps) -> SubAgentHandle:
-    """定义式：空白对话 + 角色系统提示 + 多层工具过滤。"""
+async def launch_role(
+    role: AgentRole, prompt: str, deps: RunnerDeps
+) -> SubAgentHandle:
+    """定义式：空白对话 + 角色系统提示 + 多层工具过滤。
+
+    role.isolation=="worktree"：自动 ensure 独立工作目录，子 ctx.cwd 指向它。
+    worktree_mgr 为 None（非 git 仓库/降级）→ ValueError。
+    """
     conv = Conversation()
     conv.add("user", prompt)
+
+    wt: Path | None = None
+    if role.isolation == "worktree":
+        if deps.worktree_mgr is None:
+            raise ValueError(
+                "worktree 不可用（非 git 仓库或未初始化），"
+                "无法运行 isolation: worktree 角色"
+            )
+        wt, err = await deps.worktree_mgr.ensure(
+            agent_name(uuid.uuid4().hex)
+        )
+        if wt is None:
+            raise ValueError(f"worktree 创建失败: {err}")
 
     names = {s.name for s in deps.registry.specs()} - ROLE_DENY
     if role.tools:
@@ -149,18 +178,32 @@ def launch_role(role: AgentRole, prompt: str, deps: RunnerDeps) -> SubAgentHandl
         cfg = dataclasses.replace(deps.config, model=model)
         provider = deps.provider_factory(cfg)
 
+    extra = [PromptModule(
+        f"agent:{role.name}", role.system_prompt, cache=False
+    )]
+    if wt is not None:
+        # 注入隔离说明：wt 内 cwd/分支/汇合方式
+        extra.append(PromptModule(
+            "agent:isolation",
+            f"# 隔离环境\n你在独立 git worktree 中工作：{wt}\n"
+            f"分支 wt/{wt.name}，与主目录互不影响；文件操作都在此目录下进行。",
+            cache=False,
+        ))
     system = build_system(
         cfg,
-        extra_modules=[PromptModule(
-            f"agent:{role.name}", role.system_prompt, cache=False
-        )],
+        extra_modules=extra,
+        env=build_env_block(wt, cfg) if wt is not None else None,
     )
     return SubAgentHandle(
         name=role.name, kind="role", conv=conv,
-        ctx=_sub_ctx(role.name, "role", role.permission_mode, allowed, deps),
+        ctx=_sub_ctx(
+            role.name, "role", role.permission_mode, allowed, deps,
+            cwd=wt,
+        ),
         deps=deps, role=role, provider=provider, system=system,
         specs=_specs_for(deps, allowed),
         max_iterations=role.max_turns or deps.config.max_iterations,
+        worktree=wt,
     )
 
 

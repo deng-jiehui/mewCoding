@@ -52,6 +52,10 @@ class ToolContext:
     subagent_active: "threading.Event | None" = None
     # ESC 置位 → 前台 agent 等待转后台
     detach_event: "threading.Event | None" = None
+    # Worktree 状态（Phase 13）：worktree=当前 wt 路径（None=主仓），
+    # worktree_root=进入前的 cwd（exit 恢复目标）
+    worktree: "Path | None" = None
+    worktree_root: "Path | None" = None
 
 
 class Tool(ABC):
