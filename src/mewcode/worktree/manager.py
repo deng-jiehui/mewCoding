@@ -237,6 +237,29 @@ class WorktreeManager:
 
     # ---- remove + finalize + sweep ----
 
+    async def _is_dirty(self, wt: Path) -> bool:
+        """dirty 判定：status --porcelain 剔除 link_dirs 软链的 ?? 行。
+
+        Windows junction 被 git 视为文件（`?? node_modules` 无尾斜杠），
+        `.gitignore` 的 `node_modules/` 目录模式挡不住——link_dirs 白名单
+        在此精确豁免。
+        """
+        code, out, _ = await git._git(wt, "status", "--porcelain")
+        if code != 0 or not out:
+            return False
+        if not self.cfg.link_dirs:
+            return True
+        links = tuple(
+            d.replace("\\", "/").rstrip("/") for d in self.cfg.link_dirs
+        )
+        for line in out.splitlines():
+            if line.startswith("??"):
+                p = line[3:].strip().strip('"')
+                if any(p == d or p.startswith(d + "/") for d in links):
+                    continue  # 软链目录本身，不算变更
+            return True
+        return False
+
     async def remove(self, name: str, force: bool = False) -> str:
         flat, err = validate_name(name)
         if flat is None:
@@ -246,7 +269,7 @@ class WorktreeManager:
             if not git.is_worktree(wt):
                 return f"worktree 不存在: {flat}"
             if not force:
-                if await git.is_dirty(wt):
+                if await self._is_dirty(wt):
                     return (
                         f"拒绝删除 {flat}：有未提交变更"
                         "（用 force=true 强制）"
@@ -270,7 +293,7 @@ class WorktreeManager:
     async def finalize(self, wt: Path) -> str:
         """子 Agent 完成后按需清理：clean → 删目录+分支；dirty → 保留。"""
         try:
-            if await git.is_dirty(wt):
+            if await self._is_dirty(wt):
                 return f"worktree 保留（有变更）: {wt}"
             name = wt.name
             async with self._lock:
@@ -300,7 +323,7 @@ class WorktreeManager:
                 continue
             if active is not None and p == active:
                 continue                                # session 活跃豁免
-            if await git.is_dirty(p):                   # 层3：clean 才清
+            if await self._is_dirty(p):                 # 层3：clean 才清
                 continue
             main = await git.head_branch(self.root)
             if await git.unpushed_count(p, main) > 0:

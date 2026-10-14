@@ -13,6 +13,43 @@ from mewcode.worktree.names import agent_name, validate_name
 pytestmark = pytest.mark.asyncio
 
 
+class TestDirtyFilter:
+    """link_dirs 软链的 ?? 行不算 dirty（Windows junction 无尾斜杠坑）。"""
+
+    async def test_linked_dir_exempt(self, tmp_path, monkeypatch):
+        class FG:
+            async def __call__(self, cwd, *a):
+                if a[:1] == ("status",):
+                    return 0, "?? node_modules\n?? .env\n", ""
+                return 0, "", ""
+        monkeypatch.setattr(wtgit, "_git", FG())
+        mgr = WorktreeManager(
+            tmp_path, WorktreeCfg(link_dirs=("node_modules", ".env")))
+        assert not await mgr._is_dirty(tmp_path)
+
+    async def test_real_change_still_dirty(self, tmp_path, monkeypatch):
+        class FG:
+            async def __call__(self, cwd, *a):
+                if a[:1] == ("status",):
+                    return 0, "?? node_modules\n M src/a.py\n", ""
+                return 0, "", ""
+        monkeypatch.setattr(wtgit, "_git", FG())
+        mgr = WorktreeManager(
+            tmp_path, WorktreeCfg(link_dirs=("node_modules",)))
+        assert await mgr._is_dirty(tmp_path)
+
+    async def test_nested_link_dir(self, tmp_path, monkeypatch):
+        class FG:
+            async def __call__(self, cwd, *a):
+                if a[:1] == ("status",):
+                    return 0, "?? frontend/node_modules\n", ""
+                return 0, "", ""
+        monkeypatch.setattr(wtgit, "_git", FG())
+        mgr = WorktreeManager(
+            tmp_path, WorktreeCfg(link_dirs=("frontend/node_modules",)))
+        assert not await mgr._is_dirty(tmp_path)
+
+
 def _mk_wt(root: Path, slug: str, age_s: float = 0) -> Path:
     """造一个伪 worktree：目录 + .git 指针文件。"""
     wt = root / BASE_DIR / slug
