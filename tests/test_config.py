@@ -28,6 +28,20 @@ def test_base_url_trailing_slash_stripped(tmp_path):
     assert cfg.base_url == "https://api.openai.com/v1"
 
 
+def test_worktrees_section(tmp_path):
+    """worktrees 段映射进 Config；缺省为空 dict。"""
+    cfg = load_config(write(tmp_path, _BASE))
+    assert cfg.worktrees == {}
+    p = write(
+        tmp_path,
+        _BASE + "worktrees:\n  link_dirs: [node_modules]\n"
+        "  max_age_hours: 48\n",
+    )
+    cfg = load_config(p)
+    assert cfg.worktrees["link_dirs"] == ["node_modules"]
+    assert cfg.worktrees["max_age_hours"] == 48
+
+
 def test_env_expansion(tmp_path, monkeypatch):
     monkeypatch.setenv("MY_KEY", "secret")
     p = write(tmp_path, _BASE.replace("api_key: k", "api_key: ${MY_KEY}"))

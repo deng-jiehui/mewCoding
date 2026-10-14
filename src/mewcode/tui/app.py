@@ -65,11 +65,18 @@ from mewcode.sysprompt import (
     NoticeReminder,
     PlanModeReminder,
     SkillReminder,
+    build_env_block,
     build_system,
 )
 from mewcode.sysprompt.modules import PromptModule
 from mewcode.tools.base import ToolContext
 from mewcode.tools.registry import ToolRegistry
+from mewcode.worktree.manager import WorktreeCfg, WorktreeManager
+from mewcode.worktree.tool import (
+    WorktreeEnterTool,
+    WorktreeExitTool,
+    WorktreeRemoveTool,
+)
 from mewcode.tui.renderer import StreamRenderer, emit_line
 
 _MODES = ("strict", "default", "permissive")  # Shift+Tab 循环顺序
@@ -366,6 +373,38 @@ async def run_repl(
     )
     env.tool_ctx = ctx  # fork 执行复用同一 ctx 模板（权限管线继承）
 
+    # ---- Phase 13：Worktree（非 git 仓库降级 None，不阻塞启动） ----
+    wt_raw = config.worktrees
+    worktree_mgr = await WorktreeManager.create(
+        cwd,
+        cfg=WorktreeCfg(
+            link_dirs=tuple(
+                str(d) for d in (wt_raw.get("link_dirs") or ())
+            ),
+            max_age_hours=float(wt_raw.get("max_age_hours") or 24.0),
+        ),
+        warn=lambda t: emit_line(t, "warn"),
+    )
+    ctx.worktree_manager = worktree_mgr
+    if worktree_mgr is not None:
+        registry.register(WorktreeEnterTool(worktree_mgr))
+        registry.register(WorktreeExitTool(worktree_mgr))
+        registry.register(WorktreeRemoveTool(worktree_mgr))
+        # .session 恢复：上次会话停在 worktree 里 → 自动回进
+        saved_wt = worktree_mgr.read_session()
+        if saved_wt is not None:
+            ctx.worktree_root = ctx.cwd
+            ctx.cwd = saved_wt
+            ctx.worktree = saved_wt
+            emit_line(f"已恢复 worktree: {saved_wt.name}", "dim")
+
+        async def _sweep() -> None:
+            n = await worktree_mgr.sweep()
+            if n:
+                emit_line(f"已清理 {n} 个过期 worktree", "dim")
+
+        asyncio.create_task(_sweep())  # 启动异步扫一次，不做周期 loop
+
     def build_extra() -> list[PromptModule]:
         """system 可选模块装配：指令/记忆索引/Skill 索引（ask 与 fork 共用）。"""
         extra: list[PromptModule] = list(instr_blocks)
@@ -422,6 +461,7 @@ async def run_repl(
         emit=lambda s: emit_line(s, "dim"),
         parent_ctx=ctx, parent_conv=conv,
         extra_modules=build_extra,
+        worktree_mgr=worktree_mgr,
     )
     registry.register(AgentTool(task_manager, runner_deps, agent_roles))
     registry.register(TaskListTool(task_manager))
@@ -484,7 +524,10 @@ async def run_repl(
         )
         agent = loop.run(
             conv,
-            system=build_system(config, extra_modules=build_extra()),
+            system=build_system(
+                config, extra_modules=build_extra(),
+                env=build_env_block(ctx.cwd, config),  # cwd 随 worktree 动态
+            ),
             tools=specs,
         )
         reason: str | None = None

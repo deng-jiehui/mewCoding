@@ -40,6 +40,8 @@ class Config:
     # SubAgent（Phase 12）
     enable_subagent_background: bool = True   # false → fork/后台调用报错
     model_tiers: dict = field(default_factory=dict)  # haiku/sonnet/opus → 模型名
+    # Worktree（Phase 13）：worktrees: {link_dirs: [...], max_age_hours: 24}
+    worktrees: dict = field(default_factory=dict)
 
 
 def find_config_path(cli_path: str | None) -> Path:
@@ -123,6 +125,7 @@ def load_config(path: Path) -> Config:
                 str(k): str(v)
                 for k, v in (raw.get("model_tiers") or {}).items()
             },
+            worktrees=raw.get("worktrees") or {},
         )
     except (TypeError, ValueError) as e:
         raise ConfigError(f"配置数值字段非法: {e}") from e
