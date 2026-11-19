@@ -11,3 +11,7 @@ build/
 .mewcode/tool-results/
 .mewcode/sessions/
 .mewcode/memory/
+.mewcode/context/
+.mewcode/evals/
+.mewcode/evaluation/
+.mewcode/services/

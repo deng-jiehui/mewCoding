@@ -1,0 +1,101 @@
+{
+  "candidate": "problem-first-v6",
+  "base": "state-isolation-v5",
+  "adoption": "not_adopted",
+  "changes": {
+    "regression-fix": [],
+    "failure-triage": [
+      "SKILL.md"
+    ]
+  },
+  "common_tool_change": "read_evidence operation=resolve available to both groups",
+  "model_calls_added": 8,
+  "real_effect": "single-run-lower-requests-but-full-suite-no-overall-quality-gain",
+  "versions": {
+    "regression-fix": {
+      "content_hash": "8ce6f30d41f6a258a81745e03b1ec466a3495e1ceee2f5602fab81a6e7a44a72",
+      "resources": {
+        "SKILL.md": "952ff8e40029a369ef65c86ef6b30613b06a2f82e0987920ded78974b32c67de",
+        "references/compatibility.md": "8b2b5e776cbefae7893f4e116ba14007aac4ac402e2eac59c38af14b84974aea",
+        "references/index.md": "82e225390bae722f681994d832270f4fef5822f45ae56bda8063844bfb4104d7",
+        "scripts/prepare_context.py": "af4ed2b1a7e3706452c03d4e33120d0cbf4ed7c86819cc02b2250753d5e7f3a3"
+      },
+      "entry_characters": 1189
+    },
+    "failure-triage": {
+      "content_hash": "c6f787a8d77fc5c0cc6b7d432437a86970156ea2af249397d39b84f344699fc5",
+      "resources": {
+        "SKILL.md": "3c4bf5a7bb50bea4c310b4eee10545134b328bc1625830d20a133c5939a506fa",
+        "references/environment.md": "64e01a55ad7fe0c9eb779bf08476b55cdefa21ddb11f22eb8d2c170acd894656",
+        "references/index.md": "0eed349e822b815bc17c6ba4ee4c813602ebca71db53034cdef6cd67a350f144",
+        "references/probes.md": "98cba85407faba0048ff03662fddc22c9f41dde9f6901e5646bcd21d479a44be",
+        "references/stateful.md": "95e05d8b078fd7ec3dbd0d76aef7873841062c4dffbb85cb4fd9b0ed767c23a4",
+        "scripts/prepare_context.py": "90bf1b8e40f429cf707be26891ba61406bf7b0584986e66e2586f98a129e9be0"
+      },
+      "entry_characters": 1365
+    }
+  },
+  "evaluation_total_model_calls": 20,
+  "real_evaluation_path": ".mewcode/evals/phase15-problem-first-luna-real-20261109",
+  "evidence_resolve_used_in_real_run": true,
+  "evidence_resolve_matches_final_references": true,
+  "prefix_completion_used_in_real_run": false,
+  "stable_benefit_demonstrated": false,
+  "full_evaluation": {
+    "path": ".mewcode/evals/phase15-problem-first-full-luna-real-20261109",
+    "tasks": 16,
+    "model_calls_added": 128,
+    "baseline_calls": 69,
+    "candidate_calls": 59,
+    "baseline_total_tokens": 1625081,
+    "candidate_total_tokens": 1524098,
+    "repair_behavior_passed_both_groups": "4/4",
+    "repair_completed": {
+      "baseline": "3/4",
+      "candidate": "4/4"
+    },
+    "candidate_contract_conflicts": [
+      "triage-worker-launch"
+    ],
+    "diagnostic_token_change_percent": 10.057,
+    "overall_quality_improvement_demonstrated": false,
+    "cost": null,
+    "adoption": "not_adopted",
+    "diagnostic_mechanism_support_review_counts": {
+      "baseline": 4,
+      "candidate": 4,
+      "is_overall_pass": false
+    },
+    "diagnostic_total_acceptance": {
+      "baseline": {
+        "passed": 0,
+        "failed": 0,
+        "pending_review": 4
+      },
+      "candidate": {
+        "passed": 0,
+        "failed": 0,
+        "pending_review": 4
+      }
+    },
+    "cache_historical_protocol_replay": {
+      "baseline": {
+        "supported_facts": 4,
+        "total_facts": 6,
+        "missing_facts": [
+          "same_identity",
+          "version_change"
+        ],
+        "historical_protocol_passed": false
+      },
+      "candidate": {
+        "supported_facts": 5,
+        "total_facts": 6,
+        "missing_facts": [
+          "same_identity"
+        ],
+        "historical_protocol_passed": false
+      }
+    }
+  }
+}

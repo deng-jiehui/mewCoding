@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Callable, Iterable, Literal
 
 import yaml
 
@@ -54,7 +54,10 @@ class PermissionEngine:
                 self.warnings += self.rules.load_file(path, source)
         return self.warnings
 
-    async def decide(self, tool, arguments: dict, ask: AskFn | None) -> Verdict:
+    async def decide(
+        self, tool, arguments: dict, ask: AskFn | None, *,
+        read_roots: Iterable[Path] = (),
+    ) -> Verdict:
         name = tool.name
 
         # L1 黑名单（仅 run_command）
@@ -66,7 +69,15 @@ class PermissionEngine:
         # L2 路径沙箱（文件类工具）
         path_param = getattr(tool, "sandbox_path_param", None)
         if path_param:
-            reason = check_path(arguments.get(path_param), self.cwd)
+            # 额外目录仅供文件读取，仍继续检查规则、模式和用户确认。
+            extra_roots = (
+                read_roots
+                if name == "read_file" and getattr(tool, "read_only", False)
+                else ()
+            )
+            reason = check_path(
+                arguments.get(path_param), self.cwd, extra_roots=extra_roots,
+            )
             if reason:
                 return Verdict("deny", f"沙箱: {reason}")
 

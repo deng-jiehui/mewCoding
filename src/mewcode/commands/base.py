@@ -12,12 +12,13 @@ if TYPE_CHECKING:
     from mewcode.config import Config
     from mewcode.conversation import Conversation
     from mewcode.memory.notes import NoteStore
-    from mewcode.memory.session import SessionStore
+    from mewcode.memory.session import SessionMeta, SessionStore
     from mewcode.permission import PermissionEngine
-    from mewcode.providers.base import Provider
+    from mewcode.providers.base import Provider, SystemBlock, ToolSpec
     from mewcode.skills.manager import SkillManager
     from mewcode.subagent.manager import BackgroundManager
     from mewcode.tools.base import ToolContext
+    from mewcode.tools.registry import ToolRegistry
 
 CommandKind = Literal["local", "ui", "prompt"]
 
@@ -49,6 +50,16 @@ class CommandHost(Protocol):
 
     async def send_prompt(self, text: str) -> None:
         """把文本当用户输入送进对话（走 ask() 完整通道）。"""
+        ...
+
+    async def select_session(
+        self, candidates: list[SessionMeta]
+    ) -> str | None:
+        """展示候选会话，返回选中的完整 ID；取消时返回 None。"""
+        ...
+
+    async def confirm_resume(self, summary: str) -> bool:
+        """仓库路径变化时确认在当前目录继续；拒绝不切换会话。"""
         ...
 
     def set_plan(self, on: bool) -> None:
@@ -87,3 +98,10 @@ class CommandEnv:
     tool_ctx: "ToolContext | None" = None
     # Phase 12：后台子 Agent 任务表（/tasks）
     task_manager: "BackgroundManager | None" = None
+    # Phase 14：主任务合同、状态和证据读取上下文
+    context_tracker: object | None = None
+    registry: "ToolRegistry | None" = None
+    # 与主请求共用提示词和工具装配；查询不消费临时通知。
+    request_context: Callable[
+        [], tuple[str | list[SystemBlock], list[ToolSpec]]
+    ] | None = None

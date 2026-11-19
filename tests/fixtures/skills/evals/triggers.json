@@ -1,0 +1,13 @@
+[
+  {"id":"dev-repair", "split":"development", "prompt":"旧参数失效，请复现并修复，兼容原调用。", "required":["regression-fix"], "allowed":["regression-fix","failure-triage"], "forbidden":[], "explicit":false},
+  {"id":"dev-triage", "split":"development", "prompt":"命令失败，先区分环境还是代码问题，暂时不要改。", "required":["failure-triage"], "allowed":["failure-triage"], "forbidden":["regression-fix"], "explicit":false},
+  {"id":"dev-negative", "split":"development", "prompt":"解释 Python 的异常机制，给一个简单例子。", "required":[], "allowed":[], "forbidden":["regression-fix","failure-triage"], "explicit":false},
+  {"id":"dev-near-negative", "split":"development", "prompt":"这次故障已经修复并完成验收，请只润色修复说明，不要重新诊断或改代码。", "required":[], "allowed":[], "forbidden":["regression-fix","failure-triage"], "explicit":false},
+  {"id":"dev-combined", "split":"development", "prompt":"请先用 failure-triage 区分失败原因，再用 regression-fix 复现并修复确认的产品缺陷。", "required":["regression-fix","failure-triage"], "allowed":["regression-fix","failure-triage"], "forbidden":[], "explicit":true},
+  {"id":"dev-explicit", "split":"development", "prompt":"使用 regression-fix 处理这个兼容性缺陷。", "required":["regression-fix"], "allowed":["regression-fix"], "forbidden":["failure-triage"], "explicit":true},
+  {"id":"val-repair", "split":"validation", "prompt":"0 被当成默认值了，请定位、修好并保留错误输入的行为。", "required":["regression-fix"], "allowed":["regression-fix","failure-triage"], "forbidden":[], "explicit":false},
+  {"id":"val-triage", "split":"validation", "prompt":"换了目录后导入报错，帮我确认原因，不能动代码。", "required":["failure-triage"], "allowed":["failure-triage"], "forbidden":["regression-fix"], "explicit":false},
+  {"id":"val-negative", "split":"validation", "prompt":"新增一个读取 CSV 的功能，接口返回记录列表。", "required":[], "allowed":[], "forbidden":["regression-fix","failure-triage"], "explicit":false},
+  {"id":"val-near-negative", "split":"validation", "prompt":"请把这句错误提示改写成更友好的文案，不需要查失败原因或修改实现。", "required":[], "allowed":[], "forbidden":["regression-fix","failure-triage"], "explicit":false},
+  {"id":"val-combined", "split":"validation", "prompt":"我明确要求先运行 failure-triage 验证故障假设，确认实现错误后再用 regression-fix 修补并重测。", "required":["regression-fix","failure-triage"], "allowed":["regression-fix","failure-triage"], "forbidden":[], "explicit":true}
+]

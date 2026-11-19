@@ -1,0 +1,31 @@
+{
+  "status": "not_adopted",
+  "default": false,
+  "source_batch": "phase15-t4-4-luna-real-20261107",
+  "versions": {
+    "regression-fix": {
+      "content_hash": "a1c05534623dca2ff963929c39d936e6bf3b2f108d6ca8e8ac052dade19c8f09",
+      "resources": {
+        "SKILL.md": "507f022c25c3353a6bd4d53b14a775b5fc220ca9c11776de8d96a473544aed5f",
+        "references/compatibility.md": "8b2b5e776cbefae7893f4e116ba14007aac4ac402e2eac59c38af14b84974aea",
+        "references/index.md": "24eec41d5efd20b7bfd6f2495dd080279317db226a9a0ac422225e5e9b5c5da6",
+        "references/verification.md": "4376e60bf5c826022e68e1738f0e32a2809c995f344f355785c48a92bb0044c2",
+        "scripts/prepare_context.py": "af4ed2b1a7e3706452c03d4e33120d0cbf4ed7c86819cc02b2250753d5e7f3a3"
+      },
+      "entry_characters": 1468
+    },
+    "failure-triage": {
+      "content_hash": "8557fd35d159fed42ceb47b3268e395d1d9ce35599403626f4d887c8b08bd82d",
+      "resources": {
+        "SKILL.md": "545288d08edea22213aa58349f39a9fdfa44c2f61f3ea939fc2f8809adbdd0c1",
+        "references/environment.md": "64e01a55ad7fe0c9eb779bf08476b55cdefa21ddb11f22eb8d2c170acd894656",
+        "references/index.md": "38c143a876fe41b9433b7832e9ca1a0361536f624bf57e74e879bd6572f281c1",
+        "references/probes.md": "98cba85407faba0048ff03662fddc22c9f41dde9f6901e5646bcd21d479a44be",
+        "references/stateful.md": "cfbd582909b050f1cdc34981e2eb7e7cfb486c5513b6885736da28abf1c7aed7",
+        "scripts/prepare_context.py": "90bf1b8e40f429cf707be26891ba61406bf7b0584986e66e2586f98a129e9be0"
+      },
+      "entry_characters": 1803
+    }
+  },
+  "reason": "未证实正向收益；按用户授权隔离候选，builtin 恢复 T4.4 前内容"
+}

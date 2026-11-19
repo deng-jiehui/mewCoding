@@ -55,3 +55,40 @@ async def test_search_include_filter(ctx):
 async def test_search_bad_regex(ctx):
     r = await SearchCodeTool().run(ctx, pattern="([bad")
     assert r.is_error and "正则" in r.content
+
+
+@pytest.fixture
+def runtime_records(ctx):
+    # 根目录和嵌套项目中的运行记录都不应混入代码搜索。
+    for parent in (ctx.cwd, ctx.cwd / "nested"):
+        for folder in ("evidence", "sessions", "evals"):
+            record = parent / ".mewcode" / folder / "record.jsonl"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text("foo runtime_noise\n", encoding="utf-8")
+    return ctx
+
+
+async def test_find_excludes_runtime_records(runtime_records):
+    result = await FindFilesTool().run(runtime_records, pattern="**/*")
+    assert "a.py" in result.content
+    assert ".mewcode" not in result.content
+    assert "record.jsonl" not in result.content
+
+
+async def test_search_excludes_runtime_records(runtime_records):
+    result = await SearchCodeTool().run(runtime_records, pattern="foo")
+    assert "a.py:1: def foo():" in result.content
+    assert ".mewcode" not in result.content
+    assert "runtime_noise" not in result.content
+
+
+@pytest.mark.parametrize("path", [".mewcode", ".mewcode/evidence"])
+async def test_explicit_runtime_root_remains_searchable(runtime_records, path):
+    found = await FindFilesTool().run(
+        runtime_records, pattern="**/*.jsonl", path=path,
+    )
+    searched = await SearchCodeTool().run(
+        runtime_records, pattern="runtime_noise", path=path,
+    )
+    assert "record.jsonl" in found.content
+    assert "record.jsonl:1: foo runtime_noise" in searched.content

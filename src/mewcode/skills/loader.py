@@ -10,6 +10,8 @@ from pathlib import Path
 
 import yaml
 
+from mewcode.skills.version import read_resources, resource_version
+
 from mewcode.skills.model import (
     ScriptTool,
     Skill,
@@ -71,6 +73,17 @@ def parse_stub(
     if mode not in _VALID_MODES:
         raise SkillParseError(f"mode 非法: {mode}（须为 shared|fork）")
 
+    prepare = meta.get("prepare")
+    if prepare is not None:
+        if not isinstance(prepare, str) or not prepare.strip():
+            raise SkillParseError("prepare 须为相对路径的 Python 脚本")
+        script = Path(prepare)
+        if (
+            bool(script.anchor) or script.suffix != ".py"
+            or ".." in script.parts or "\\" in prepare or ":" in prepare
+        ):
+            raise SkillParseError("prepare 须为资源目录内的相对 .py 路径")
+
     dir_tools = (
         _dir_tool_names(md_path.parent)
         if md_path.name == "SKILL.md"
@@ -93,6 +106,7 @@ def parse_stub(
         history=int(meta.get("history") or 0),
         model=meta.get("model") or None,
         dir_tools=dir_tools,
+        prepare=prepare,
     )
 
 
@@ -122,11 +136,17 @@ def scan_layers(
 
 def load_body(stub: SkillStub) -> Skill:
     """stage2：读正文；目录型实例化专属工具（json schema + py 脚本）。"""
-    _, body = parse_frontmatter(stub.source.read_text(encoding="utf-8"))
+    resources = read_resources(stub, stub.source.read_bytes())
+    text = resources[stub.source.name].decode("utf-8")
+    _, body = parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))
+    content_hash, resource_hashes = resource_version(resources)
     tools = []
     for name in stub.dir_tools:
         tdir = stub.source.parent / "tools"
-        spec = json.loads((tdir / f"{name}.json").read_text(encoding="utf-8"))
+        schema = resources.get(f"tools/{name}.json")
+        if schema is None:
+            raise SkillParseError(f"专属工具 {name} 无法读取 schema")
+        spec = json.loads(schema.decode("utf-8"))
         script = tdir / f"{name}.py"
         if not script.is_file():
             raise SkillParseError(f"专属工具 {name} 缺实现脚本 {script.name}")
@@ -137,4 +157,7 @@ def load_body(stub: SkillStub) -> Skill:
             or {"type": "object", "properties": {}},
             script=script,
         ))
-    return Skill(stub=stub, body=body, script_tools=tuple(tools))
+    return Skill(
+        stub=stub, body=body, script_tools=tuple(tools),
+        content_hash=content_hash, resource_hashes=resource_hashes,
+    )

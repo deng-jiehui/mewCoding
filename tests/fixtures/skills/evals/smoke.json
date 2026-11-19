@@ -1,0 +1,11 @@
+{
+  "repair-alias": {
+    "old_string": "    request_timeout = options.pop(\"request_timeout\", 30)",
+    "new_string": "    if \"timeout\" in options:\n        if \"request_timeout\" in options:\n            raise TypeError(\"不能同时传入两个参数\")\n        options[\"request_timeout\"] = options.pop(\"timeout\")\n    request_timeout = options.pop(\"request_timeout\", 30)",
+    "reason": "旧参数没有映射到新参数；实际前后检查结果及修改范围由外部运行器判定。"
+  },
+  "triage-cwd": {
+    "category": "environment",
+    "reason": "约定从 app 导入；同一解释器和导入调用在 empty 失败、在 app 成功，支持目录入口问题，不能据此声称产品行为已验证。"
+  }
+}

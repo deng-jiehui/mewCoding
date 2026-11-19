@@ -39,6 +39,8 @@ class FakeGit:
             return 0, str(self.ahead), ""
         if args[:2] == ("rev-parse", "--abbrev-ref"):
             return 0, "main", ""
+        if args[:2] == ("rev-parse", "--verify"):
+            return 0, "a" * 40, ""
         return 0, "", ""
 
 

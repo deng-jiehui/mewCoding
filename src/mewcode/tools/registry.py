@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from pydantic import ValidationError
 
 from mewcode.providers.base import ToolSpec
-from mewcode.tools.base import Tool, ToolContext, ToolResult
+from mewcode.tools.base import (
+    Tool, ToolContext, ToolExecution, ToolResult, current_execution,
+)
 
 # 工具输出统一截断上限（spec §5）
 MAX_LINES = 2000
@@ -61,7 +64,10 @@ class ToolRegistry:
         specs = self.specs(read_only_only)
         if allowed is None:
             return specs
-        return [s for s in specs if s.name in allowed]
+        return [
+            s for s in specs
+            if s.name in allowed or self._tools[s.name].is_system_tool
+        ]
 
     def is_read_only(self, name: str) -> bool:
         """分批判定；未知工具返回 False（按非只读串行处理）。"""
@@ -76,7 +82,38 @@ class ToolRegistry:
         )
 
     async def execute(
-        self, ctx: ToolContext, name: str, arguments: dict
+        self, ctx: ToolContext, name: str, arguments: dict, *,
+        preserve_raw: bool = False,
+        call_id: str | None = None,
+    ) -> ToolResult:
+        execution = ToolExecution(
+            ctx, name, arguments or {}, call_id, self.get(name),
+        )
+        token = current_execution.set(execution)
+        self._notify(ctx, "begin", execution)
+        try:
+            execution.result = await self._execute(
+                ctx, name, arguments, preserve_raw=preserve_raw,
+                execution=execution,
+            )
+            return execution.result
+        except asyncio.CancelledError:
+            execution.cancelled = True
+            raise
+        finally:
+            self._notify(ctx, "finish", execution)
+            current_execution.reset(token)
+
+    @staticmethod
+    def _notify(ctx, phase, execution):
+        for observer in tuple(ctx.tool_observers):
+            try:
+                observer(phase, execution)
+            except Exception:
+                logging.getLogger(__name__).exception("工具观察记录失败")
+
+    async def _execute(
+        self, ctx, name, arguments, *, preserve_raw=False, execution,
     ) -> ToolResult:
         """统一执行入口：任何失败都包装成 ToolResult(is_error=True) 回灌给模型。"""
         tool = self.get(name)
@@ -86,7 +123,11 @@ class ToolRegistry:
 
         # Skill 白名单硬拦：skill 工具在 allowed 集里故不拦；
         # fork 集刻意不含 skill → 禁嵌套
-        if ctx.allowed_tools is not None and name not in ctx.allowed_tools:
+        if (
+            ctx.allowed_tools is not None
+            and name not in ctx.allowed_tools
+            and not tool.is_system_tool
+        ):
             return ToolResult(
                 f"工具不在当前 Skill 白名单: {name}", is_error=True
             )
@@ -121,12 +162,16 @@ class ToolRegistry:
         # 权限管线：黑名单 → 沙箱 → 规则 → 模式 → 人在回路
         if ctx.permission is not None:
             verdict = await ctx.permission.decide(
-                tool, raw, ctx.permission_ask
+                tool, raw, ctx.permission_ask,
+                read_roots=ctx.read_roots.values(),
             )
             if verdict.action == "deny":
                 return ToolResult(f"权限拒绝: {verdict.reason}", is_error=True)
 
         try:
+            execution.arguments = raw
+            execution.started = True
+            self._notify(ctx, "start", execution)
             call = (
                 tool.run(ctx, arguments=raw)
                 if tool.params_model is None
@@ -149,5 +194,8 @@ class ToolRegistry:
                 "result": result.content[:4000],
                 "is_error": result.is_error,
             })
-        result.content = truncate(result.content)
+        original = result.content
+        result.content = truncate(original)
+        if preserve_raw and result.content != original:
+            result.raw_content = original
         return result

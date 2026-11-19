@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import threading
+from contextvars import ContextVar
+from uuid import uuid4
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from pathlib import Path
 from typing import TYPE_CHECKING
+from typing import Callable
 
 from pydantic import BaseModel
 
 from mewcode.providers.base import ToolSpec
 
 if TYPE_CHECKING:
+    from mewcode.context.evidence import EvidenceStore
     from mewcode.permission.engine import AskFn, PermissionEngine
 
 
@@ -29,6 +33,9 @@ class ToolResult:
 
     content: str
     is_error: bool = False
+    exit_code: int | None = None  # 命令真实退出码；未知时不推断执行成功
+    raw_content: str | None = None  # 截断前原文，仅供运行时采集证据
+    resource_hash: str | None = None  # 文件工具实际读取字节的摘要，不发送给模型
 
 
 @dataclass
@@ -56,6 +63,36 @@ class ToolContext:
     # worktree_root=进入前的 cwd（exit 恢复目标）
     worktree: "Path | None" = None
     worktree_root: "Path | None" = None
+    # 当前 Agent 自己的存储，以及明确回传或继承的证据读取授权。
+    evidence_store: "EvidenceStore | None" = None
+    evidence_sources: "dict[str, EvidenceStore] | None" = None
+    # 运行时授予的额外读取目录；键由授予方管理，清理时撤销。
+    read_roots: dict[str, Path] = field(default_factory=dict)
+    # 可选本地观察；不改变权限与结果，也不复制工具正文。
+    tool_observers: list[Callable[[str, ToolExecution], None]] = field(
+        default_factory=list,
+    )
+
+
+@dataclass
+class ToolExecution:
+    """一次真实执行尝试；begin/start/finish 区分拒绝和实际运行。"""
+
+    context: ToolContext
+    name: str
+    arguments: dict
+    call_id: str | None = None
+    tool: Tool | None = None
+    started: bool = False
+    cancelled: bool = False
+    result: ToolResult | None = None
+    observations: dict = field(default_factory=dict)
+    execution_id: str = field(default_factory=lambda: uuid4().hex)
+
+
+current_execution: ContextVar[ToolExecution | None] = ContextVar(
+    "tool_execution", default=None,
+)
 
 
 class Tool(ABC):

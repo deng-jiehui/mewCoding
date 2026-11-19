@@ -128,7 +128,7 @@ class TestLoopIntegration:
         )
 
     async def test_summary_then_snip_path(self, tmp_path):
-        """窗口极小 → 自动压缩；摘要失败 → snip 兜底后请求照旧。"""
+        """窗口极小 → 摘要失败后 snip；必保留内容仍超预算则停止。"""
         provider = FakeProvider([
             [ProviderError("摘要挂了")],
             [TextDelta("ok"), Done("end_turn", None)],
@@ -144,9 +144,27 @@ class TestLoopIntegration:
         evs = await drive(make_loop(provider, comp), conv)
         kinds = [e.kind for e in evs if isinstance(e, Compacted)]
         assert "snip" in kinds
-        assert evs[-1] == AgentDone("completed")
+        assert evs[-1] == AgentDone("error")
+        assert "blocked" in kinds
         first = conv.messages[0].content[0].text
         assert "未生成摘要" in first
+
+    async def test_stops_when_required_history_still_exceeds_budget(self, tmp_path):
+        provider = FakeProvider([[ProviderError("摘要挂了")]])
+        conv = Conversation()
+        conv.add("user", "go")
+        for _ in range(7):
+            conv.add("user", "x" * 8_000)
+        comp = compactor(tmp_path, window=400)
+
+        evs = await drive(make_loop(provider, comp), conv)
+
+        assert evs[-1] == AgentDone("error")
+        assert any(
+            isinstance(event, Compacted) and event.kind == "blocked"
+            for event in evs
+        )
+        assert len(provider.requests) == 1
 
     async def test_usage_anchor_observed(self, tmp_path):
         provider = FakeProvider([[

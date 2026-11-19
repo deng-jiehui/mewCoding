@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,18 +21,24 @@ from mewcode.agent.events import (
     TextOut,
     ToolCallStart,
     UsageOut,
+    Compacted,
+    StateWarning,
 )
 from mewcode.agent.loop import AgentLoop
+from mewcode.compaction import Compactor
+from mewcode.context.runtime import StateTracker
 from mewcode.conversation import Conversation, align_seed
-from mewcode.memory.session import truncate_dangling
+from mewcode.memory.session import SessionStore, truncate_dangling
 from mewcode.permission.engine import PermissionEngine
 from mewcode.providers.base import Message, TextBlock
 from mewcode.subagent.model import MODEL_TIERS, AgentRole
-from mewcode.subagent.model import MODEL_TIERS, AgentRole
+from mewcode.subagent.archive import directory, save_handle
 from mewcode.sysprompt import build_system
 from mewcode.sysprompt.env import build_env_block
 from mewcode.sysprompt.modules import PromptModule
 from mewcode.tools.base import ToolContext
+from mewcode.tools.context import ReadEvidenceTool
+from mewcode.tools.registry import ToolRegistry
 from mewcode.worktree.names import agent_name
 
 if TYPE_CHECKING:
@@ -86,6 +93,110 @@ class SubAgentHandle:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     tool_count: int = 0
     worktree: "Path | None" = None      # isolation: worktree 的目录
+    agent_id: str = field(default_factory=lambda: "agent-" + uuid.uuid4().hex)
+    task_id: str = ""
+    parent_agent_id: str = "main"
+    config: "Config | None" = None
+    compactor: "Compactor | None" = None
+    state_tracker: "StateTracker | None" = None
+    session_store: "SessionStore | None" = None
+    registry: "ToolRegistry | None" = None
+    task_ref: str | None = None
+    task_kind: str = "fork"
+    title: str = ""
+    status: str = "running"
+    result: str | None = None
+    error: str | None = None
+    usage: dict = field(default_factory=dict)
+    compression: dict = field(default_factory=dict)
+
+
+def _attach_tools(handle: SubAgentHandle, allowed: frozenset[str]) -> None:
+    """每句柄持有工具视图，保留共享工具实现但不放宽原白名单。"""
+    registry = ToolRegistry()
+    for spec in handle.deps.registry.specs():
+        if spec.name not in allowed or spec.name == "read_evidence":
+            continue
+        tool = handle.deps.registry.get(spec.name)
+        if tool is not None:
+            registry.register(tool)
+    registry.register(ReadEvidenceTool(handle.state_tracker.evidence_store))
+    handle.registry = registry
+    handle.ctx.allowed_tools = allowed | {"read_evidence"}
+    handle.specs = registry.specs()
+
+
+def _prepare(handle: SubAgentHandle, config) -> SubAgentHandle:
+    """启动前完成独立运行状态、证据授权和消息存档装配。"""
+    parent = handle.deps.parent_conv.listener
+    parent_store = parent if isinstance(parent, SessionStore) else None
+    parent_evidence = handle.deps.parent_ctx.evidence_store
+    handle.task_id = (
+        parent_store.session_id if parent_store and parent_store.session_id
+        else parent_evidence.task_id if parent_evidence else uuid.uuid4().hex
+    )
+    handle.parent_agent_id = (
+        parent_evidence.agent_id if parent_evidence else "main"
+    )
+    storage_root = (
+        parent_store.path.parent.parent.parent
+        if parent_store and parent_store.path else handle.deps.parent_ctx.cwd
+    )
+    handle.config = dataclasses.replace(config)
+    handle.compactor = Compactor(
+        handle.ctx.cwd, config.protocol,
+        config.context_window, config.max_tokens,
+    )
+    handle.state_tracker = StateTracker(
+        storage_root, handle.task_id, handle.agent_id,
+    )
+    handle.ctx.evidence_store = handle.state_tracker.evidence_store
+    handle.ctx.evidence_sources = {}
+    # Fork 只继承种子历史里实际出现的证据，不开放父任务的整个存储。
+    from mewcode.providers.base import ReminderBlock, ToolResultBlock
+
+    for message in handle.conv.messages:
+        blocks = (message.content if isinstance(message.content, list)
+                  else [TextBlock(message.content)])
+        ids = set()
+        for block in blocks:
+            if isinstance(block, ToolResultBlock) and block.evidence_id:
+                ids.add(block.evidence_id)
+            text = (block.text if isinstance(block, (TextBlock, ReminderBlock))
+                    else block.content if isinstance(block, ToolResultBlock)
+                    else "")
+            ids.update(re.findall(r"ev-[0-9a-f]{32}", text))
+        for evidence_id in ids:
+            source = (handle.deps.parent_ctx.evidence_sources or {}).get(
+                evidence_id, parent_evidence,
+            )
+            if source is not None:
+                handle.ctx.evidence_sources[evidence_id] = source
+    _attach_tools(handle, handle.ctx.allowed_tools)
+    handle.title = _last_prompt(handle.conv)[:60]
+    handle.task_kind = handle.kind
+    if config.session_persist and parent_store and parent_store.path:
+        try:
+            store = SessionStore(
+                storage_root, directory=directory(parent_store),
+                on_warning=handle.deps.emit,
+            )
+            store.new_session(session_id=handle.agent_id)
+            store.bind(handle.conv)
+            handle.conv.listener = store
+            handle.session_store = store
+            store.history_rebuilt()
+            save_handle(handle)
+        except (OSError, ValueError) as exc:
+            handle.deps.emit(f"[subagent] 会话存档初始化失败：{exc}")
+    return handle
+
+
+def _last_prompt(conv: Conversation) -> str:
+    content = conv.messages[-1].content
+    if isinstance(content, str):
+        return content.splitlines()[0] if content else ""
+    return next((b.text for b in content if isinstance(b, TextBlock)), "")
 
 
 def _resolve_model(role: AgentRole, deps: RunnerDeps) -> str | None:
@@ -194,7 +305,7 @@ async def launch_role(
         extra_modules=extra,
         env=build_env_block(wt, cfg) if wt is not None else None,
     )
-    return SubAgentHandle(
+    return _prepare(SubAgentHandle(
         name=role.name, kind="role", conv=conv,
         ctx=_sub_ctx(
             role.name, "role", role.permission_mode, allowed, deps,
@@ -204,7 +315,7 @@ async def launch_role(
         specs=_specs_for(deps, allowed),
         max_iterations=role.max_turns or deps.config.max_iterations,
         worktree=wt,
-    )
+    ), cfg)
 
 
 def launch_fork(
@@ -261,25 +372,31 @@ def launch_fork(
         deps.config,
         extra_modules=[*deps.extra_modules(), *(extra_modules or [])],
     )
-    return SubAgentHandle(
+    return _prepare(SubAgentHandle(
         name="fork", kind="fork", conv=conv,
-        ctx=_sub_ctx("fork", "fork", "default", allowed, deps, fork_marker=mark),
+        ctx=_sub_ctx(
+            "fork", "fork", "default", allowed, deps, fork_marker=mark,
+        ),
         deps=deps, role=None,
         provider=provider or deps.provider, system=system,
         specs=_specs_for(deps, allowed),
         max_iterations=deps.config.max_iterations,
-    )
+    ), deps.config)
 
 
 async def run_once(handle: SubAgentHandle) -> tuple[str, dict]:
     """跑到底归集：(终复文本, usage)。异常转文本不抛出。"""
     usage: dict[str, int] = {"input": 0, "output": 0, "cache_read": 0}
     parts: list[str] = []
-    loop = AgentLoop(
-        handle.provider, handle.deps.registry, handle.ctx,
-        max_iterations=handle.max_iterations,
-    )
     async with handle.lock:
+        handle.status, handle.error, handle.result = "running", None, None
+        summary_usage = dict(handle.compactor.summarizer.usage)
+        loop = AgentLoop(
+            handle.provider, handle.registry or handle.deps.registry,
+            handle.ctx, max_iterations=handle.max_iterations,
+            compactor=handle.compactor, state_tracker=handle.state_tracker,
+        )
+        save_handle(handle)
         try:
             async for ev in loop.run(
                 handle.conv, system=handle.system, tools=handle.specs
@@ -295,10 +412,33 @@ async def run_once(handle: SubAgentHandle) -> tuple[str, dict]:
                     usage["cache_read"] += int(
                         u.get("cache_read_input_tokens") or 0
                     )
+                elif isinstance(ev, Compacted):
+                    if ev.kind in {"offload", "summary", "snip"}:
+                        handle.compression[ev.kind] = (
+                            handle.compression.get(ev.kind, 0) + 1
+                        )
+                    handle.deps.emit(f"[subagent {handle.name}] {ev.detail}")
+                elif isinstance(ev, StateWarning):
+                    handle.deps.emit(f"[subagent {handle.name}] {ev.message}")
                 elif isinstance(ev, AgentError):
-                    return f"子 Agent 出错: {ev.message}", usage
+                    handle.error = f"子 Agent 出错: {ev.message}"
                 elif isinstance(ev, AgentDone):
-                    break
+                    handle.status = {
+                        "completed": "done", "cancelled": "cancelled",
+                    }.get(ev.reason, "failed")
+                    if handle.status == "failed" and not handle.error:
+                        handle.error = f"子 Agent 未完成：{ev.reason}"
+        except asyncio.CancelledError:
+            handle.status = "cancelled"
+            raise
         except Exception as e:  # AC20：子 agent 崩溃不传染主流程
-            return f"子 Agent 异常: {e}", usage
-    return "".join(parts).strip() or "(无输出)", usage
+            handle.status = "failed"
+            handle.error = f"子 Agent 异常: {e}"
+        finally:
+            for key, value in handle.compactor.summarizer.usage.items():
+                usage[key] += value - summary_usage.get(key, 0)
+            for key, value in usage.items():
+                handle.usage[key] = handle.usage.get(key, 0) + value
+            handle.result = handle.error or "".join(parts).strip() or "(无输出)"
+            save_handle(handle)
+    return handle.result, usage

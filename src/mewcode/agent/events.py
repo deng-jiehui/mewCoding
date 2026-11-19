@@ -62,13 +62,20 @@ class UsageOut:
 class Compacted:
     """压缩动作提示（offload 存盘 / summary 摘要 / snip 丢弃）。"""
 
-    kind: Literal["offload", "summary", "snip", "skip", "retry"]
+    kind: Literal["offload", "summary", "snip", "skip", "retry", "blocked"]
     detail: str
 
 
 @dataclass(frozen=True)
 class AgentError:
     """可恢复展示的错误信息（ProviderError 等）。"""
+
+    message: str
+
+
+@dataclass(frozen=True)
+class StateWarning:
+    """状态或证据采集失败；主对话继续，但必须向用户报告。"""
 
     message: str
 
@@ -89,5 +96,6 @@ AgentEvent = Union[
     UsageOut,
     Compacted,
     AgentError,
+    StateWarning,
     AgentDone,
 ]

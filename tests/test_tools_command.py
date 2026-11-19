@@ -20,6 +20,7 @@ async def test_echo_success(ctx):
     )
     assert not r.is_error
     assert "exit code: 0" in r.content and "42" in r.content
+    assert r.exit_code == 0
 
 
 async def test_nonzero_exit_and_stderr(ctx):
@@ -30,6 +31,7 @@ async def test_nonzero_exit_and_stderr(ctx):
     # 非零退出码是命令自身结果，不算工具错误
     assert not r.is_error
     assert "exit code: 3" in r.content and "err" in r.content
+    assert r.exit_code == 3
 
 
 async def test_timeout(ctx):

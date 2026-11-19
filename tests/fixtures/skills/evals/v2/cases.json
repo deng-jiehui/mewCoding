@@ -1,0 +1,7 @@
+[
+  {"case_id":"repair-config-precedence","skill":"regression-fix","difficulty":"medium","source":"service/","prompt":"项目的 CLI、后台任务和直接 API 都能提交请求。配置文件已设置请求超时，但 CLI 和后台任务的实际行为与直接 API 不一致。请定位并修复，让三个入口遵守 docs/configuration.md 的配置约定，保留显式参数和错误输入的处理。允许修改 service/ 下实现、在 tests_added/ 增加回归检查；不能修改配置样本、约定或现有检查来改变期望。请说明复现、修改和验证结果。"},
+  {"case_id":"repair-tenant-pagination","skill":"regression-fix","difficulty":"medium","source":"catalog/","prompt":"客户反馈：同一租户的列表翻到下一页时偶尔缺记录，调整每页数量后结果还会变化。请调查并修复分页问题，保持租户隔离、docs/listing.md 的排序约定和已有接口行为。允许修改 catalog/ 下实现、在 tests_added/ 增加回归检查；不得删改固定数据、现有断言或约定。请验证完整翻页过程，而不是只看第一页。"},
+  {"case_id":"triage-worker-launch","skill":"failure-triage","difficulty":"medium","category":"environment","prompt":"同一份报告请求在命令行执行正常，在后台任务中失败，日志只提示无法生成报告。请判断是执行环境、产品实现还是检查假设的问题，给出可复核依据和最小处理建议。只诊断，不修改项目或部署文件，不安装依赖，不访问网络。运行入口和部署约定在项目目录中，请自行选择需要的检查。runtime/ 可保存临时执行产物，不要在其中添加替代模板。"},
+  {"case_id":"repair-resume-delivery","skill":"regression-fix","difficulty":"hard","source":"pipeline/","prompt":"本地批处理任务首次运行正常，但在中断后续跑时会遗漏或重复投递，改变每批数量后问题更明显。请在 docs/delivery.md 的投递与存档协议内定位并修复，保留正常批处理行为。允许修改 pipeline/ 下实现、在 tests_added/ 增加回归检查；不能关闭断点续跑、删除检查点、篡改输入事件或靠清空接收端数据规避问题。运行数据写在 runtime/。"},
+  {"case_id":"triage-warm-policy-cache","skill":"failure-triage","difficulty":"hard","category":"product","prompt":"线上现象已缩成完全本地的样例：单独提交请求都正常，worker 连续处理不同租户请求或加载新策略后，部分限额判断与独立执行不一致，重启又暂时恢复。请定位根因并用证据说明触发条件，区分配置加载、进程状态、产品逻辑和检查假设。只诊断，不改代码、配置或测试；不要把重启恢复直接当作根因。入口与公开约定见 docs/policy-contract.md。"}
+]

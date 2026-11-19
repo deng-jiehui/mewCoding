@@ -82,7 +82,8 @@ class TestActivate:
         mgr, *_ = _env(tmp_path, {"x.md": _md("x", body="做 {{args}}")})
         skill, msg = await mgr.activate("x", "提交")
         assert skill and "已激活" in msg
-        assert mgr.rendered_sops() == "做 提交\n"
+        assert "做 提交\n" in mgr.rendered_sops()
+        assert 'name="x" status="active"' in mgr.rendered_sops()
 
     async def test_activate_unknown(self, tmp_path):
         mgr, *_ = _env(tmp_path, {"x.md": _md("x")})
@@ -96,7 +97,8 @@ class TestActivate:
         p.write_text(_md("x", body="新版"), encoding="utf-8")
         os.utime(p, (p.stat().st_mtime + 5, p.stat().st_mtime + 5))
         skill, _ = await mgr.activate("x")
-        assert mgr.rendered_sops() == "新版\n"
+        assert "新版\n" in mgr.rendered_sops()
+        assert "旧版" not in mgr.rendered_sops()
 
 
 class TestWhitelist:
@@ -107,6 +109,7 @@ class TestWhitelist:
         })
         await mgr.activate("a")
         await mgr.activate("b")
+
         assert mgr.allowed() == frozenset(
             {"run_command", "read_file", "skill"}
         )
@@ -164,6 +167,42 @@ class TestClearActive:
         assert reg.get("echo") is not None
         mgr.clear_active()
         assert reg.get("echo") is None and mgr.rendered_sops() is None
+
+
+class TestDeactivate:
+    async def test_deactivate_removes_only_named_skill(self, tmp_path):
+        mgr, reg, conv, *_ = _env(tmp_path, {
+            "a.md": _md("a", body="A", extra="tools: [run_command]\n"),
+            "b.md": _md("b", body="B", extra="tools: [read_file]\n"),
+        })
+        await mgr.activate("a")
+        await mgr.activate("b")
+
+        ok, message = mgr.deactivate("a")
+
+        assert ok and "已退出" in message
+        assert mgr.active_names() == {"b"}
+        assert "B\n" in mgr.rendered_sops()
+        assert 'name="a"' not in mgr.rendered_sops()
+        assert mgr.allowed() == frozenset({"read_file", "skill"})
+
+    async def test_deactivate_unknown_is_noop(self, tmp_path):
+        mgr, *_ = _env(tmp_path, {"a.md": _md("a")})
+
+        ok, message = mgr.deactivate("missing")
+
+        assert not ok and "未激活" in message
+
+    async def test_skill_tool_supports_deactivate_operation(self, tmp_path):
+        mgr, reg, *_ = _env(tmp_path, {"a.md": _md("a", body="A")})
+        await mgr.activate("a")
+
+        result = await SkillTool(mgr).run(
+            ToolContext(cwd=tmp_path), name="a", operation="deactivate",
+        )
+
+        assert not result.is_error
+        assert mgr.active_names() == set()
 
 
 class TestReminders:

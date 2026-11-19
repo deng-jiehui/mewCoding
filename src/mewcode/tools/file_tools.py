@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import hashlib
 
 from pydantic import BaseModel, Field
 
@@ -17,6 +18,15 @@ def _resolve(ctx: ToolContext, path: str | Path) -> Path:
 
 def _is_binary(data: bytes) -> bool:
     return b"\x00" in data[:8192]
+
+
+def _preserve_newlines(content: str, original: bytes) -> str:
+    """替换内容沿用文件首次出现的换行；没有原换行时保留传入格式。"""
+    first_lf = original.find(b"\n")
+    if first_lf < 0:
+        return content
+    newline = "\r\n" if first_lf > 0 and original[first_lf - 1] == 13 else "\n"
+    return content.replace("\r\n", "\n").replace("\n", newline)
 
 
 class ReadFileParams(BaseModel):
@@ -53,10 +63,14 @@ class ReadFileTool(Tool):
                 return ToolResult(
                     f"offset 超出范围（文件共 {len(lines)} 行）", is_error=True
                 )
-            return ToolResult(f"{p}（空文件）")
+            return ToolResult(
+                f"{p}（空文件）", resource_hash=hashlib.sha256(data).hexdigest(),
+            )
         body = "\n".join(f"{i + start + 1}│{line}" for i, line in enumerate(sel))
         header = f"{p}（共 {len(lines)} 行，显示 {start + 1}-{start + len(sel)}）\n"
-        return ToolResult(header + body)
+        return ToolResult(
+            header + body, resource_hash=hashlib.sha256(data).hexdigest(),
+        )
 
 
 class WriteFileParams(BaseModel):
@@ -72,8 +86,10 @@ class WriteFileTool(Tool):
     async def run(self, ctx: ToolContext, path: str, content: str) -> ToolResult:
         p = _resolve(ctx, path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(str(content), encoding="utf-8")
-        return ToolResult(f"已写入 {p}（{len(str(content).encode('utf-8'))} 字节）")
+        original = p.read_bytes() if p.is_file() else b""
+        data = _preserve_newlines(str(content), original).encode("utf-8")
+        p.write_bytes(data)
+        return ToolResult(f"已写入 {p}（{len(data)} 字节）")
 
 
 class EditFileParams(BaseModel):
@@ -97,7 +113,10 @@ class EditFileTool(Tool):
         p = _resolve(ctx, path)
         if not p.is_file():
             return ToolResult(f"文件不存在: {p}", is_error=True)
-        text = p.read_text(encoding="utf-8")
+        original = p.read_bytes()
+        text = original.decode("utf-8")
+        old_string = _preserve_newlines(old_string, original)
+        new_string = _preserve_newlines(new_string, original)
         if old_string == new_string:
             return ToolResult("old_string 与 new_string 相同，无变化。", is_error=True)
         n = text.count(old_string)
@@ -112,5 +131,5 @@ class EditFileTool(Tool):
                 f"old_string 在 {p} 中匹配 {n} 处，请增加上下文使其唯一。",
                 is_error=True,
             )
-        p.write_text(text.replace(old_string, new_string, 1), encoding="utf-8")
+        p.write_bytes(text.replace(old_string, new_string, 1).encode("utf-8"))
         return ToolResult(f"已更新 {p}")

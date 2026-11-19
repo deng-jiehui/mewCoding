@@ -1,0 +1,18 @@
+{
+  "candidate": "state-coverage-v1",
+  "adoption": "not_adopted",
+  "base": "minimal-loop-v1",
+  "changes": {
+    "regression-fix": [],
+    "failure-triage": [
+      "SKILL.md",
+      "references/stateful.md"
+    ]
+  },
+  "frontmatter_unchanged": true,
+  "real_effect": "two-development-cases-partial-coverage-improvement",
+  "real_run": ".mewcode/evals/phase15-state-coverage-luna-real-20261108",
+  "no_runtime_or_case_changes": true,
+  "model_calls_added": 11,
+  "reference_read_in_real_runs": false
+}

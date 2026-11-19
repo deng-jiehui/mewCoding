@@ -245,7 +245,9 @@ class WorktreeManager:
         在此精确豁免。
         """
         code, out, _ = await git._git(wt, "status", "--porcelain")
-        if code != 0 or not out:
+        if code != 0:
+            return True  # 无法确认干净时保留，不能据查询失败执行删除。
+        if not out:
             return False
         if not self.cfg.link_dirs:
             return True
@@ -259,6 +261,20 @@ class WorktreeManager:
                     continue  # 软链目录本身，不算变更
             return True
         return False
+
+    async def _unmerged_count(self, wt: Path) -> int | None:
+        """对比主目录当前提交；查询失败返回未知，含 detached HEAD 场景。"""
+        code, base, _ = await git._git(
+            self.root, "rev-parse", "--verify", "HEAD",
+        )
+        if code != 0 or not base:
+            return None
+        code, count, _ = await git._git(
+            wt, "rev-list", "--count", f"{base}..HEAD",
+        )
+        if code != 0 or not count.isdigit():
+            return None
+        return int(count)
 
     async def remove(self, name: str, force: bool = False) -> str:
         flat, err = validate_name(name)
@@ -274,11 +290,12 @@ class WorktreeManager:
                         f"拒绝删除 {flat}：有未提交变更"
                         "（用 force=true 强制）"
                     )
-                main = await git.head_branch(self.root)
-                n = await git.unpushed_count(wt, main)
+                n = await self._unmerged_count(wt)
+                if n is None:
+                    return f"拒绝删除 {flat}：无法确认提交是否已合并"
                 if n > 0:
                     return (
-                        f"拒绝删除 {flat}：有 {n} 个未推送 commit"
+                        f"拒绝删除 {flat}：有 {n} 个未合并 commit"
                         "（用 force=true 强制）"
                     )
             await asyncio.sleep(_REMOVE_SETTLE_MS)  # lockfile 竞态让位
@@ -291,17 +308,33 @@ class WorktreeManager:
         return f"已删除 worktree {flat}（含分支 wt/{flat}）"
 
     async def finalize(self, wt: Path) -> str:
-        """子 Agent 完成后按需清理：clean → 删目录+分支；dirty → 保留。"""
+        """仅清理干净且提交已被主目录接收的 worktree；无法确认则保留。"""
         try:
-            if await self._is_dirty(wt):
-                return f"worktree 保留（有变更）: {wt}"
-            name = wt.name
             async with self._lock:
                 await asyncio.sleep(_REMOVE_SETTLE_MS)
-                await git._git(
+                if await self._is_dirty(wt):
+                    return f"worktree 保留（有变更或状态未知）: {wt}"
+                n = await self._unmerged_count(wt)
+                if n is None:
+                    return f"worktree 保留（无法确认提交是否已合并）: {wt}"
+                if n > 0:
+                    return (
+                        f"worktree 保留（有 {n} 个未合并 commit）: {wt}\n"
+                        f"分支 wt/{wt.name}；待主 Agent 检查、合并并验证。"
+                    )
+                code, _, error = await git._git(
                     self.root, "worktree", "remove", "--force", str(wt)
                 )
-                await git._git(self.root, "branch", "-D", f"wt/{name}")
+                if code != 0:
+                    return f"worktree 清理失败（保留）: {wt}（{error[-200:]}）"
+                code, _, error = await git._git(
+                    self.root, "branch", "-D", f"wt/{wt.name}",
+                )
+                if code != 0:
+                    return (
+                        f"worktree 目录已清理，分支 wt/{wt.name} 删除失败"
+                        f"（保留）: {error[-200:]}"
+                    )
             return f"worktree 已清理: {wt}"
         except Exception as e:
             return f"worktree 清理失败（保留）: {wt}（{e}）"
@@ -325,8 +358,8 @@ class WorktreeManager:
                 continue                                # session 活跃豁免
             if await self._is_dirty(p):                 # 层3：clean 才清
                 continue
-            main = await git.head_branch(self.root)
-            if await git.unpushed_count(p, main) > 0:
+            n = await self._unmerged_count(p)
+            if n is None or n > 0:
                 continue
             async with self._lock:
                 code, _, _ = await git._git(

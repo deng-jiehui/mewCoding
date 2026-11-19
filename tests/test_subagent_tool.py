@@ -241,6 +241,6 @@ class TestManagerAndTaskTools:
         deps.provider = FakeProvider([[RuntimeError("炸")]])
         await agent.run(ctx, "x")
         await mgr._tasks["t1"].task
-        assert mgr._tasks["t1"].status == "done"  # run_once 内部隔离 → done
-        # run_once 把异常转文本，所以走 done+错误文本
+        assert mgr._tasks["t1"].status == "failed"
+        assert "status: failed" in mgr.notices[-1]
         assert "异常" in mgr._tasks["t1"].result

@@ -1,0 +1,36 @@
+{
+  "versions": {
+    "regression-fix": {
+      "content_hash": "b48a1e1c26b078680910718474d90ef15be8a4751211fa021ec5b1fdc5af1531",
+      "resources": {
+        "SKILL.md": "f993c2d5b1a11317eff23aa152549163fecd58d307581ac3a8ccecc9ad68eb77",
+        "references/compatibility.md": "8b2b5e776cbefae7893f4e116ba14007aac4ac402e2eac59c38af14b84974aea",
+        "references/index.md": "82e225390bae722f681994d832270f4fef5822f45ae56bda8063844bfb4104d7",
+        "scripts/prepare_context.py": "af4ed2b1a7e3706452c03d4e33120d0cbf4ed7c86819cc02b2250753d5e7f3a3"
+      },
+      "entry_characters": 2619
+    },
+    "failure-triage": {
+      "content_hash": "58ca60576eca2b8dca9052f9856382c7a2beeb5bc79ed28e236db551dd410371",
+      "resources": {
+        "SKILL.md": "1e86334f963a2b6deae8e72fc361267671a3a4ee1ac4389c253caa47b0085b17",
+        "references/environment.md": "64e01a55ad7fe0c9eb779bf08476b55cdefa21ddb11f22eb8d2c170acd894656",
+        "references/index.md": "0eed349e822b815bc17c6ba4ee4c813602ebca71db53034cdef6cd67a350f144",
+        "references/probes.md": "98cba85407faba0048ff03662fddc22c9f41dde9f6901e5646bcd21d479a44be",
+        "scripts/prepare_context.py": "90bf1b8e40f429cf707be26891ba61406bf7b0584986e66e2586f98a129e9be0"
+      },
+      "entry_characters": 2865
+    }
+  },
+  "files": {
+    "baseline-skills/failure-triage/references/environment.md": "64e01a55ad7fe0c9eb779bf08476b55cdefa21ddb11f22eb8d2c170acd894656",
+    "baseline-skills/failure-triage/references/index.md": "0eed349e822b815bc17c6ba4ee4c813602ebca71db53034cdef6cd67a350f144",
+    "baseline-skills/failure-triage/references/probes.md": "98cba85407faba0048ff03662fddc22c9f41dde9f6901e5646bcd21d479a44be",
+    "baseline-skills/failure-triage/scripts/prepare_context.py": "90bf1b8e40f429cf707be26891ba61406bf7b0584986e66e2586f98a129e9be0",
+    "baseline-skills/failure-triage/SKILL.md": "1e86334f963a2b6deae8e72fc361267671a3a4ee1ac4389c253caa47b0085b17",
+    "baseline-skills/regression-fix/references/compatibility.md": "8b2b5e776cbefae7893f4e116ba14007aac4ac402e2eac59c38af14b84974aea",
+    "baseline-skills/regression-fix/references/index.md": "82e225390bae722f681994d832270f4fef5822f45ae56bda8063844bfb4104d7",
+    "baseline-skills/regression-fix/scripts/prepare_context.py": "af4ed2b1a7e3706452c03d4e33120d0cbf4ed7c86819cc02b2250753d5e7f3a3",
+    "baseline-skills/regression-fix/SKILL.md": "f993c2d5b1a11317eff23aa152549163fecd58d307581ac3a8ccecc9ad68eb77"
+  }
+}

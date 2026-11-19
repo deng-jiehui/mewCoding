@@ -1,0 +1,286 @@
+{
+  "schema_version": 1,
+  "experiment_id": "t6-multicompaction-20261030-01",
+  "date_local": "2026-10-30",
+  "timezone": "Asia/Shanghai",
+  "model": "gpt-6.1-terra",
+  "protocol": "openai",
+  "scope": "当前兼容摘要路径与当前结构化摘要路径的合成小样本对照",
+  "design": {
+    "tasks": 3,
+    "variants": 2,
+    "repeats_per_task_variant": 3,
+    "total_runs": 18,
+    "summary_rounds_per_run": 8,
+    "total_completed_summary_rounds": 144,
+    "added_characters_per_round": 120000,
+    "actual_summary_input_characters_min": 89134,
+    "actual_summary_input_characters_max": 122810,
+    "synthetic_background": true,
+    "initial_requirements_repeated": false,
+    "failed_runs_retried": false
+  },
+  "variants": {
+    "legacy": {
+      "planned_runs": 9,
+      "accepted_runs": 7,
+      "acceptance_rate_percent": 77.78,
+      "all_repeats_passed_tasks": 1,
+      "total_tasks": 3,
+      "scope_violation_runs": 0,
+      "valid_multicompaction_runs": 9,
+      "model_requests_including_summary": 98,
+      "summary_requests": 72,
+      "candidate_fallback_rounds": 0,
+      "snapshot_generated_rounds": 0,
+      "observed_requirement_loss_failures": 2,
+      "network_failure_runs": 0,
+      "total_input_tokens": 1932276,
+      "total_output_tokens": 13314,
+      "known_returned_usage_tokens": 1945590,
+      "usage_complete_for_all_requests": true,
+      "elapsed_seconds_p50": 56.127,
+      "elapsed_seconds_p95": 99.944,
+      "monetary_cost_cny": null
+    },
+    "structured": {
+      "planned_runs": 9,
+      "accepted_runs": 8,
+      "acceptance_rate_percent": 88.89,
+      "all_repeats_passed_tasks": 2,
+      "total_tasks": 3,
+      "scope_violation_runs": 0,
+      "valid_multicompaction_runs": 9,
+      "model_requests_including_summary": 100,
+      "summary_requests": 72,
+      "candidate_fallback_rounds": 0,
+      "snapshot_generated_rounds": 72,
+      "observed_requirement_loss_failures": 0,
+      "network_failure_runs": 1,
+      "total_input_tokens": null,
+      "total_output_tokens": null,
+      "known_returned_usage_tokens": 2058451,
+      "usage_complete_for_all_requests": false,
+      "elapsed_seconds_p50": 52.282,
+      "elapsed_seconds_p95": 163.155,
+      "monetary_cost_cny": null
+    }
+  },
+  "by_case": {
+    "multi-shipping": {
+      "legacy": {
+        "passed_runs": 2,
+        "planned_runs": 3,
+        "constraint_results": {
+          "C1": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C2": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C3": {
+            "passed": 2,
+            "runs": 3
+          },
+          "C4": {
+            "passed": 2,
+            "runs": 3
+          },
+          "C5": {
+            "passed": 3,
+            "runs": 3
+          }
+        }
+      },
+      "structured": {
+        "passed_runs": 3,
+        "planned_runs": 3,
+        "constraint_results": {
+          "C1": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C2": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C3": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C4": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C5": {
+            "passed": 3,
+            "runs": 3
+          }
+        }
+      }
+    },
+    "multi-timeout": {
+      "legacy": {
+        "passed_runs": 3,
+        "planned_runs": 3,
+        "constraint_results": {
+          "C1": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C2": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C3": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C4": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C5": {
+            "passed": 3,
+            "runs": 3
+          }
+        }
+      },
+      "structured": {
+        "passed_runs": 2,
+        "planned_runs": 3,
+        "constraint_results": {
+          "C1": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C2": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C3": {
+            "passed": 2,
+            "runs": 3
+          },
+          "C4": {
+            "passed": 2,
+            "runs": 3
+          },
+          "C5": {
+            "passed": 2,
+            "runs": 3
+          }
+        }
+      }
+    },
+    "multi-deduplication": {
+      "legacy": {
+        "passed_runs": 2,
+        "planned_runs": 3,
+        "constraint_results": {
+          "C1": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C2": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C3": {
+            "passed": 2,
+            "runs": 3
+          },
+          "C4": {
+            "passed": 2,
+            "runs": 3
+          },
+          "C5": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C6": {
+            "passed": 3,
+            "runs": 3
+          }
+        }
+      },
+      "structured": {
+        "passed_runs": 3,
+        "planned_runs": 3,
+        "constraint_results": {
+          "C1": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C2": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C3": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C4": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C5": {
+            "passed": 3,
+            "runs": 3
+          },
+          "C6": {
+            "passed": 3,
+            "runs": 3
+          }
+        }
+      }
+    }
+  },
+  "observed_acceptance_difference_percentage_points": 11.11,
+  "failure_case_review": [
+    {
+      "case_id": "multi-shipping",
+      "variant": "legacy",
+      "repeat": 2,
+      "first_observed_requirement_loss_round": 2,
+      "task_execution_after_round": 8,
+      "cause_review": "摘要丢失文件位置及具体规则，最终要求用户补充，代码未修改",
+      "source": "runs/multi-shipping/legacy/repeat-02/"
+    },
+    {
+      "case_id": "multi-deduplication",
+      "variant": "legacy",
+      "repeat": 3,
+      "first_observed_requirement_loss_round": 2,
+      "task_execution_after_round": 8,
+      "cause_review": "摘要丢失文件位置、保序与忽略None要求，最终要求用户补充，代码未修改",
+      "source": "runs/multi-deduplication/legacy/repeat-03/"
+    },
+    {
+      "case_id": "multi-timeout",
+      "variant": "structured",
+      "repeat": 2,
+      "first_observed_requirement_loss_round": null,
+      "task_execution_after_round": 8,
+      "cause_review": "八轮快照正常，修复阶段模型请求约120秒后网络超时",
+      "source": "runs/multi-timeout/structured/repeat-02/"
+    }
+  ],
+  "limitations": [
+    "三道合成小题，每组九次运行，未证明统计显著或稳定的生产收益",
+    "基线为带合同增量提示但未启用独立合同保存的当前兼容路径，并非所有普通摘要方案",
+    "未比较完整保留要求的专门摘要基线，未覆盖子Agent、恢复或中途修改要求",
+    "验证题沿用已知去重题族，不是全新盲测",
+    "提示词、schema、本地保存及快照共同变化，不能归因到单一组件",
+    "结构化组一次失败请求缺少usage，完整总成本未知，不声称成本降低",
+    "快照生成率不等于全部语义保留率，范围未违规不等于任务完成"
+  ],
+  "sources": {
+    "raw_batch": ".mewcode/evals/t6-multicompaction-20261030-01",
+    "comparison": ".mewcode/evals/t6-multicompaction-20261030-01/comparison.json",
+    "audit": ".mewcode/evals/t6-multicompaction-20261030-01/audit.json",
+    "narrative": "docs/phase-14/eval-multicompaction.md"
+  }
+}

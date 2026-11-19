@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 from mewcode.providers.base import (
     ContentBlock,
     Message,
@@ -41,9 +43,30 @@ def align_seed(msgs: list[Message], n: int) -> list[Message]:
 class Conversation:
     def __init__(self, listener=None) -> None:
         self._messages: list[Message] = []
+        self._next_message_id = 0
+        self._legacy_history = False
         self.listener = listener  # 可选观察者：message_added / history_rebuilt
 
+    def _assign_ids(self, messages: list[Message]) -> None:
+        """沿用恢复的来源 ID；新消息只递增，压缩不回收编号。"""
+        for message in messages:
+            ident = message.message_id or ""
+            if ident.startswith("msg-legacy-"):
+                self._legacy_history = True
+            if ident.startswith("msg-") and ident[4:].isdigit():
+                self._next_message_id = max(
+                    self._next_message_id, int(ident[4:]) + 1,
+                )
+        for message in messages:
+            if message.message_id is None:
+                message.message_id = (
+                    f"msg-new-{uuid4().hex}" if self._legacy_history
+                    else f"msg-{self._next_message_id}"
+                )
+                self._next_message_id += 1
+
     def _notify_added(self, m: Message) -> None:
+        self._assign_ids(self._messages)
         if self.listener is not None:
             self.listener.message_added(m)
 
@@ -78,13 +101,16 @@ class Conversation:
 
     @property
     def messages(self) -> list[Message]:
-        """返回副本，外部修改不影响内部状态。"""
+        """返回列表浅副本；消息对象仍共享，来源 ID 按需补齐。"""
+        self._assign_ids(self._messages)
         return list(self._messages)
 
     def replace_range(
         self, start: int, stop: int, new_messages: list[Message]
     ) -> None:
         """用 new_messages 替换 [start, stop) 区间——摘要层重建历史的唯一入口。"""
+        self._assign_ids(self._messages)
+        self._assign_ids(new_messages)
         self._messages[start:stop] = list(new_messages)
         self._notify_rebuilt()
 

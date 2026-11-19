@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field
 
 from mewcode.tools.base import Tool, ToolContext, ToolResult
 
-# 默认排除目录/模式（spec NFR-4）
+# 默认排除目录/模式（spec NFR-4），避免读回自身运行记录。
 EXCLUDE_DIRS = {
-    ".git", "node_modules", ".venv", "venv", "__pycache__",
+    ".git", ".mewcode", "node_modules", ".venv", "venv", "__pycache__",
     "dist", "build", ".pytest_cache", ".mypy_cache", ".idea",
 }
 _MAX_RESULTS = 500       # find_files 返回条数上限
@@ -58,7 +58,8 @@ class FindFilesTool(Tool):
     name = "find_files"
     description = (
         "按 glob 模式找文件（支持 ** 递归），返回相对路径列表。"
-        "默认排除 .git/node_modules/.venv 等目录。"
+        "默认排除 .mewcode/.git/node_modules/.venv 等目录。"
+        "如需排查运行记录，请显式将 path 指向 .mewcode 或其子目录。"
         "找文件首选本工具，不要用 run_command 执行 ls/dir/find。"
     )
     params_model = FindFilesParams
@@ -93,7 +94,8 @@ class SearchCodeTool(Tool):
     name = "search_code"
     description = (
         "按正则表达式搜索代码内容，返回 file:line: 内容 格式。"
-        "可用 include 过滤文件名（glob）。默认排除 .git/node_modules/.venv 等。"
+        "可用 include 过滤文件名（glob）。默认排除 .mewcode/.git/node_modules/.venv 等。"
+        "如需排查运行记录，请显式将 path 指向 .mewcode 或其子目录。"
         "搜索代码内容首选本工具，不要用 run_command 执行 grep/findstr。"
     )
     params_model = SearchCodeParams

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MewCode 评测控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header><strong>MewCode</strong><span>评测控制台</span><span id="connection">本地服务</span></header>
+  <div class="layout">
+    <nav aria-label="主导航">
+      <button data-view="experiments" class="active">实验</button>
+      <button data-view="cases">任务集</button>
+      <button data-view="comparison">逐题对照</button>
+      <button data-view="review">待复核</button>
+      <button data-view="feedback">学习反馈</button>
+      <button data-view="learning">学习任务</button>
+      <div id="opik-status">Opik 状态待查询</div>
+      <a href="/docs" target="_blank" rel="noopener">接口文档</a>
+    </nav>
+    <main>
+      <div class="heading"><div><h1 id="title">实验</h1><p id="subtitle">执行状态、问题解决与用量分别展示</p></div><button id="refresh">刷新</button></div>
+      <div id="error" role="alert" hidden></div>
+      <div id="content" aria-live="polite"></div>
+    </main>
+  </div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

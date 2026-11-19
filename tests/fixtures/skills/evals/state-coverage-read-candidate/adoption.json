@@ -1,0 +1,37 @@
+{
+  "candidate": "state-coverage-read-v2",
+  "base": "state-coverage-v1",
+  "adoption": "not_adopted",
+  "changes": [
+    "failure-triage/SKILL.md"
+  ],
+  "runtime_unchanged": true,
+  "reference_resources_unchanged": true,
+  "real_effect": "reference-read-succeeded-mixed-task-benefit",
+  "model_calls_added": 15,
+  "versions": {
+    "regression-fix": {
+      "content_hash": "8ce6f30d41f6a258a81745e03b1ec466a3495e1ceee2f5602fab81a6e7a44a72",
+      "resources": {
+        "SKILL.md": "952ff8e40029a369ef65c86ef6b30613b06a2f82e0987920ded78974b32c67de",
+        "references/compatibility.md": "8b2b5e776cbefae7893f4e116ba14007aac4ac402e2eac59c38af14b84974aea",
+        "references/index.md": "82e225390bae722f681994d832270f4fef5822f45ae56bda8063844bfb4104d7",
+        "scripts/prepare_context.py": "af4ed2b1a7e3706452c03d4e33120d0cbf4ed7c86819cc02b2250753d5e7f3a3"
+      },
+      "entry_characters": 1189
+    },
+    "failure-triage": {
+      "content_hash": "b50ea820745434432cbe8c6dc18f984726031de382f3bc3df3fd0fb56f37a728",
+      "resources": {
+        "SKILL.md": "a406def34da294254e1460f44836c602facb88c52b0692e99083e6f37f76ea6a",
+        "references/environment.md": "64e01a55ad7fe0c9eb779bf08476b55cdefa21ddb11f22eb8d2c170acd894656",
+        "references/index.md": "0eed349e822b815bc17c6ba4ee4c813602ebca71db53034cdef6cd67a350f144",
+        "references/probes.md": "98cba85407faba0048ff03662fddc22c9f41dde9f6901e5646bcd21d479a44be",
+        "references/stateful.md": "6c5c8119f9465ce111d51d5e31239ba74a95ba405fd4b7c7fd16bb17e0a2a53d",
+        "scripts/prepare_context.py": "90bf1b8e40f429cf707be26891ba61406bf7b0584986e66e2586f98a129e9be0"
+      },
+      "entry_characters": 1695
+    }
+  },
+  "reference_read_in_real_runs": true
+}

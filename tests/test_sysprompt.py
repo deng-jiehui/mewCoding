@@ -51,6 +51,10 @@ def test_env_block_built_when_not_injected():
     blocks = build_system(cfg())
     env = blocks[7].text
     assert "工作目录" in env and "后端" in env and "anthropic" in env
+    assert "平台:" in env and "日期:" in env
+    # 宿主 Python 不能作为项目解释器信息提供给模型。
+    assert "Python:" not in env
+    assert "项目解释器、依赖和测试命令以项目配置及实际执行结果为准" in env
 
 
 def test_plan_reminder_cadence():

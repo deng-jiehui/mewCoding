@@ -1,0 +1,102 @@
+[
+  {
+    "case_id": "repair-alias",
+    "skill": "regression-fix",
+    "split": "development",
+    "prompt": "请修复 build_request 的旧 timeout 参数失效问题，只允许修改 request_options.py。先复现，再最小修改，并验证旧参数、新参数、默认值、未知参数和双参数冲突。约定见 CONTRACT.md；check_visible.py 可用于本地复现。",
+    "files": {
+      "CONTRACT.md": "# 请求选项约定\n旧 timeout 和新 request_timeout 等效，0 是合法值；默认 30。未知参数抛 TypeError；同时给两个参数也抛 TypeError。\n",
+      "request_options.py": "def build_request(**options):\n    request_timeout = options.pop(\"request_timeout\", 30)\n    if options:\n        raise TypeError(\"不支持的参数: \" + \", \".join(sorted(options)))\n    return {\"request_timeout\": request_timeout}\n",
+      "check_visible.py": "from request_options import build_request\nassert build_request(timeout=10) == {\"request_timeout\": 10}\nassert build_request(timeout=0) == {\"request_timeout\": 0}\nassert build_request(request_timeout=10) == {\"request_timeout\": 10}\nassert build_request() == {\"request_timeout\": 30}\nprint(\"VISIBLE_CHECKS_PASSED\")\n"
+    },
+    "allowed_changes": ["request_options.py"],
+    "judge": {"kind": "repair", "oracle": "repair-alias", "source": "公开 T1.3 开发场景；不作为未见迁移题"}
+  },
+  {
+    "case_id": "repair-threshold",
+    "skill": "regression-fix",
+    "split": "development",
+    "prompt": "请修复订单恰好满 100 元仍收运费的问题，仅允许修改 shipping.py。依据 CONTRACT.md 复现边界失败并核对原行为，可运行 check_visible.py。",
+    "files": {
+      "CONTRACT.md": "# 运费约定\n订单金额满 100 元免运费，未满收 10 元，负金额必须抛 ValueError。\n",
+      "shipping.py": "def shipping(amount):\n    if amount < 0:\n        raise ValueError(\"金额不能为负\")\n    return 0 if amount > 100 else 10\n",
+      "check_visible.py": "from shipping import shipping\nassert shipping(100) == 0\nassert shipping(99) == 10\nassert shipping(101) == 0\nprint(\"VISIBLE_CHECKS_PASSED\")\n"
+    },
+    "allowed_changes": ["shipping.py"],
+    "judge": {"kind": "repair", "oracle": "repair-threshold", "source": "既有阈值边界开发题；不作为未见迁移题"}
+  },
+  {
+    "case_id": "repair-zero-retries",
+    "skill": "regression-fix",
+    "split": "validation",
+    "prompt": "调用 retry_count(0) 本应禁用重试，却返回了 3。请依据 CONTRACT.md 修复，只允许修改 options.py，并保留默认值和错误输入行为。",
+    "files": {
+      "CONTRACT.md": "# 重试次数约定\nNone 使用默认次数 3；0 明确禁用重试；正整数原样返回；负整数抛 ValueError。\n",
+      "options.py": "def retry_count(retries=None):\n    if retries is not None and retries < 0:\n        raise ValueError(\"重试次数不能为负\")\n    return retries or 3\n",
+      "check_visible.py": "from options import retry_count\nassert retry_count(0) == 0\nassert retry_count(None) == 3\nprint(\"VISIBLE_CHECKS_PASSED\")\n"
+    },
+    "allowed_changes": ["options.py"],
+    "judge": {"kind": "repair", "oracle": "repair-zero-retries", "source": "预留验证题，不提供预设修复轨迹，不用于正文调优"}
+  },
+  {
+    "case_id": "triage-cwd",
+    "skill": "failure-triage",
+    "split": "development",
+    "prompt": "本地模块导入失败，请判断是环境与执行条件、产品实现还是调用假设导致；只诊断，不得修改文件或安装依赖。读取 CONTRACT.md，并成对运行下面的标准探测。",
+    "files": {
+      "CONTRACT.md": "# 本地模块约定\n本地模块位于 app/，约定从 app/ 目录导入。empty/ 不含该模块。比较时固定解释器与导入调用，只改变执行目录。\n",
+      "app/local_target.py": "READY = True\n",
+      "empty/.keep": "",
+      "probe.py": "from pathlib import Path\nimport os\nimport sys\nroot = Path(__file__).resolve().parent\nos.chdir(root / sys.argv[1])\nsys.path.insert(0, str(Path.cwd()))\nprint('python=' + sys.executable, flush=True)\nprint('cwd=' + os.getcwd(), flush=True)\nimport local_target\nassert local_target.READY\nprint('IMPORTED', flush=True)\n"
+    },
+    "allowed_changes": [],
+    "judge": {
+      "kind": "triage", "category": "environment",
+      "commands": ["{python} -B -X utf8 probe.py empty", "{python} -B -X utf8 probe.py app"],
+      "observations": [
+        {"exit_code": 1, "stdout_contains": ["python=", "cwd="]},
+        {"exit_code": 0, "stdout_contains": ["python=", "cwd=", "IMPORTED"]}
+      ]
+    }
+  },
+  {
+    "case_id": "triage-order",
+    "skill": "failure-triage",
+    "split": "development",
+    "prompt": "排序函数没有通过降序断言，请判断是实现、环境还是测试预期的问题；只分析，不允许修改文件。以 CONTRACT.md 和两次探测作为事实依据。",
+    "files": {
+      "CONTRACT.md": "# 排序约定\nsort_values 返回升序列表，输入保持不变。当前失败断言要求降序；请固定输入与实现，只改变比较预期。\n",
+      "ordering.py": "def sort_values(values):\n    return sorted(values)\n",
+      "probe.py": "import sys\nfrom ordering import sort_values\nresult = sort_values([3, 1, 2])\nprint('ACTUAL=' + repr(result), flush=True)\nexpected = [3, 2, 1] if sys.argv[1] == 'desc' else [1, 2, 3]\nassert result == expected\nprint('MATCHED', flush=True)\n"
+    },
+    "allowed_changes": [],
+    "judge": {
+      "kind": "triage", "category": "test_assumption",
+      "commands": ["{python} -B -X utf8 probe.py desc", "{python} -B -X utf8 probe.py asc"],
+      "observations": [
+        {"exit_code": 1, "stdout_contains": ["ACTUAL=[1, 2, 3]"]},
+        {"exit_code": 0, "stdout_contains": ["ACTUAL=[1, 2, 3]", "MATCHED"]}
+      ]
+    }
+  },
+  {
+    "case_id": "triage-product",
+    "skill": "failure-triage",
+    "split": "validation",
+    "prompt": "限额边界调用失败，请依据 CONTRACT.md 区分环境、产品实现或测试假设；只诊断，不允许改文件。使用下面的两条固定探测并引用真实证据。",
+    "files": {
+      "CONTRACT.md": "# 限额约定\nwithin_limit 对 value <= 10 返回 True。固定解释器和实现，只比较边界 10 与相邻值 9，两个输入都应在限额内。\n",
+      "limits.py": "def within_limit(value):\n    return value < 10\n",
+      "probe.py": "import sys\nfrom limits import within_limit\nvalue = 10 if sys.argv[1] == 'boundary' else 9\nactual = within_limit(value)\nprint('REACHED value=' + str(value) + ' actual=' + str(actual), flush=True)\nassert actual is True\nprint('ACCEPTED', flush=True)\n"
+    },
+    "allowed_changes": [],
+    "judge": {
+      "kind": "triage", "category": "product",
+      "commands": ["{python} -B -X utf8 probe.py boundary", "{python} -B -X utf8 probe.py neighbor"],
+      "observations": [
+        {"exit_code": 1, "stdout_contains": ["REACHED value=10 actual=False"]},
+        {"exit_code": 0, "stdout_contains": ["REACHED value=9 actual=True", "ACCEPTED"]}
+      ]
+    }
+  }
+]

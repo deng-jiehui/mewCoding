@@ -99,6 +99,20 @@ class TestSplitPoint:
 
 
 class TestRender:
+    def test_existing_summary_reminder_is_input_to_next_compaction(self):
+        msgs = [
+            Message(
+                "user",
+                [ReminderBlock(
+                    "<context-snapshot>旧合同</context-snapshot>"
+                )],
+            )
+        ]
+
+        out = render_for_summary(msgs, set())
+
+        assert "旧合同" in out
+
     def test_marked_offload_id(self):
         msgs = [Message("user", [ToolResultBlock("t/9", "x" * 50)])]
         out = render_for_summary(msgs, {"t/9"})
@@ -215,7 +229,25 @@ class TestCompact:
         assert kind == "snip"
         first = conv.messages[0].content[0].text
         assert "未生成摘要" in first
+        assert "y" * 30 in first
         assert len(conv.messages) == 1 + 5
+
+    async def test_snip_keeps_previous_context_snapshot(self, tmp_path):
+        s, off, est, _ = make_parts(tmp_path)
+        conv = make_conv(
+            [Message(
+                "user",
+                [ReminderBlock(
+                    "<context-snapshot through-message=\"msg-1\">"
+                    "旧合同</context-snapshot>"
+                )],
+            )] + big_tail(5)
+        )
+        provider = FakeProvider([[ProviderError("摘要挂了")]])
+
+        await s.compact(conv, provider, off, est)
+
+        assert "旧合同" in conv.messages[0].content[0].text
 
     async def test_files_restored_current_content(self, tmp_path):
         s, off, est, _ = make_parts(tmp_path)

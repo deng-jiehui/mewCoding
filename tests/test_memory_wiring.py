@@ -109,5 +109,5 @@ class TestResumeFlow:
         conv.clear()
         assert store._file != f1
         assert f1.exists()
-        msgs, _, _ = store.load("1")
+        msgs, _, _ = store.load(store.session_id)
         assert msgs == []  # 新文件无内容

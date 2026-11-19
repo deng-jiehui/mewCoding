@@ -10,9 +10,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from mewcode.compaction.estimate import est_text
 from mewcode.providers.base import Message, ToolResultBlock
+
+if TYPE_CHECKING:
+    from mewcode.context.evidence import EvidenceStore
 
 OFFLOAD_SINGLE = 5_000       # 单块阈值（est token，≈15K 字符）
 OFFLOAD_TOTAL = 10_000       # 单条消息内未冻结块合计阈值（est token）
@@ -26,6 +30,11 @@ _SAFE_ID = re.compile(r"[^\w.\-]+")
 
 def _safe_id(tool_use_id: str) -> str:
     return _SAFE_ID.sub("_", tool_use_id)
+
+
+def _block_key(block: ToolResultBlock) -> str:
+    """有统一证据时按证据 ID 冻结，否则兼容旧的调用 ID。"""
+    return block.evidence_id or block.tool_use_id
 
 
 @dataclass
@@ -45,6 +54,8 @@ class Offloader:
         messages: list[Message],
         est_total: int,
         context_window: int,
+        *,
+        evidence_store: "EvidenceStore | None" = None,
     ) -> list[Message]:
         """返回发往 API 的视图；conv 原件不变。
 
@@ -71,20 +82,21 @@ class Offloader:
             for j, b in enumerate(content):
                 if not isinstance(b, ToolResultBlock):
                     continue
-                frozen = self.state.replacements.get(b.tool_use_id)
+                key = _block_key(b)
+                frozen = self.state.replacements.get(key)
                 if frozen is not None:
                     new_content[j] = ToolResultBlock(
-                        b.tool_use_id, frozen, b.is_error
+                        b.tool_use_id, frozen, b.is_error, b.evidence_id,
                     )
-                elif b.tool_use_id in self.state.seen_ids or not evaluate:
+                elif key in self.state.seen_ids or not evaluate:
                     continue  # 冻结保留 / 无压力不评估 → 原样透传
                 else:
                     cands.append((j, b, est_text(b.content)))
 
             if cands:
-                self._decide(cands, new_content)
+                self._decide(cands, new_content, evidence_store)
             if new_content != content:
-                out.append(Message(msg.role, new_content))
+                out.append(Message(msg.role, new_content, msg.message_id))
             else:
                 out.append(msg)
         return out
@@ -93,6 +105,7 @@ class Offloader:
         self,
         cands: list[tuple[int, ToolResultBlock, int]],
         new_content: list,
+        evidence_store: "EvidenceStore | None",
     ) -> None:
         """单轮内对每个未评估 id 决策一次：先单阈值，再聚合降序补足。"""
         big = [c for c in cands if c[2] > OFFLOAD_SINGLE]
@@ -106,20 +119,35 @@ class Offloader:
             total = sum(e for _, _, e in rest)
 
         for j, b, _ in big:
-            preview = self._offload(b)  # 先落盘
+            preview = self._offload(b, evidence_store)  # 先落盘或复用证据
             if preview is None:
                 continue  # F5-b：落盘失败双不记，下轮重评
             new_content[j] = ToolResultBlock(
-                b.tool_use_id, preview, b.is_error
+                b.tool_use_id, preview, b.is_error, b.evidence_id,
             )
-            self.state.seen_ids.add(b.tool_use_id)
-            self.state.replacements[b.tool_use_id] = preview
+            key = _block_key(b)
+            self.state.seen_ids.add(key)
+            self.state.replacements[key] = preview
             self.newly_offloaded += 1
         for _, b, _ in rest:
-            self.state.seen_ids.add(b.tool_use_id)
+            self.state.seen_ids.add(_block_key(b))
 
-    def _offload(self, b: ToolResultBlock) -> str | None:
-        """写盘成功 → 返回冻结预览；失败 → None（不入账本）。"""
+    def _offload(
+        self, b: ToolResultBlock, evidence_store: "EvidenceStore | None",
+    ) -> str | None:
+        """复用证据正文；无统一证据时兼容旧的工具结果存盘。"""
+        if b.evidence_id is not None:
+            if evidence_store is None:
+                return None
+            try:
+                content = evidence_store.read_evidence(b.evidence_id).content
+            except (OSError, ValueError):
+                return None
+            head = content[:_PREVIEW_HEAD]
+            return (
+                f'{head}…（完整结果证据 {b.evidence_id}，'
+                "需要全文请调用 read_evidence）"
+            )
         path = self._dir / f"{_safe_id(b.tool_use_id)}.txt"
         try:
             self._dir.mkdir(parents=True, exist_ok=True)

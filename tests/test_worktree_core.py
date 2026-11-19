@@ -80,6 +80,8 @@ class FakeGit:
             return 0, str(self.ahead), ""
         if args[:2] == ("rev-parse", "--abbrev-ref"):
             return 0, "main", ""
+        if args[:2] == ("rev-parse", "--verify"):
+            return 0, "a" * 40, ""
         if args[:1] == ("config",) and args[1] == "core.hooksPath":
             return 0, "", ""
         return 0, "", ""
@@ -159,13 +161,13 @@ class TestRemove:
         msg = await m.remove("d")
         assert "拒绝删除" in msg and "未提交" in msg
 
-    async def test_unpushed_refused(self, tmp_path, monkeypatch):
+    async def test_unmerged_refused(self, tmp_path, monkeypatch):
         fg = FakeGit(ahead=3)
         monkeypatch.setattr(wtgit, "_git", fg)
         m = WorktreeManager(tmp_path, WorktreeCfg())
         _mk_wt(tmp_path, "u")
         msg = await m.remove("u")
-        assert "未推送" in msg and "3" in msg
+        assert "未合并" in msg and "3" in msg
 
     async def test_clean_removed(self, mgr, tmp_path):
         m, fg = mgr

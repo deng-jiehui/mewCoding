@@ -68,7 +68,7 @@ class WorktreeExitTool(Tool):
 class WorktreeRemoveTool(Tool):
     name = "worktree_remove"
     description = (
-        "删除指定 worktree 及其分支；有未提交变更或未推送 commit 默认拒绝，"
+        "删除指定 worktree 及其分支；有未提交变更、未合并 commit 或检查失败时默认拒绝，"
         "force=true 强制。"
     )
     sandbox_path_param = None

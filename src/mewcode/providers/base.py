@@ -7,7 +7,7 @@ TUI / 会话层对协议细节零感知。
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import AsyncIterator, Literal, Union
 
 Role = Literal["user", "assistant"]
@@ -37,6 +37,8 @@ class ToolResultBlock:
     tool_use_id: str
     content: str
     is_error: bool = False
+    # 统一证据链的可选引用；旧消息没有该字段时仍按原协议读取。
+    evidence_id: str | None = None
 
 
 @dataclass
@@ -58,6 +60,8 @@ def reminder_text(text: str) -> str:
 class Message:
     role: Role
     content: "str | list[ContentBlock]"  # str 简写等价 [TextBlock(str)]
+    # 仅供来源追踪与 JSONL 恢复，不进入供应商请求。
+    message_id: str | None = field(default=None, compare=False, repr=False)
 
 
 # ---- 流式事件 ----

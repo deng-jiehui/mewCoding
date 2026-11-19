@@ -59,4 +59,4 @@ class RunCommandTool(Tool):
         if err:
             parts.append("stderr:\n" + err.decode("utf-8", errors="replace"))
         # 非零 exit code 是命令本身的结果，不算工具错误（模型要看输出自行处理）
-        return ToolResult("\n".join(parts))
+        return ToolResult("\n".join(parts), exit_code=proc.returncode)

@@ -1,4 +1,4 @@
-"""环境信息块：每轮重新生成，动态内容不走缓存。"""
+"""执行环境基础信息：不推断项目运行环境，动态内容不走缓存。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def build_env_block(cwd: Path, config: "Config") -> str:
         "# 环境\n"
         f"工作目录: {cwd}\n"
         f"平台: {platform.system()} {platform.release()} ({platform.machine()})\n"
-        f"Python: {platform.python_version()}\n"
         f"日期: {date.today().isoformat()}\n"
-        f"后端: {config.protocol} · {config.model}"
+        f"后端: {config.protocol} · {config.model}\n"
+        "项目解释器、依赖和测试命令以项目配置及实际执行结果为准。"
     )

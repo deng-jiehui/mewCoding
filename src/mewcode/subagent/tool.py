@@ -145,7 +145,16 @@ class AgentTool(Tool):
         outcome = await self._wait_foreground(ctx, task, float(timeout))
         if outcome == "done":
             text, usage = task.result()
-            return ToolResult(text + _usage_line(usage))
+            refs = h.state_tracker.state.evidence[-8:]
+            if ctx.evidence_sources is None:
+                ctx.evidence_sources = {}
+            for ref in refs:
+                ctx.evidence_sources[ref.id] = h.state_tracker.evidence_store
+            evidence = "\nevidence_ids: " + ", ".join(ref.id for ref in refs)
+            return ToolResult(
+                text + evidence + _usage_line(usage),
+                is_error=h.status in {"failed", "cancelled"},
+            )
         info = self._mgr.adopt(task, h, "role", prompt)
         status = (
             "timed_out_to_background" if outcome == "timeout"
@@ -198,6 +207,7 @@ class TaskListTool(Tool):
             {
                 "id": t.id, "name": t.name, "status": t.status,
                 "tool_count": t.tool_count,
+                "usage": t.usage, "compression": t.compression,
             }
             for t in self._mgr.list()
         ]
@@ -221,8 +231,10 @@ class TaskGetTool(Tool):
         if info.status == "running":
             return ToolResult(f"任务 {task_id} 仍在运行")
         return ToolResult(
-            (info.result or info.error or "(无结果)")
-            + _usage_line(info.usage)
+            (info.error or info.result or "(无结果)")
+            + "\nevidence_ids: " + ", ".join(info.evidence_ids)
+            + _usage_line(info.usage),
+            is_error=info.status in {"failed", "cancelled"},
         )
 
 

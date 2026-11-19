@@ -21,6 +21,7 @@ from mewcode.agent.events import (
     AgentError,
     Compacted,
     RoundStart,
+    StateWarning,
     TextOut,
     ThinkOut,
     ToolCallEnd,
@@ -38,11 +39,12 @@ from mewcode.commands.builtins import register_builtins
 from mewcode.commands.completer import CommandCompleter
 from mewcode.compaction import Compactor
 from mewcode.config import Config
+from mewcode.context.runtime import StateTracker
 from mewcode.conversation import Conversation
 from mewcode.hooks.engine import HookEngine, HookReminder
 from mewcode.memory.instructions import load_instructions
 from mewcode.memory.notes import NoteStore
-from mewcode.memory.session import SessionStore
+from mewcode.memory.session import SessionMeta, SessionStore
 from mewcode.permission import PermissionEngine
 from mewcode.prompt import render_banner
 from mewcode.providers import create_provider
@@ -70,6 +72,7 @@ from mewcode.sysprompt import (
 )
 from mewcode.sysprompt.modules import PromptModule
 from mewcode.tools.base import ToolContext
+from mewcode.tools.context import ReadEvidenceTool
 from mewcode.tools.registry import ToolRegistry
 from mewcode.worktree.manager import WorktreeCfg, WorktreeManager
 from mewcode.worktree.tool import (
@@ -78,6 +81,7 @@ from mewcode.worktree.tool import (
     WorktreeRemoveTool,
 )
 from mewcode.tui.renderer import StreamRenderer, emit_line
+from mewcode.tui.session_picker import select_session
 
 _MODES = ("strict", "default", "permissive")  # Shift+Tab 循环顺序
 
@@ -226,7 +230,9 @@ def _skill_command(env: CommandEnv, name: str):
 
     async def handler(host, args: str) -> None:
         mgr = env.skill_manager
-        skill, msg = await mgr.activate(name, args)
+        skill, msg = await mgr.activate(
+            name, args, ctx=env.tool_ctx, origin="slash",
+        )
         if skill is None:
             host.show(msg, "warn")
             return
@@ -289,6 +295,11 @@ async def run_repl(
         session_store.new_session()
         conv.listener = session_store
 
+    # Phase 14 T3：状态和证据读取按当前会话绑定；合同更新不注册为模型工具。
+    task_id = session_store.session_id if session_store else "session"
+    context_tracker = StateTracker(cwd, task_id or "session", "main")
+    registry.register(ReadEvidenceTool(context_tracker.evidence_store))
+
     # ---- Phase 10：Skill 三级扫描 + 管理器 ----
     skill_roots = [
         ("project", cwd / ".mewcode" / "skills"),
@@ -311,6 +322,7 @@ async def run_repl(
         conv=conv, compactor=compactor, provider=provider, config=config,
         permission=permission, session_store=session_store,
         note_store=note_store, skill_manager=skill_manager,
+        context_tracker=context_tracker, registry=registry,
     )
     cmd_registry = CommandRegistry()
     register_builtins(cmd_registry, env)
@@ -372,6 +384,8 @@ async def run_repl(
         subagent_active=threading.Event(), detach_event=threading.Event(),
     )
     env.tool_ctx = ctx  # fork 执行复用同一 ctx 模板（权限管线继承）
+    ctx.evidence_store = context_tracker.evidence_store
+    ctx.evidence_sources = {}
 
     # ---- Phase 13：Worktree（非 git 仓库降级 None，不阻塞启动） ----
     wt_raw = config.worktrees
@@ -469,6 +483,7 @@ async def run_repl(
     registry.register(TaskStopTool(task_manager))
     registry.register(SendMessageTool(task_manager))
     env.task_manager = task_manager
+    await task_manager.bind_session(session_store, runner_deps)
     notice_reminder = NoticeReminder(task_manager)
 
     quit_requested = False
@@ -481,6 +496,24 @@ async def run_repl(
 
         async def send_prompt(self, text: str) -> None:
             await ask(text)  # prompt 命令进 ask()，权限/压缩/存档全生效
+
+        async def select_session(
+            self, candidates: list[SessionMeta]
+        ) -> str | None:
+            async with prompt_lock:
+                return await select_session(candidates)
+
+        async def confirm_resume(self, summary: str) -> bool:
+            emit_line(summary, "warn")
+            async with prompt_lock:
+                try:
+                    answer = await ask_session.prompt_async(
+                        "恢复目标的仓库路径与当前环境不同，"
+                        "是否在当前目录继续？[y/N]: "
+                    )
+                except (EOFError, KeyboardInterrupt, asyncio.CancelledError):
+                    return False
+            return answer.strip().lower() in {"y", "yes"}
 
         def set_plan(self, on: bool) -> None:
             nonlocal plan_policy
@@ -500,16 +533,30 @@ async def run_repl(
 
     host = _Host()
 
+    def current_tools():
+        """每次模型请求按当前激活态更新展示与执行白名单。"""
+        ctx.allowed_tools = skill_manager.allowed()
+        return registry.specs_filtered(
+            read_only_only=plan_policy is not None,
+            allowed=ctx.allowed_tools,
+        )
+
+    def request_context():
+        """主请求与手动压缩共用当前前缀，不读取或消费临时提醒。"""
+        system = build_system(
+            config, extra_modules=build_extra(),
+            env=build_env_block(ctx.cwd, config),
+        )
+        return system, current_tools()
+
+    env.request_context = request_context
+
     async def ask(text: str) -> None:
         await hook_engine.fire("user_message", {"text": text})
         conv.add("user", text)
         in_plan = plan_policy is not None
         ctx.allow_read_only = in_plan
-        # Skill 白名单每轮重算（激活态可变）
-        ctx.allowed_tools = skill_manager.allowed()
-        specs = registry.specs_filtered(
-            read_only_only=in_plan, allowed=ctx.allowed_tools
-        )
+        system, specs = request_context()
 
         # 记忆索引/Skill 索引每次 ask 重读（后台更新下一轮自然生效）
         loop = AgentLoop(
@@ -521,13 +568,12 @@ async def run_repl(
                 [plan_policy, skill_reminder, hook_reminder, notice_reminder]
             ),
             compactor=env.compactor,  # /clear 会重建，每次从 env 取
+            state_tracker=env.context_tracker,
+            tools_factory=current_tools,
         )
         agent = loop.run(
             conv,
-            system=build_system(
-                config, extra_modules=build_extra(),
-                env=build_env_block(ctx.cwd, config),  # cwd 随 worktree 动态
-            ),
+            system=system,
             tools=specs,
         )
         reason: str | None = None
@@ -557,6 +603,8 @@ async def run_repl(
                     emit_line(f"  · 压缩[{ev.kind}]: {ev.detail}", "dim")
                 elif isinstance(ev, AgentError):
                     emit_line(f"错误：{ev.message}", "error")
+                elif isinstance(ev, StateWarning):
+                    emit_line(ev.message, "warn")
                 elif isinstance(ev, AgentDone):
                     reason = ev.reason
 

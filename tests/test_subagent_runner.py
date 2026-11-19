@@ -104,13 +104,15 @@ class TestLaunchRole:
         h = await launch_role(_role(), "x", deps)
         names = [s.name for s in h.specs]
         assert "agent" not in names and "skill" not in names
-        assert set(names) == {"read_file", "run_command", "write_file"}
+        assert set(names) == {
+            "read_file", "run_command", "write_file", "read_evidence",
+        }
 
     async def test_whitelist_narrows(self, tmp_path):
         deps, *_ = _deps(tmp_path)
         h = await launch_role(_role(tools=("read_file",)), "x", deps)
-        assert [s.name for s in h.specs] == ["read_file"]
-        assert h.ctx.allowed_tools == frozenset({"read_file"})
+        assert [s.name for s in h.specs] == ["read_file", "read_evidence"]
+        assert h.ctx.allowed_tools == frozenset({"read_file", "read_evidence"})
 
     async def test_disallowed_removed(self, tmp_path):
         deps, *_ = _deps(tmp_path)
@@ -199,7 +201,7 @@ class TestLaunchFork:
         ))
         h = launch_fork("x", deps)
         names = {s.name for s in h.specs}
-        assert names == {"read_file", "agent"}  # 父集 − {skill}
+        assert names == {"read_file", "agent", "read_evidence"}
 
     async def test_dangling_tool_use_truncated(self, tmp_path):
         deps, *_ = _deps(tmp_path)

@@ -64,3 +64,58 @@ async def test_edit_same_string(ctx, tmp_path):
     f.write_text("same", encoding="utf-8")
     r = await EditFileTool().run(ctx, path="a.py", old_string="same", new_string="same")
     assert r.is_error and "相同" in r.content
+
+
+@pytest.mark.parametrize("file_newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("argument_newline", ["\n", "\r\n"])
+async def test_edit_preserves_file_newlines(
+    ctx, tmp_path, file_newline, argument_newline,
+):
+    path = tmp_path / "source.py"
+    original = file_newline.join(["# 中文注释", "first = 1", "second = 2", "尾部"])
+    path.write_bytes(original.encode("utf-8"))
+    result = await EditFileTool().run(
+        ctx, path="source.py",
+        old_string=argument_newline.join(["first = 1", "second = 2"]),
+        new_string=argument_newline.join(["first = 10", "second = 20"]),
+    )
+    expected = file_newline.join([
+        "# 中文注释", "first = 10", "second = 20", "尾部",
+    ])
+    assert not result.is_error
+    assert path.read_bytes() == expected.encode("utf-8")
+
+
+@pytest.mark.parametrize("file_newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("argument_newline", ["\n", "\r\n"])
+async def test_write_preserves_existing_file_newlines(
+    ctx, tmp_path, file_newline, argument_newline,
+):
+    path = tmp_path / "source.py"
+    path.write_bytes(file_newline.join(["# 原文件", "value = 1"]).encode("utf-8"))
+    result = await WriteFileTool().run(
+        ctx, path="source.py",
+        content=argument_newline.join(["# 修改后", "value = 2"]),
+    )
+    expected = file_newline.join(["# 修改后", "value = 2"]).encode("utf-8")
+    assert not result.is_error
+    assert path.read_bytes() == expected
+    assert f"{len(expected)} 字节" in result.content
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+async def test_write_new_file_keeps_supplied_newlines(ctx, tmp_path, newline):
+    content = newline.join(["# 新文件", "value = 1", ""])
+    result = await WriteFileTool().run(ctx, path="new.py", content=content)
+    assert not result.is_error
+    assert (tmp_path / "new.py").read_bytes() == content.encode("utf-8")
+
+
+async def test_edit_leaves_unmodified_mixed_newlines_intact(ctx, tmp_path):
+    path = tmp_path / "mixed.txt"
+    path.write_bytes(b"before\r\nvalue = 1\nafter\r\n")
+    result = await EditFileTool().run(
+        ctx, path="mixed.txt", old_string="value = 1", new_string="value = 2",
+    )
+    assert not result.is_error
+    assert path.read_bytes() == b"before\r\nvalue = 2\nafter\r\n"

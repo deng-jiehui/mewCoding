@@ -41,6 +41,17 @@ class TestRoundtrip:
         assert msgs[2].content[0].content == "文件内容"
         assert isinstance(msgs[3].content[0], ReminderBlock)
 
+    def test_evidence_id_roundtrip(self, tmp_path):
+        s, conv = make_store(tmp_path)
+        conv.add("assistant", [ToolUseBlock("c1", "read_file", {})])
+        conv.add_tool_results([
+            ToolResultBlock("c1", "证据预览", evidence_id="ev-" + "a" * 32)
+        ])
+
+        msgs, _, _ = s.load("1")
+
+        assert msgs[1].content[0].evidence_id == "ev-" + "a" * 32
+
     def test_id_format_unique(self, tmp_path):
         s, _ = make_store(tmp_path)
         id1 = s.session_id
@@ -90,6 +101,31 @@ class TestCompactMarker:
         # compact 标记后只有 摘要+新三，旧 m 行不回魂
         assert [m.content[0].text for m in msgs] == ["摘要", "新三"]
 
+    def test_incomplete_rebuild_keeps_previous_committed_history(self, tmp_path):
+        s, conv = make_store(tmp_path)
+        conv.add("user", "不能丢失的要求")
+        before = s.path.read_bytes()
+        conv.replace_range(0, 1, [
+            Message("user", "新摘要"), Message("user", "保留尾部"),
+        ])
+        added = s.path.read_bytes()[len(before):].splitlines(keepends=True)
+        # 模拟压缩标记已写入，但重建历史只来得及写第一条消息。
+        s.path.write_bytes(before + b"".join(added[:2]))
+        msgs, _, warns = s.load_path(s.path)
+        assert [m.content[0].text for m in msgs] == ["不能丢失的要求"]
+        assert warns
+
+    def test_legacy_compact_marker_remains_readable(self, tmp_path):
+        s, conv = make_store(tmp_path)
+        conv.add("user", "旧消息")
+        with s.path.open("a", encoding="utf-8") as stream:
+            stream.write('{"t":"compact"}\n')
+            stream.write('{"t":"m","role":"user","content":'
+                         '[{"type":"text","text":"旧版摘要"}]}\n')
+        msgs, _, warns = s.load_path(s.path)
+        assert [m.content[0].text for m in msgs] == ["旧版摘要"]
+        assert not warns
+
 
 class TestMeta:
     def test_list_order_and_title(self, tmp_path):
@@ -100,6 +136,9 @@ class TestMeta:
         conv2 = Conversation(listener=s)
         s.bind(conv2)
         conv2.add("user", "第二条")
+        stamp = time.time()
+        os.utime(f1, (stamp - 1, stamp - 1))
+        os.utime(s._file, (stamp, stamp))
         metas = s.list_sessions()
         assert len(metas) == 2
         assert metas[0].title == "第二条"  # mtime 新→旧
