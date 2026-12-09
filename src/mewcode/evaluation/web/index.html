@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MewCode 学习控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header><strong>MewCode</strong><span>学习控制台</span><span id="connection">本地服务</span></header>
+  <div class="layout">
+    <nav aria-label="主导航">
+      <button data-view="experiments" class="active">评测记录</button>
+      <button data-view="review">待复核</button>
+      <button data-view="feedback">学习反馈</button>
+      <button data-view="learning">学习任务</button>
+      <a href="/docs" target="_blank" rel="noopener">接口文档</a>
+    </nav>
+    <main>
+      <div class="heading"><div><h1 id="title">评测记录</h1><p id="subtitle">导入已有记录，核对反馈和学习任务</p></div><button id="refresh">刷新</button></div>
+      <div id="error" role="alert" hidden></div>
+      <div id="content" aria-live="polite"></div>
+    </main>
+  </div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

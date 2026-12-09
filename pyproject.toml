@@ -16,6 +16,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+evaluation = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
@@ -23,6 +27,7 @@ dev = [
 
 [project.scripts]
 mewcode = "mewcode.cli:main"
+mewcode-eval = "mewcode.evaluation.web:main"
 
 [tool.hatch.version]
 path = "src/mewcode/__init__.py"

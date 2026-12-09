@@ -63,6 +63,10 @@ mewcode
 
 MCP Server 可在用户级 `~/.mewcode/config.yaml` 或项目级 `mewcode.yaml` 的 `mcp_servers` 中配置，同名条目以项目级为准。权限规则文件可分别放在 `~/.mewcode/rules.yaml`、项目的 `.mewcode/rules.yaml` 和 `.mewcode/rules.local.yaml`。
 
+## 评测反馈与经验提炼
+
+可以导入已有评测归档，复核结果、管理学习队列并提炼待验证经验。见[使用说明](docs/evaluation.md)。
+
 ## 开发与测试
 
 项目采用 `src/` 布局：`agent/` 实现任务循环，`providers/` 对接模型接口，`tools/` 管理内置工具，`permission/` 负责权限判定，`mcp/` 负责扩展工具连接，`compaction/` 管理上下文，`tui/` 实现终端交互。分阶段设计资料位于 `docs/`。
