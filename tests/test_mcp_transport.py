@@ -15,6 +15,8 @@ from mewcode.mcp.transport import (
     StdioTransport,
 )
 
+pytestmark = pytest.mark.integration
+
 FIXTURE = Path(__file__).parent / "fixtures" / "echo_mcp.py"
 
 
