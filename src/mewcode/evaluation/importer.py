@@ -121,13 +121,16 @@ def import_batch(store, source: Path) -> dict:
             if "accepted" in row
             else "unavailable"
         )
+        execution_status = row.get("execution_status", "completed")
+        if execution_status not in ("completed", "interrupted", "error"):
+            execution_status = "completed"
         run = {
             "run_id": run_id,
             "batch_id": batch_id,
             "case_id": row["case_id"],
             "variant": row["group"],
             "repeat": row.get("repeat", 1),
-            "status": "completed",
+            "status": execution_status,
             "raw": row,
             "review": note,
             "directory": str(directory),

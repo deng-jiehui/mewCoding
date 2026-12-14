@@ -12,6 +12,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from mewcode.subagent.runner import SubAgentHandle, run_once
+from mewcode.turn import TurnState
 
 _MAX_NOTICE_RESULT = 2000  # notification 里回流的 result 截断长度
 
@@ -72,6 +73,8 @@ class BackgroundManager:
         )
         self._tasks[info.id] = info
         info.task = asyncio.create_task(self._drive(info))
+        if handle.ctx.turn is not None:
+            handle.ctx.turn.track(info.task)
         return info
 
     def adopt(
@@ -88,6 +91,8 @@ class BackgroundManager:
         self._tasks[info.id] = info
         info.task = task
         task.add_done_callback(lambda _t, i=info: self._finish(i))
+        if handle.ctx.turn is not None:
+            handle.ctx.turn.track(task)
         return info
 
     async def _drive(self, info: TaskInfo) -> None:
@@ -156,7 +161,7 @@ class BackgroundManager:
         info.status = "cancelled"
         return f"任务 {task_id} 已取消"
 
-    async def send_message(self, ref: str, message: str) -> tuple[bool, str]:
+    async def send_message(self, ref: str, message: str, *, turn: TurnState | None = None) -> tuple[bool, str]:
         """给存活任务追加新任务并重跑（AC15）。返回 (ok, 说明)。"""
         info = self.find(ref)
         if info is None:
@@ -169,9 +174,12 @@ class BackgroundManager:
             return False, f"任务 {ref} 已终止"
         # done/failed → 复活重跑
         info.handle.conv.add("user", message)
+        info.handle.ctx.turn = turn
         info.status = "running"
         info.finished = None
         info.task = asyncio.create_task(self._drive(info))
+        if turn is not None:
+            turn.track(info.task)
         return True, f"任务 {ref} 已接管新任务，重新运行中"
 
     async def cancel_all(self, timeout: float = 2.0) -> None:

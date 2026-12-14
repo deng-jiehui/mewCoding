@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from mewcode.providers.base import ToolSpec
 
 if TYPE_CHECKING:
+    from mewcode.turn import TurnState
     from mewcode.permission.engine import AskFn, PermissionEngine
 
 
@@ -29,6 +30,8 @@ class ToolResult:
 
     content: str
     is_error: bool = False
+    exit_code: int | None = None
+    executed: bool = False
 
 
 @dataclass
@@ -56,6 +59,7 @@ class ToolContext:
     # worktree_root=进入前的 cwd（exit 恢复目标）
     worktree: "Path | None" = None
     worktree_root: "Path | None" = None
+    turn: "TurnState | None" = None
 
 
 class Tool(ABC):
@@ -72,6 +76,7 @@ class Tool(ABC):
 
     # ---- 元信息字段（策略标注）----
     read_only: bool = False               # 只读工具：可并发执行 + Plan Mode 放行
+    may_change_workspace: bool = False
     is_system_tool: bool = False          # 框架内部工具（如未来的 todo）
     should_defer: bool = False            # 延迟加载：不随默认 tools 列表下发
     # 沙箱路径参数名：None = 不走路径沙箱（如 run_command 命令不可静态判定）

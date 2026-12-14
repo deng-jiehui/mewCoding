@@ -21,6 +21,7 @@ def test_load_minimal(tmp_path):
     assert cfg.max_tokens == 8192
     assert cfg.thinking_budget == 0
     assert cfg.request_timeout == 120.0
+    assert cfg.web_search is None
 
 
 def test_base_url_trailing_slash_stripped(tmp_path):
@@ -52,6 +53,33 @@ def test_env_undefined(tmp_path):
     p = write(tmp_path, _BASE.replace("api_key: k", "api_key: ${NOPE_VAR}"))
     with pytest.raises(ConfigError, match="NOPE_VAR"):
         load_config(p)
+
+
+def test_web_search_uses_provider_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "search-test-key")
+    cfg = load_config(write(tmp_path, _BASE + "web_search: {}\n"))
+    assert cfg.web_search.provider == "deepseek"
+    assert cfg.web_search.api_key == "search-test-key"
+    assert cfg.api_key == "k"
+    assert "search-test-key" not in repr(cfg)
+
+
+def test_web_search_explicit_tavily_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALTERNATE_SEARCH_KEY", "search-test-key")
+    cfg = load_config(write(tmp_path, _BASE + (
+        "web_search:\n  provider: tavily\n  api_key: ${ALTERNATE_SEARCH_KEY}\n"
+    )))
+    assert cfg.web_search.provider == "tavily"
+    assert cfg.web_search.api_key == "search-test-key"
+
+
+def test_web_search_disabled(tmp_path):
+    assert load_config(write(tmp_path, _BASE + "web_search: false\n")).web_search is None
+
+
+def test_web_search_invalid_provider(tmp_path):
+    with pytest.raises(ConfigError, match=r"web_search\.provider"):
+        load_config(write(tmp_path, _BASE + "web_search: {provider: unknown}\n"))
 
 
 @pytest.mark.parametrize("field", ["protocol", "model", "base_url", "api_key"])

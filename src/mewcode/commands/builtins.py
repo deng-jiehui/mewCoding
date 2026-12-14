@@ -31,6 +31,8 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
         if env.skill_manager is not None:
             env.skill_manager.clear_active()  # 顺带复位激活 skill
         env.conv.clear()
+        if env.tool_ctx is not None:
+            env.tool_ctx.turn = None
         env.compactor = Compactor(
             Path.cwd(), env.config.protocol,
             env.config.context_window, env.config.max_tokens,
@@ -68,7 +70,12 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
             host.show(f"找不到会话 {args}", "warn")
             return
         msgs, path, warns = loaded
+        turns = store.turns(path.stem)
         store.new_session()  # 封存旧档，换新文件续写
+        for turn in turns:
+            store.save_turn(turn)
+        if env.tool_ctx is not None:
+            env.tool_ctx.turn = turns[-1] if turns else None
         env.conv.replace_range(0, len(env.conv.messages), msgs)
         gap_h = (time.time() - path.stat().st_mtime) / 3600
         if gap_h > 12:
@@ -166,6 +173,48 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
             "按严重程度列出问题。"
         )
 
+    def find_turn(ident: str):
+        current = env.tool_ctx.turn if env.tool_ctx else None
+        turns = env.session_store.turns() if env.session_store else []
+        if current is not None and all(turn.id != current.id for turn in turns):
+            turns.append(current)
+        if ident:
+            return next((turn for turn in turns if turn.id == ident), None)
+        return next((turn for turn in reversed(turns) if turn.changes or turn.verification), None)
+
+    async def changes(host: CommandHost, args: str) -> None:
+        turn = find_turn(args.strip())
+        if turn is None:
+            host.show("没有可查看的轮次记录", "warn")
+            return
+        host.show("\n".join(filter(None, (
+            f"轮次 {turn.id}" + (" · 已撤销" if turn.undone else ""),
+            turn.diff(), turn.plan_text(), turn.summary(),
+        ))))
+
+    async def undo(host: CommandHost, args: str) -> None:
+        fields = args.split()
+        if len(fields) != 2 or fields[1] != "confirm":
+            host.show("先用 /changes 查看差异，再用 /undo <轮次> confirm 确认撤销", "warn")
+            return
+        if env.tool_ctx is None or env.tool_ctx.allow_read_only:
+            host.show("当前模式不能撤销文件改动", "warn")
+            return
+        turn = find_turn(fields[0])
+        if turn is None or not turn.changes:
+            host.show("找不到可撤销的改动", "warn")
+            return
+        try:
+            count = turn.undo(env.tool_ctx.cwd)
+            if env.session_store is not None:
+                env.session_store.save_turn(turn)
+            if env.tool_ctx.turn and env.tool_ctx.turn.id == turn.id:
+                env.tool_ctx.turn = turn
+        except (OSError, ValueError) as error:
+            host.show(f"撤销中止：{error}", "warn")
+            return
+        host.show(f"已还原 {count} 个文件")
+
     async def exit_(host: CommandHost, args: str) -> None:
         host.quit()
 
@@ -217,6 +266,14 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
         name="tasks", handler=tasks, kind="local",
         desc="查看后台子 Agent 任务列表 / 结果",
         usage="/tasks [id]", arg_hint="任务 id",
+    ))
+    reg.register(Command(
+        name="changes", handler=changes, kind="local",
+        desc="查看最近一轮或指定轮次的差异与验证", usage="/changes [轮次]",
+    ))
+    reg.register(Command(
+        name="undo", handler=undo, kind="local",
+        desc="撤销指定轮次记录的文件编辑", usage="/undo <轮次> confirm",
     ))
     reg.register(Command(
         name="review", handler=review, kind="prompt",

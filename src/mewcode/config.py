@@ -19,6 +19,13 @@ _HOME_PATH = Path.home() / ".mewcode" / "config.yaml"
 _ENV_RE = re.compile(r"\$\{(\w+)\}")
 _PROTOCOLS = ("anthropic", "openai")
 _REQUIRED = ("protocol", "model", "base_url", "api_key")
+_WEB_SEARCH_KEY_ENV = {"deepseek": "DEEPSEEK_API_KEY", "tavily": "TAVILY_API_KEY"}
+
+
+@dataclass(frozen=True)
+class WebSearchConfig:
+    provider: Literal["deepseek", "tavily"]
+    api_key: str = field(repr=False)
 
 
 @dataclass
@@ -42,6 +49,8 @@ class Config:
     model_tiers: dict = field(default_factory=dict)  # haiku/sonnet/opus → 模型名
     # Worktree（Phase 13）：worktrees: {link_dirs: [...], max_age_hours: 24}
     worktrees: dict = field(default_factory=dict)
+    web_search: WebSearchConfig | None = None
+    verification_commands: tuple[str, ...] = ()
 
 
 def find_config_path(cli_path: str | None) -> Path:
@@ -81,6 +90,35 @@ def _expand_env(value: str) -> str:
     return _ENV_RE.sub(repl, value)
 
 
+def _parse_web_search(raw: object) -> WebSearchConfig | None:
+    if raw is None or raw is False:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError("web_search 必须是 YAML 映射或 false")
+
+    provider = raw.get("provider", "deepseek")
+    if provider not in ("deepseek", "tavily"):
+        raise ConfigError("web_search.provider 可选 deepseek 或 tavily")
+    env_name = _WEB_SEARCH_KEY_ENV[provider]
+    key = raw.get("api_key", "${" + env_name + "}")
+    if not isinstance(key, str):
+        raise ConfigError("web_search.api_key 必须是字符串")
+    key = _expand_env(key).strip()
+    if not key or not key.isascii() or not key.isprintable():
+        raise ConfigError("web_search.api_key 必须是非空的可打印 ASCII 字符串")
+    return WebSearchConfig(provider, key)
+
+
+def _verification_commands(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or any(
+        not isinstance(command, str) or not command.strip() for command in value
+    ):
+        raise ConfigError("verification_commands 必须是非空命令字符串的列表")
+    return tuple(command.strip() for command in value)
+
+
 def load_config(path: Path) -> Config:
     """读取并校验配置文件；任何不合法都抛 ConfigError。"""
     try:
@@ -91,7 +129,10 @@ def load_config(path: Path) -> Config:
         raise ConfigError(f"无法读取配置文件 {path}: {e}") from e
     if not isinstance(raw, dict):
         raise ConfigError(f"配置文件 {path} 内容必须是 YAML 映射")
+    return parse_config(raw)
 
+
+def parse_config(raw: dict) -> Config:
     missing = [k for k in _REQUIRED if not raw.get(k)]
     if missing:
         raise ConfigError(f"配置缺少必填字段: {', '.join(missing)}")
@@ -126,6 +167,8 @@ def load_config(path: Path) -> Config:
                 for k, v in (raw.get("model_tiers") or {}).items()
             },
             worktrees=raw.get("worktrees") or {},
+            web_search=_parse_web_search(raw.get("web_search")),
+            verification_commands=_verification_commands(raw.get("verification_commands")),
         )
     except (TypeError, ValueError) as e:
         raise ConfigError(f"配置数值字段非法: {e}") from e

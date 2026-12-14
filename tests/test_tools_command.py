@@ -15,7 +15,7 @@ def ctx(tmp_path):
 
 
 async def test_echo_success(ctx):
-    r = await RunCommandTool().run(
+    r = await RunCommandTool(isolated=False).run(
         ctx, command=f'"{sys.executable}" -c "print(40+2)"'
     )
     assert not r.is_error
@@ -23,7 +23,7 @@ async def test_echo_success(ctx):
 
 
 async def test_nonzero_exit_and_stderr(ctx):
-    r = await RunCommandTool().run(
+    r = await RunCommandTool(isolated=False).run(
         ctx,
         command=f'"{sys.executable}" -c "import sys; sys.stderr.write(\'err\'); sys.exit(3)"',
     )
@@ -33,7 +33,7 @@ async def test_nonzero_exit_and_stderr(ctx):
 
 
 async def test_timeout(ctx):
-    r = await RunCommandTool().run(
+    r = await RunCommandTool(isolated=False).run(
         ctx,
         command=f'"{sys.executable}" -c "import time; time.sleep(30)"',
         timeout=1,
@@ -43,7 +43,7 @@ async def test_timeout(ctx):
 
 async def test_cwd(ctx, tmp_path):
     # 在 ctx.cwd 下执行：打印当前目录名
-    r = await RunCommandTool().run(
+    r = await RunCommandTool(isolated=False).run(
         ctx, command=f'"{sys.executable}" -c "import os; print(os.getcwd())"'
     )
     assert str(tmp_path) in r.content.replace("\\", "\\") or tmp_path.name in r.content

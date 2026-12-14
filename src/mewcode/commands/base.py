@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from mewcode.skills.manager import SkillManager
     from mewcode.subagent.manager import BackgroundManager
     from mewcode.tools.base import ToolContext
+    from mewcode.turn import TurnState
 
 CommandKind = Literal["local", "ui", "prompt"]
 
@@ -47,7 +48,7 @@ class CommandHost(Protocol):
         """显示一行消息（level: info/dim/warn/error）。"""
         ...
 
-    async def send_prompt(self, text: str) -> None:
+    async def send_prompt(self, text: str, *, turn: "TurnState | None" = None) -> None:
         """把文本当用户输入送进对话（走 ask() 完整通道）。"""
         ...
 

@@ -7,6 +7,9 @@ stream → 收集调用 → 分批执行 → 结果回灌 → 再 stream，
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
+from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, AsyncIterator
 
 from mewcode.agent.collector import StreamCollector
@@ -16,8 +19,10 @@ from mewcode.agent.events import (
     AgentEvent,
     Compacted,
     RoundStart,
+    StopReason,
     ToolCallEnd,
     ToolCallStart,
+    VerificationOut,
 )
 from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
@@ -29,10 +34,12 @@ from mewcode.providers.base import (
     TextBlock,
     ToolResultBlock,
     ToolSpec,
+    TRUNCATED_STOP_REASONS,
 )
 from mewcode.sysprompt.reminders import ReminderPolicy
 from mewcode.tools.base import ToolContext, ToolResult
 from mewcode.tools.registry import ToolRegistry
+from mewcode.turn import TurnState
 
 if TYPE_CHECKING:
     from mewcode.compaction import Compactor
@@ -68,6 +75,8 @@ class AgentLoop:
         unknown_tool_limit: int = 2,
         reminder: ReminderPolicy | None = None,
         compactor: "Compactor | None" = None,
+        verification_commands: tuple[str, ...] = (),
+        verification_trusted: bool = True,
     ) -> None:
         self._provider = provider
         self._reg = registry
@@ -76,6 +85,8 @@ class AgentLoop:
         self.unknown_tool_limit = unknown_tool_limit
         self._reminder = reminder
         self._compactor = compactor
+        self._verification_commands = verification_commands
+        self._verification_trusted = verification_trusted
 
     async def run(
         self,
@@ -84,9 +95,29 @@ class AgentLoop:
         system: "str | list[SystemBlock]",
         tools: list[ToolSpec],
     ) -> AsyncIterator[AgentEvent]:
+        turn = self._ctx.turn
+        if turn is None and not self._ctx.subagent_kind:
+            turn = self._ctx.turn = TurnState()
+        owns_turn = turn is not None and not self._ctx.subagent_kind
+        try:
+            async with aclosing(self._run_steps(conv, system=system, tools=tools)) as steps:
+                async for event in steps:
+                    if owns_turn and isinstance(event, AgentDone) and event.reason != "completed":
+                        await turn.cancel_delegates()
+                    yield event
+        except asyncio.CancelledError:
+            if owns_turn:
+                await turn.cancel_delegates()
+            yield AgentDone("cancelled")
+
+    async def _run_steps(
+        self, conv: Conversation, *, system: str | list[SystemBlock], tools: list[ToolSpec],
+    ) -> AsyncIterator[AgentEvent]:
         # 惰性导入：loop ← compaction ← agent.events 存在包级循环，运行时解
         from mewcode.compaction import is_overflow_error
 
+        turn = self._ctx.turn
+        owns_turn = turn is not None and not self._ctx.subagent_kind
         unknown_streak = 0
         for n in range(1, self.max_iterations + 1):
             yield RoundStart(n)
@@ -152,9 +183,33 @@ class AgentLoop:
                     collector.usage, len(conv.messages)
                 )
 
+            if collector.stop_reason in TRUNCATED_STOP_REASONS:
+                if collector.text:
+                    conv.add_assistant(collector.text, [])
+                yield AgentDone("truncated")
+                return
+
             conv.add_assistant(collector.text, collector.calls)
             if not collector.calls:
-                yield AgentDone("completed")
+                reason: StopReason = "completed"
+                if owns_turn and not self._ctx.allow_read_only:
+                    try:
+                        await turn.wait_for_delegates()
+                    except asyncio.CancelledError:
+                        yield AgentDone("cancelled")
+                        return
+                    for workspace in turn.changed_workspaces():
+                        async for check in self._verify(workspace):
+                            turn.verification.append(check)
+                            yield check
+                            if check.status == "cancelled":
+                                yield AgentDone("cancelled")
+                                return
+                            if check.status == "failed":
+                                reason = "verification_failed"
+                            elif check.status == "skipped" and reason == "completed":
+                                reason = "verification_skipped"
+                yield AgentDone(reason)
                 return
 
             # ---- 工具执行（分批：只读并发段 / 非只读串行）----
@@ -194,6 +249,24 @@ class AgentLoop:
                 return
 
         yield AgentDone("max_iterations")
+
+    async def _verify(self, workspace: Path) -> AsyncIterator[VerificationOut]:
+        context = replace(self._ctx, cwd=workspace, allowed_tools=None)
+        for command in self._verification_commands:
+            if not self._verification_trusted:
+                yield VerificationOut(command, "skipped", None, "工作区尚未授信", str(workspace))
+                continue
+            try:
+                result = await self._reg.execute(context, "run_command", {"command": command})
+            except asyncio.CancelledError:
+                yield VerificationOut(command, "cancelled", None, workspace=str(workspace))
+                return
+            status = "skipped"
+            if result.exit_code == 0:
+                status = "passed"
+            elif result.executed or result.exit_code is not None:
+                status = "failed"
+            yield VerificationOut(command, status, result.exit_code, result.content, str(workspace))
 
     async def _execute(self, calls) -> AsyncIterator[AgentEvent]:
         """按调用序分批执行：连续 read_only 段 gather，非只读串行。

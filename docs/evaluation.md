@@ -1,5 +1,32 @@
 # 评测反馈与经验提炼
 
+## 从固定提交执行回归
+
+使用可信来源提供的 JSON 清单。每个用例包含唯一的 `case_id`、完整提交 SHA `revision`、`prompt`、操作员授权的 `allow_tools`，以及至少一条确定性验收命令 `checks`。
+
+```json
+{
+  "cases": [
+    {
+      "case_id": "build-check",
+      "revision": "将这里替换为目标仓库完整提交 SHA",
+      "prompt": "按任务说明修复代码。",
+      "allow_tools": ["read_file", "search_code", "edit_file"],
+      "checks": ["python -m pytest"]
+    }
+  ]
+}
+```
+
+```bash
+mewcode-regression cases.json --repo /path/to/repo --config /path/to/config.yaml --output /path/to/new-archive
+mewcode-eval --import /path/to/new-archive
+```
+
+每项任务从独立临时检出开始。Agent 正常结束且全部检查通过后，评测才会标记通过。归档分别记录 Agent 退出状态和检查结果，也保留工具事件、用量及逐文件差异。设定检查时应使用与被测代码独立的验收条件。
+
+## 导入和复核已有评测
+
 安装控制台的可选依赖，然后导入一个已有评测批次。
 
 ```powershell

@@ -26,6 +26,7 @@ from mewcode.providers.base import (
     ToolCallDone,
     ToolResultBlock,
     ToolSpec,
+    TRUNCATED_STOP_REASONS,
     ToolUseBlock,
     normalize_system,
     reminder_text,
@@ -160,6 +161,8 @@ class OpenAIProvider(Provider):
                     if flushed:
                         return []
                     flushed = True
+                    if stop_reason in TRUNCATED_STOP_REASONS:
+                        return []
                     out = []
                     for slot in pending.values():
                         try:

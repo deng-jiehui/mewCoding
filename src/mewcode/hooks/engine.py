@@ -21,10 +21,13 @@ class HookEngine:
         paths: list[Path],
         log: Callable[[str], None],
         agent_runner: Callable[[str], None] | None = None,
+        *,
+        cwd: Callable[[], Path] = Path.cwd,
     ) -> None:
         self._paths = list(paths)
         self._log = log
         self._agent_runner = agent_runner
+        self._cwd = cwd
         self._rules, warns = load_files(self._paths)
         for w in warns:
             self._log(f"hook 警告: {w}")
@@ -73,7 +76,7 @@ class HookEngine:
         """同步执行单条命中（async 由 fire 包装成 task）。异常向上抛。"""
         a = hook.action
         if a.type == "command":
-            code, out, err = await run_command(a, payload)
+            code, out, err = await run_command(a, payload, self._cwd())
             if code != 0:
                 self._log(
                     f"hook {hook.source} 命令退出码 {code}: {err[-200:]}"
@@ -129,7 +132,7 @@ class HookEngine:
             self._fired.add(id(hook))
             try:
                 if hook.action.type == "command":
-                    code, out, err = await run_command(hook.action, payload)
+                    code, out, err = await run_command(hook.action, payload, self._cwd())
                     if code == -1:
                         self._log(f"hook {hook.source} 超时（视为放行）")
                         continue
@@ -152,6 +155,7 @@ class HookEngine:
         _, pending = await asyncio.wait(self._tasks, timeout=5)
         for t in pending:
             t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 class HookReminder:

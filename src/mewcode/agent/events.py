@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from typing import Literal, Union
 
 from mewcode.tools.base import ToolResult
+from mewcode.turn import VerificationOut
 
 StopReason = Literal[
-    "completed", "max_iterations", "cancelled", "unknown_tool", "error"
+    "completed", "max_iterations", "cancelled", "unknown_tool", "truncated", "error",
+    "verification_failed", "verification_skipped",
 ]
 
 
@@ -89,5 +91,6 @@ AgentEvent = Union[
     UsageOut,
     Compacted,
     AgentError,
+    VerificationOut,
     AgentDone,
 ]

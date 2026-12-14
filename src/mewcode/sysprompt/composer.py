@@ -18,6 +18,7 @@ def build_system(
     *,
     extra_modules: Iterable[PromptModule] = (),
     env: str | None = None,
+    identity: str | None = None,
 ) -> list[SystemBlock]:
     """拼系统提示块列表。
 
@@ -25,7 +26,10 @@ def build_system(
     可选模块（自定义指令 / 未来的 Skill / 记忆，cache=False）。
     env 可注入固定文本便于测试。
     """
-    blocks = [SystemBlock(m.text, cache=True) for m in FIXED_MODULES]
+    blocks = [
+        SystemBlock(identity if identity is not None and module.key == "identity" else module.text, cache=True)
+        for module in FIXED_MODULES
+    ]
     blocks.append(
         SystemBlock(env if env is not None else build_env_block(Path.cwd(), config))
     )

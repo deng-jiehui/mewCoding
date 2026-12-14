@@ -176,7 +176,9 @@ class StdioTransport(Transport):
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, **self._env_extra},
+            env={**{key: value for key, value in os.environ.items()
+                    if key in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "COMSPEC",
+                               "PATHEXT", "TEMP", "TMP", "TMPDIR")}, **self._env_extra},
             cwd=self._cwd,
         )
         self._tasks = [

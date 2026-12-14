@@ -1,0 +1,48 @@
+name: Desktop installers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: mac
+            arch: arm64
+            options: -c.mac.identity=-
+          - runner: macos-15-intel
+            platform: mac
+            arch: x64
+            options: -c.mac.identity=-
+          - runner: windows-2025
+            platform: win
+            arch: x64
+            options: ''
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: astral-sh/setup-uv@v10
+      - run: uv python install 3.12
+      - run: npm ci
+      - run: npm run package -- --${{ matrix.platform }} --${{ matrix.arch }} ${{ matrix.options }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MewCode-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.exe
+          if-no-files-found: error

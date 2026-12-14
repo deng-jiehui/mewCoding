@@ -25,6 +25,15 @@ api_key: ${ANTHROPIC_API_KEY}          # 支持 ${ENV_VAR} 展开，也可直接
 #   haiku: claude-haiku-4-5
 #   sonnet: claude-sonnet-4-5
 #   opus: claude-opus-4-1
+# 项目获信后，Agent 执行可能改变文件的工具并正常结束时运行配置的验证命令。
+# verification_commands:
+#   - python -m pytest
+
+# ===== 网页搜索（可选，配置后启用 web_search）=====
+# web_search:
+#   provider: deepseek                # deepseek | tavily，可独立于对话模型选择
+#   api_key: ${DEEPSEEK_API_KEY}        # 改用 tavily 时填 ${TAVILY_API_KEY}
+# 省略 api_key 时读取对应服务的环境变量。用 web_search: false 关闭。
 
 # ===== Worktree 隔离（可选）=====
 # worktrees:
@@ -46,3 +55,4 @@ api_key: ${ANTHROPIC_API_KEY}          # 支持 ${ENV_VAR} 展开，也可直接
 #     headers:
 #       Authorization: "Bearer ${MCP_TOKEN}"
 #     timeout: 120                       # tools/call 超时秒数，默认 60
+#     read_only_tools: [lookup]          # 与服务声明的 readOnlyHint 同时满足才允许在计划模式调用

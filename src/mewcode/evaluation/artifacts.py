@@ -15,7 +15,10 @@ def records(path: Path):
         for index, line in enumerate(stream):
             try:
                 if line.strip():
-                    yield json.loads(line)
+                    value = json.loads(line)
+                    if not isinstance(value, dict):
+                        raise ValueError("记录必须是 JSON 对象")
+                    yield value
             except ValueError:
                 yield {
                     "event": "parse_error",
@@ -29,6 +32,8 @@ def complete_records(path: Path):
     pending_key = None
     parts = []
     for row in records(path):
+        if "type" not in row and isinstance(row.get("kind"), str):
+            row = {**row, "type": row["kind"]}
         value = row.get("value", {})
         response = row.get("event") == "response"
         kind = value.get("type") if response else row.get("type")
@@ -120,10 +125,11 @@ def tool_records(directory: Path):
         yield from records(directory / "tools.jsonl")
         return
     for row in records(directory / "events.jsonl"):
-        if row.get("type") in {"ToolCallStart", "ToolCallEnd"}:
+        kind = row.get("type") or row.get("kind")
+        if kind in ("ToolCallStart", "ToolCallEnd"):
             yield {
                 "phase": "begin"
-                if row["type"] == "ToolCallStart"
+                if kind == "ToolCallStart"
                 else "finish",
                 "source": "legacy_event",
                 "call_id": row["id"],
@@ -137,9 +143,23 @@ def tool_records(directory: Path):
 
 
 def file_diff(run: dict) -> list[dict]:
-    workspace = Path(run["directory"]) / "workspace"
+    directory = Path(run["directory"])
+    exported = directory / "diffs.json"
+    if exported.is_file() and not exported.is_symlink():
+        try:
+            data = json.loads(exported.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, list):
+            return [
+                row for row in data
+                if isinstance(row, dict) and isinstance(row.get("path"), str)
+                and isinstance(row.get("diff"), str)
+            ]
+    workspace = directory / "workspace"
     rows = []
-    for name in run.get("raw", {}).get("score", {}).get("changed_files", []):
+    changed = run.get("raw", {}).get("score", {}).get("changed_files", []) if workspace.is_dir() else []
+    for name in changed:
         path = (workspace / name).resolve()
         if not path.is_relative_to(workspace.resolve()):
             continue
@@ -177,4 +197,9 @@ def file_diff(run: dict) -> list[dict]:
                 else "new_or_unavailable",
             }
         )
+    patch = directory / "diff.patch"
+    if not rows and patch.is_file() and not patch.is_symlink():
+        text = patch.read_text(encoding="utf-8", errors="replace")
+        if text.strip():
+            return [{"path": "diff.patch", "diff": text, "baseline": run.get("raw", {}).get("revision")}]
     return rows

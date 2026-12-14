@@ -9,6 +9,12 @@ import pytest
 
 from mewcode.hooks.engine import HookEngine, HookReminder
 
+
+@pytest.fixture(autouse=True)
+def command_backend(monkeypatch):
+    """Hook 行为测试独立于宿主机的沙箱后端。"""
+    monkeypatch.setenv("MEWCODE_COMMAND_SANDBOX", "off")
+
 PY = sys.executable
 
 

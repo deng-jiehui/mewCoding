@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>MewCode</title>
+    <link rel="stylesheet" href="renderer.css">
+    <script src="renderer.js" defer></script>
+  </head>
+  <body>
+    <aside class="sidebar" aria-label="项目与会话">
+      <header class="brand"><img src="icon.png" alt=""><strong>MewCode</strong></header>
+      <button id="new-chat" class="secondary new-chat" type="button"><span aria-hidden="true">＋</span> 新建对话</button>
+      <label class="history-search"><span class="sr-only">搜索对话</span><input id="history-search" type="search" placeholder="搜索对话" maxlength="300"></label>
+      <section class="project">
+        <h2>当前项目</h2>
+        <button class="project-selector" id="workspace" type="button" aria-label="选择项目目录"><span aria-hidden="true">▱</span><span id="workspace-value">选择项目目录</span><span aria-hidden="true">⌄</span></button>
+      </section>
+      <section class="history" aria-label="项目会话">
+        <div class="history-header"><h2 id="history-label">最近对话</h2><button class="quiet" id="archived" type="button" aria-pressed="false">归档</button></div>
+        <div class="history-scroll"><p id="history-status" role="status"></p><ul id="history-list" aria-labelledby="history-label"></ul></div>
+      </section>
+      <button class="secondary settings-button" id="settings" type="button">模型设置 <span id="model-value"></span></button>
+      <footer class="sidebar-footer"><span id="indicator" aria-hidden="true"></span><span id="status" role="status">准备就绪</span></footer>
+    </aside>
+
+    <main class="main">
+      <header class="toolbar">
+        <h1 id="chat-title">新对话</h1>
+        <button class="secondary" id="workspace-tools" type="button">工作区工具</button>
+      </header>
+      <div class="chat-scroll" id="chat-scroll">
+        <section id="welcome" class="welcome">
+          <img src="icon.png" alt="">
+          <h2>今天想在项目里做什么？</h2>
+          <p id="welcome-detail">选择项目目录并配置模型，即可开始。</p>
+        </section>
+        <div id="messages" class="messages" aria-label="对话消息"></div>
+      </div>
+      <footer class="composer-area">
+        <form id="composer" class="composer">
+          <textarea id="message" aria-label="消息" placeholder="给 MewCode 发消息" rows="2" maxlength="100000"></textarea>
+          <div class="composer-actions">
+            <label class="mode">
+              <span>工具模式</span>
+              <select id="mode">
+                <option value="agent">执行</option>
+                <option value="plan">只读</option>
+                <option value="full">完全访问（Full Access）</option>
+                <option value="strict">严格规则</option>
+              </select>
+            </label>
+            <button class="primary" id="send" type="submit" disabled>发送 <span aria-hidden="true">↑</span></button>
+            <button class="secondary" id="stop" type="button" hidden>停止生成</button>
+          </div>
+        </form>
+        <p id="chat-error" class="error" role="alert" hidden></p>
+        <p class="help"><kbd>Enter</kbd> 发送 <span aria-hidden="true">·</span> <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行 <span id="usage" role="status"></span></p>
+      </footer>
+    </main>
+
+    <dialog id="model-dialog" aria-labelledby="model-title">
+      <form id="model-form">
+        <div class="dialog-header"><h2 id="model-title">模型设置</h2><button id="close-settings" class="close" type="button" aria-label="关闭">×</button></div>
+        <label>协议<select id="protocol"><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option></select></label>
+        <label>API 地址<input id="base-url" type="url" required spellcheck="false"></label>
+        <label>模型名称<input id="model-name" required spellcheck="false" placeholder="模型服务提供的名称"></label>
+        <label>API 密钥<input id="api-key" type="password" autocomplete="off" spellcheck="false"></label>
+        <label class="checkbox"><input id="remember-key" type="checkbox" checked><span>记住 API 密钥<small>使用系统加密存储。取消勾选后，密钥在退出应用时清除。</small></span></label>
+        <p id="settings-error" class="error" role="alert" hidden></p>
+        <button id="save-model" class="primary" type="submit">保存设置</button>
+      </form>
+    </dialog>
+
+    <dialog id="session-dialog" aria-labelledby="session-dialog-title">
+      <form id="session-form">
+        <div class="dialog-header"><h2 id="session-dialog-title">会话选项</h2><button class="close" type="button" data-close aria-label="关闭">×</button></div>
+        <label>会话标题<input id="session-title" maxlength="100" required></label>
+        <p id="session-error" class="error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="session-delete" class="secondary danger" type="button">删除</button>
+          <button id="session-archive" class="secondary" type="button">归档</button>
+          <button class="primary" type="submit">保存标题</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+      <form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-message"></p><div class="dialog-actions"><button class="secondary" value="cancel" autofocus>取消</button><button class="primary" value="confirm">确认</button></div></form>
+    </dialog>
+    <dialog id="tools-dialog" aria-labelledby="tools-title">
+      <div class="dialog-header"><h2 id="tools-title">工作区工具</h2><button class="close" type="button" data-close aria-label="关闭">×</button></div>
+      <p id="tools-error" class="error" role="alert" hidden></p>
+      <nav class="tools-nav" aria-label="工作区功能">
+        <button type="button" data-panel="context" aria-pressed="true">会话</button>
+        <button type="button" data-panel="skills" aria-pressed="false">技能</button>
+        <button type="button" data-panel="memory" aria-pressed="false">记忆</button>
+        <button type="button" data-panel="tasks" aria-pressed="false">任务</button>
+        <button type="button" data-panel="project" aria-pressed="false">项目</button>
+        <button type="button" data-panel="integrations" aria-pressed="false">集成</button>
+      </nav>
+      <div id="tools-content" class="tools-content"></div>
+    </dialog>
+    <dialog id="input-dialog" aria-labelledby="input-title">
+      <form id="input-form" method="dialog">
+        <div class="dialog-header"><h2 id="input-title"></h2><button class="close" type="button" data-close aria-label="关闭">×</button></div>
+        <label><span id="input-label"></span><input id="action-input" maxlength="10000"></label>
+        <div class="dialog-actions"><button class="secondary" type="button" data-close>取消</button><button class="primary" value="submit">继续</button></div>
+      </form>
+    </dialog>
+  </body>
+</html>

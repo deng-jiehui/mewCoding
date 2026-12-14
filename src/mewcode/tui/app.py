@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from prompt_toolkit import PromptSession
@@ -26,8 +27,10 @@ from mewcode.agent.events import (
     ToolCallEnd,
     ToolCallStart,
     UsageOut,
+    VerificationOut,
 )
 from mewcode.agent.loop import AgentLoop
+from mewcode.turn import TurnState
 from mewcode.commands import (
     Command,
     CommandEnv,
@@ -44,6 +47,7 @@ from mewcode.memory.instructions import load_instructions
 from mewcode.memory.notes import NoteStore
 from mewcode.memory.session import SessionStore
 from mewcode.permission import PermissionEngine
+from mewcode.permission.workspace import is_trusted_workspace
 from mewcode.prompt import render_banner
 from mewcode.providers import create_provider
 from mewcode.providers.base import Provider, TextDelta, ThinkingDelta
@@ -226,15 +230,20 @@ def _skill_command(env: CommandEnv, name: str):
 
     async def handler(host, args: str) -> None:
         mgr = env.skill_manager
+        if env.tool_ctx.allow_read_only and name in mgr.index and mgr.index[name].mode == "fork":
+            host.show("计划模式下不能运行独立技能", "warn")
+            return
         skill, msg = await mgr.activate(name, args)
         if skill is None:
             host.show(msg, "warn")
             return
         if skill.stub.mode == "fork":
             host.show(f"  · skill {name} 独立执行中", "dim")
-            summary = await mgr.run_fork(skill, args, env.tool_ctx)
+            previous = env.tool_ctx.turn
+            turn = TurnState(plan=list(previous.plan) if previous else [])
+            summary = await mgr.run_fork(skill, args, replace(env.tool_ctx, turn=turn))
             await host.send_prompt(
-                f"[{name} 独立执行结果]\n{summary}\n请向用户汇报要点。"
+                f"[{name} 独立执行结果]\n{summary}\n请向用户汇报要点。", turn=turn,
             )
         else:
             await host.send_prompt(args or f"请按 {name} 的 SOP 指令执行")
@@ -276,6 +285,7 @@ async def run_repl(
 
     # ---- 记忆三件套：指令文件 / 会话存档 / 自动笔记 ----
     cwd, home = Path.cwd(), Path.home()
+    trusted = is_trusted_workspace(cwd, home)
     instr_blocks = (
         load_instructions(cwd, home) if config.memory_enabled else []
     )
@@ -291,10 +301,11 @@ async def run_repl(
 
     # ---- Phase 10：Skill 三级扫描 + 管理器 ----
     skill_roots = [
-        ("project", cwd / ".mewcode" / "skills"),
         ("user", home / ".mewcode" / "skills"),
         ("builtin", Path(__file__).parent.parent / "skills" / "builtin"),
     ]
+    if trusted:
+        skill_roots.insert(0, ("project", cwd / ".mewcode" / "skills"))
     known_tools = {s.name for s in registry.specs()} | {"skill"}
     skill_index, skill_errors = scan_layers(skill_roots, known_tools)
     for e in skill_errors:
@@ -428,28 +439,29 @@ async def run_repl(
         return extra
 
     # ---- Phase 11：Hook 引擎（三层 hooks.yaml，mtime 懒热更） ----
+    hook_paths = [home / ".mewcode" / "hooks.yaml"]
+    if trusted:
+        hook_paths[:0] = [cwd / ".mewcode" / "hooks.local.yaml", cwd / ".mewcode" / "hooks.yaml"]
     hook_engine = HookEngine(
-        [
-            cwd / ".mewcode" / "hooks.local.yaml",
-            cwd / ".mewcode" / "hooks.yaml",
-            home / ".mewcode" / "hooks.yaml",
-        ],
+        hook_paths,
         log=lambda t: emit_line(t, "warn"),
         # agent 动作 → fork 后台；名称调用期解析（装配顺序后向引用）
         agent_runner=lambda p: task_manager.spawn(
             launch_fork(p, runner_deps), "hook", p
         ),
+        cwd=lambda: ctx.cwd,
     )
-    ctx.hooks = hook_engine
     hook_reminder = HookReminder(hook_engine)
+    hooks_started = False
 
     # ---- Phase 12：SubAgent 四层角色 + 后台任务管理器 ----
     agent_roots = [
-        ("project", cwd / ".mewcode" / "agents"),
         ("user", home / ".mewcode" / "agents"),
         ("builtin", Path(__file__).parent.parent / "subagent" / "builtin"),
-        ("plugin", cwd / ".mewcode" / "plugins" / "agents"),
     ]
+    if trusted:
+        agent_roots.insert(0, ("project", cwd / ".mewcode" / "agents"))
+        agent_roots.append(("plugin", cwd / ".mewcode" / "plugins" / "agents"))
     agent_roles, agent_warns = scan_agent_roles(agent_roots)
     for w in agent_warns:
         emit_line(w, "warn")
@@ -457,7 +469,7 @@ async def run_repl(
     runner_deps = RunnerDeps(
         registry=registry, config=config, provider=provider,
         provider_factory=create_provider, rules=permission.rules,
-        permission_ask=permission_ask, hooks=hook_engine,
+        permission_ask=permission_ask, hooks=None,
         emit=lambda s: emit_line(s, "dim"),
         parent_ctx=ctx, parent_conv=conv,
         extra_modules=build_extra,
@@ -479,12 +491,13 @@ async def run_repl(
         def show(self, text: str, level: str = "info") -> None:
             emit_line(text, "dim" if level in ("info", "dim") else level)
 
-        async def send_prompt(self, text: str) -> None:
-            await ask(text)  # prompt 命令进 ask()，权限/压缩/存档全生效
+        async def send_prompt(self, text: str, *, turn: TurnState | None = None) -> None:
+            await ask(text, turn=turn)
 
         def set_plan(self, on: bool) -> None:
             nonlocal plan_policy
             plan_policy = PlanModeReminder() if on else None
+            ctx.allow_read_only = on
             session.app.invalidate()
 
         def status_info(self) -> dict:
@@ -500,10 +513,18 @@ async def run_repl(
 
     host = _Host()
 
-    async def ask(text: str) -> None:
-        await hook_engine.fire("user_message", {"text": text})
-        conv.add("user", text)
+    async def ask(text: str, *, turn: TurnState | None = None) -> None:
+        nonlocal hooks_started
+        ctx.turn = turn or TurnState(plan=list(ctx.turn.plan) if ctx.turn else [])
         in_plan = plan_policy is not None
+        hooks = hook_engine if not in_plan and permission.mode != "strict" else None
+        ctx.hooks = runner_deps.hooks = hooks
+        if hooks:
+            if not hooks_started:
+                hooks_started = True
+                await hooks.fire("session_start", {"cwd": str(cwd)})
+            await hooks.fire("user_message", {"text": text})
+        conv.add("user", text)
         ctx.allow_read_only = in_plan
         # Skill 白名单每轮重算（激活态可变）
         ctx.allowed_tools = skill_manager.allowed()
@@ -518,14 +539,19 @@ async def run_repl(
             ctx,
             max_iterations=config.max_iterations,
             reminder=ChainReminder(
-                [plan_policy, skill_reminder, hook_reminder, notice_reminder]
+                [plan_policy, skill_reminder, hook_reminder if hooks else None, notice_reminder]
             ),
             compactor=env.compactor,  # /clear 会重建，每次从 env 取
+            verification_commands=config.verification_commands,
+            verification_trusted=trusted,
         )
+        modules = build_extra()
+        if plan_text := ctx.turn.plan_text():
+            modules.append(PromptModule("task:plan", f"# 当前任务进度\n{plan_text}", cache=False))
         agent = loop.run(
             conv,
             system=build_system(
-                config, extra_modules=build_extra(),
+                config, extra_modules=modules,
                 env=build_env_block(ctx.cwd, config),  # cwd 随 worktree 动态
             ),
             tools=specs,
@@ -536,8 +562,8 @@ async def run_repl(
         async def consume() -> None:
             nonlocal reason
             async for ev in agent:
-                if isinstance(ev, RoundStart):
-                    await hook_engine.fire("round_start", {"round": ev.n})
+                if isinstance(ev, RoundStart) and hooks:
+                    await hooks.fire("round_start", {"round": ev.n})
                 elif isinstance(ev, TextOut):
                     reply_parts.append(ev.text)
                     renderer.feed(TextDelta(ev.text))
@@ -557,6 +583,13 @@ async def run_repl(
                     emit_line(f"  · 压缩[{ev.kind}]: {ev.detail}", "dim")
                 elif isinstance(ev, AgentError):
                     emit_line(f"错误：{ev.message}", "error")
+                elif isinstance(ev, VerificationOut):
+                    state = {"passed": "通过", "failed": "未通过", "skipped": "未运行", "cancelled": "已取消"}
+                    workspace = f" · {ev.workspace}" if ev.workspace else ""
+                    emit_line(f"验证 · {state[ev.status]} · {ev.command}{workspace}",
+                              "dim" if ev.status == "passed" else "warn")
+                    if ev.output:
+                        emit_line(ev.output, "dim")
                 elif isinstance(ev, AgentDone):
                     reason = ev.reason
 
@@ -581,17 +614,25 @@ async def run_repl(
                 for t in tuple(prompt_tasks):
                     t.cancel()
 
+        if session_store is not None:
+            try:
+                session_store.save_turn(ctx.turn)
+            except OSError as error:
+                emit_line(f"无法保存本轮改动记录：{error}", "warn")
+
         if reason == "max_iterations":
             emit_line("⚠ 已达迭代上限，任务未完成", "warn")
+        elif reason == "truncated":
+            emit_line("⚠ 模型输出达到上限，任务未完成", "warn")
         elif reason == "unknown_tool":
             emit_line("⚠ 模型连续调用了未知工具，已停止", "warn")
 
         # 自然停止 → assistant_message hook + 后台笔记更新（异常全吞不打断）
-        if reason == "completed":
-            await hook_engine.fire(
+        if reason == "completed" and hooks:
+            await hooks.fire(
                 "assistant_message", {"text": "".join(reply_parts)}
             )
-        if reason == "completed" and note_store is not None:
+        if reason == "completed" and not in_plan and note_store is not None:
             if note_store.should_update(text):
                 reply = "".join(reply_parts)
 
@@ -606,11 +647,10 @@ async def run_repl(
                 asyncio.create_task(_update())
 
     async def _shutdown() -> None:
-        await hook_engine.fire("session_end", {})
+        if hooks_started:
+            await hook_engine.fire("session_end", {})
         await hook_engine.aclose()
         await task_manager.cancel_all()
-
-    await hook_engine.fire("session_start", {"cwd": str(cwd)})
 
     while True:
         try:

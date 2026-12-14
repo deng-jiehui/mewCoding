@@ -8,12 +8,17 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from mewcode.turn import TurnState
 
 from mewcode.providers.base import (
     Message,
@@ -107,13 +112,25 @@ class SessionMeta:
     mtime: float
     msg_count: int
     title: str
+    archived: bool = False
+
+
+@dataclass
+class SessionHistory:
+    messages: list[Message]
+    transcript: list[Message]
+    title: str = ""
+    archived: bool = False
+    bad_lines: int = 0
 
 
 class SessionStore:
     """conv.listener 协议实现 + 列表/加载/GC。"""
 
-    def __init__(self, cwd: Path) -> None:
+    def __init__(self, cwd: Path, state_home: Path | None = None) -> None:
         self._dir = Path(cwd) / DIR_NAME
+        workspace = hashlib.sha256(os.fsencode(cwd.resolve())).hexdigest()
+        self._turn_dir = (state_home or Path.home()) / ".mewcode" / "turns" / workspace
         self._file: Path | None = None
         self._conv = None
         self.session_id: str | None = None
@@ -123,6 +140,10 @@ class SessionStore:
     def bind(self, conv) -> None:
         """store → conv 数据引用（history_rebuilt 时回读全量）。"""
         self._conv = conv
+
+    def select(self, ident: str | None) -> None:
+        self._file = self._target(ident) if ident else None
+        self.session_id = ident
 
     def new_session(self) -> str:
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -136,78 +157,165 @@ class SessionStore:
     def message_added(self, msg: Message) -> None:
         self._append(_msg_to_line(msg))
 
-    def history_rebuilt(self) -> None:
-        self._append({"t": "compact"})
-        for m in self._conv.messages:
-            self._append(_msg_to_line(m))
+    def display_message(self, msg: Message) -> None:
+        self._append({**_msg_to_line(msg), "t": "display"})
 
-    def _append(self, obj: dict) -> None:
+    def save_turn(self, turn: TurnState) -> None:
+        if not self.session_id or not (
+            turn.changes or turn.omitted or turn.plan or turn.plan_updated or turn.verification
+        ):
+            return
+        directory = self._turn_dir / self.session_id
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False) as file:
+                temporary = Path(file.name)
+                file.write(turn.model_dump_json())
+            os.replace(temporary, directory / f"{turn.id}.json")
+        finally:
+            if temporary:
+                temporary.unlink(missing_ok=True)
+
+    def turns(self, ident: str | None = None) -> list[TurnState]:
+        ident = ident or self.session_id
+        if ident is None:
+            return []
+        self._target(ident)
+        records = []
+        for path in (self._turn_dir / ident).glob("*.json"):
+            if path.is_symlink():
+                continue
+            try:
+                records.append(TurnState.model_validate_json(path.read_bytes()))
+            except (ValueError, OSError):
+                continue
+        return sorted(records, key=lambda turn: turn.started_at)
+
+    def _delete_turns(self, ident: str) -> None:
+        directory = self._turn_dir / ident
+        if directory.is_dir() and not directory.is_symlink():
+            for path in directory.glob("*.json"):
+                path.unlink(missing_ok=True)
+            directory.rmdir()
+
+    def history_rebuilt(self) -> None:
+        messages = self._conv.messages
+        self._append({"t": "compact", "size": len(messages)}, *map(_msg_to_line, messages))
+
+    def _append(self, *objects: dict) -> None:
         if self._file is None:
             return
         try:
-            with self._file.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(obj, ensure_ascii=False) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
+            self._write(self._file, *objects)
         except OSError:
             pass  # best-effort：写失败不阻塞对话
 
-    # ---- 读取 ----
+    @staticmethod
+    def _write(path: Path, *objects: dict) -> None:
+        with path.open("a", encoding="utf-8") as f:
+            f.write("".join(json.dumps(obj, ensure_ascii=False) + "\n" for obj in objects))
+            f.flush()
+            os.fsync(f.fileno())
+
+    def _target(self, ident: str) -> Path:
+        if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", ident):
+            raise ValueError("无效的会话标识")
+        path = self._dir / f"{ident}.jsonl"
+        if path.is_symlink() or not path.is_file():
+            raise FileNotFoundError("会话已移动或删除")
+        return path
+
+    def read_history(self, ident: str) -> SessionHistory:
+        return self._read(self._target(ident))
+
+    def update(self, ident: str, *, title: str | None = None, archived: bool | None = None) -> None:
+        record = {"t": "metadata"}
+        if title is not None:
+            record["title"] = title
+        if archived is not None:
+            record["archived"] = archived
+        self._write(self._target(ident), record)
+
+    def delete(self, ident: str) -> None:
+        self._target(ident).unlink()
+        self._delete_turns(ident)
 
     def _parse_file(self, path: Path) -> tuple[list[Message], int]:
-        """返回 (有效消息, 坏行数)。从最后 compact 标记之后起读。"""
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            history = self._read(path)
         except OSError:
             return [], 0
-        last_mark = -1
-        parsed: list[tuple[int, dict]] = []
-        bad = 0
-        for i, line in enumerate(lines):
+        return history.messages, history.bad_lines
+
+    @staticmethod
+    def _read(path: Path) -> SessionHistory:
+        history = SessionHistory([], [])
+        checkpoint: list[Message] = []
+        remaining = 0
+        with path.open(encoding="utf-8", errors="replace") as source:
+            lines = list(source)
+        for line in lines:
             try:
                 d = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
-                bad += 1
-                continue
-            if d.get("t") == "compact":
-                last_mark = i
-            elif d.get("t") == "m":
-                parsed.append((i, d))
-        msgs = [
-            m
-            for i, d in parsed
-            if i > last_mark and (m := _line_to_msg(d)) is not None
-        ]
-        return msgs, bad
+                kind = d.get("t")
+                if kind == "compact":
+                    size = d.get("size")
+                    checkpoint = []
+                    remaining = size if isinstance(size, int) and size > 0 else 0
+                    if not remaining:
+                        history.messages.clear()
+                        if size is None:
+                            history.transcript.clear()
+                elif kind == "metadata":
+                    if isinstance(d.get("title"), str):
+                        history.title = d["title"]
+                    if isinstance(d.get("archived"), bool):
+                        history.archived = d["archived"]
+                elif kind == "display" and (message := _line_to_msg(d)) is not None:
+                    history.transcript.append(message)
+                elif kind == "m" and (message := _line_to_msg(d)) is not None:
+                    if remaining:
+                        checkpoint.append(message)
+                        remaining -= 1
+                        if not remaining:
+                            history.messages = checkpoint
+                            if not history.transcript:
+                                history.transcript.extend(checkpoint)
+                    else:
+                        history.messages.append(message)
+                        history.transcript.append(message)
+            except (ValueError, TypeError, AttributeError):
+                history.bad_lines += 1
+        return history
 
-    def list_sessions(self) -> list[SessionMeta]:
+    def list_sessions(self, *, limit: int | None = MAX_LIST, query: str = "", archived: bool | None = False) -> list[SessionMeta]:
         if not self._dir.is_dir():
             return []
         metas: list[SessionMeta] = []
         for p in self._dir.glob("*.jsonl"):
-            msgs, _ = self._parse_file(p)
-            title = ""
-            for m in msgs:
-                if m.role != "user":
-                    continue
-                text = (
-                    m.content
-                    if isinstance(m.content, str)
-                    else next(
-                        (b.text for b in m.content if isinstance(b, TextBlock)),
-                        "",
-                    )
-                )
-                if text:
-                    title = text.replace("\n", " ")[:TITLE_MAX]
-                    break
+            if p.is_symlink():
+                continue
+            try:
+                history = self._read(p)
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            if archived is not None and archived != history.archived:
+                continue
+            messages = [(m.role, b.text) for m in history.transcript for b in m.content if isinstance(b, TextBlock) and b.text]
+            first = next((text for role, text in messages if role == "user"), "")
+            title = history.title or " ".join(first.split())[:TITLE_MAX]
+            if query and query.casefold() not in title.casefold() and not any(query.casefold() in text.casefold() for _, text in messages):
+                continue
             metas.append(
                 SessionMeta(
                     id=p.stem,
                     path=p,
-                    mtime=p.stat().st_mtime,
-                    msg_count=len(msgs),
+                    mtime=mtime,
+                    msg_count=len(history.messages),
                     title=title,
+                    archived=history.archived,
                 )
             )
         metas.sort(key=lambda m: -m.mtime)
@@ -247,6 +355,7 @@ class SessionStore:
             try:
                 if p.stat().st_mtime < cutoff:
                     p.unlink()
+                    self._delete_turns(p.stem)
                     n += 1
             except OSError:
                 continue

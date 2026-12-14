@@ -31,7 +31,7 @@ class FakeTransport(Transport):
         pass
 
 
-def _tool(script=None, annotations=None, schema=None) -> McpTool:
+def _tool(script=None, annotations=None, schema=None, *, allowed_read_only=False) -> McpTool:
     info = McpToolInfo(
         name="do",
         description="远程做事",
@@ -42,7 +42,7 @@ def _tool(script=None, annotations=None, schema=None) -> McpTool:
     t = FakeTransport(script)
     s = McpSession(t, "srv")
     s.state = "ready"
-    return McpTool("srv", info, s)
+    return McpTool("srv", info, s, allowed_read_only=allowed_read_only)
 
 
 def _fut(ans):
@@ -61,7 +61,9 @@ class TestInterface:
         assert _tool(schema=schema).parameters == schema
 
     def test_read_only_hint(self):
-        assert _tool(annotations={"readOnlyHint": True}).read_only is True
+        assert not _tool(annotations={"readOnlyHint": True}).read_only
+        assert _tool(annotations={"readOnlyHint": True}, allowed_read_only=True).read_only
+        assert not _tool(annotations={"readOnlyHint": "true"}, allowed_read_only=True).read_only
         assert _tool().read_only is False  # 缺省保守 False
 
     def test_rule_arg_compact_json(self):

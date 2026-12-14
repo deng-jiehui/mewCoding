@@ -13,6 +13,14 @@ MewCode 是一个运行在终端里的 AI 编程助手。它通过对话理解�
 
 ## 快速开始
 
+### 桌面版
+
+打开 macOS 的 `.dmg` 或 Windows 的 `.exe` 安装包安装 MewCode。桌面版内置 Python 和 MewCode 引擎。打开应用后选择项目目录，在「模型设置」中填写协议、API 地址、模型名称和密钥，即可通过底部输入框发消息。取消勾选「记住 API 密钥」可以让密钥只在本次应用运行期间有效。
+
+发行包构建和下载说明见 [桌面版打包](desktop/README.md)。
+
+### 命令行版
+
 要求 Python 3.10 或更高版本。建议在虚拟环境中安装：
 
 ```bash
@@ -29,7 +37,7 @@ Windows PowerShell 示例：
 ```powershell
 Copy-Item config.example.yaml mewcode.yaml
 $env:ANTHROPIC_API_KEY = "你的 API Key"
-mewcode
+mewcode --config mewcode.yaml
 ```
 
 macOS / Linux 示例：
@@ -37,12 +45,34 @@ macOS / Linux 示例：
 ```bash
 cp config.example.yaml mewcode.yaml
 export ANTHROPIC_API_KEY="你的 API Key"
-mewcode
+mewcode --config mewcode.yaml
 ```
 
-`mewcode.yaml` 已被 Git 忽略。也可以通过 `mewcode --config PATH` 指定配置文件；未指定时依次查找当前目录的 `mewcode.yaml` 和 `~/.mewcode/config.yaml`。`mewcode --version` 可查看版本。
+`mewcode.yaml` 已被 Git 忽略。用 `mewcode --config PATH` 指定配置文件。工作区授信后也可直接运行 `mewcode`，优先读取项目的 `mewcode.yaml`，其后使用 `~/.mewcode/config.yaml`。`mewcode --version` 可查看版本。
 
 使用 OpenAI 协议时，将 `protocol` 改为 `openai` 并配置对应的模型、密钥及服务地址；`base_url` 的具体格式见 [`config.example.yaml`](config.example.yaml)。
+
+## 网页搜索
+
+在当前使用的 YAML 配置中添加 `web_search`，重启后就可以让 Agent 搜索公开网页，例如「查 Python 官方文档，给出 asyncio.TaskGroup 的用法和来源」。命令行版使用正常的配置文件查找顺序。桌面版读取 `~/.mewcode/config.yaml` 和工作目录下的 `mewcode.yaml`，项目配置优先。
+
+```yaml
+web_search:
+  provider: deepseek
+  api_key: ${DEEPSEEK_API_KEY}
+```
+
+切换到 Tavily 时，把 `provider` 改为 `tavily`，并使用 `${TAVILY_API_KEY}`。省略 `api_key` 时会读取对应名称的环境变量。桌面版使用环境变量时，启动应用的环境需要提供该变量。未配置时工具默认关闭，也可显式设置 `web_search: false`。
+
+`web_search` 可在计划模式中使用，并沿用现有的权限规则与交互确认。查询发送给选定的服务，每次默认返回最多 5 条结果，最多可请求 10 条。结果包含标题、链接、摘要和可用的日期。
+
+| 方案 | 适用场景 |
+| --- | --- |
+| DeepSeek Search | 官方独立搜索 API，使用 DeepSeek API Key，支持域名、日期等查询语法。已接入。[官方文档](https://api-docs.deepseek.com/guides/search/) |
+| Tavily Search | 面向 Agent 的搜索服务，直接返回相关网页片段。已接入。[官方文档](https://docs.tavily.com/documentation/api-reference/endpoint/search) |
+| Brave Search | 使用独立网页索引，提供通用搜索和面向模型的 LLM Context 接口。[官方文档](https://api-dashboard.search.brave.com/documentation/services/llm-context) |
+| Exa | 适合用自然语言发现相关页面，搜索时可直接返回高亮片段。[官方文档](https://exa.ai/docs/reference/search) |
+| SearXNG | 可自建的聚合搜索，需要自行维护实例和上游引擎，并开启 JSON 输出。[官方文档](https://docs.searxng.org/dev/search_api.html) |
 
 ## 交互命令
 
@@ -62,6 +92,21 @@ mewcode
 更多可选项（如 `max_tokens`、`context_window`、`permission_mode`、`mcp_servers`）见 [`config.example.yaml`](config.example.yaml)。默认权限模式会在需要时提示用户确认工具调用；`permissive` 会放行未被前置限制拦截的调用，使用前请确认工作目录和权限配置。
 
 MCP Server 可在用户级 `~/.mewcode/config.yaml` 或项目级 `mewcode.yaml` 的 `mcp_servers` 中配置，同名条目以项目级为准。权限规则文件可分别放在 `~/.mewcode/rules.yaml`、项目的 `.mewcode/rules.yaml` 和 `.mewcode/rules.local.yaml`。
+
+## 运行隔离与交付验证
+
+命令默认使用本机隔离。macOS 使用 Seatbelt，Linux 依赖 bubblewrap，Windows 缺少本机隔离后端时会拒绝运行。用户可在外部已隔离的环境中用启动变量 `MEWCODE_COMMAND_SANDBOX=off` 显式选择直接执行。命令与子进程使用精简环境。
+
+项目级可执行扩展需要用户授信。在用户目录的 `~/.mewcode/trusted-workspaces.yaml` 添加项目的绝对路径并重启 MewCode。
+
+```yaml
+workspaces:
+  - /path/to/project
+```
+
+可信项目可以在 `mewcode.yaml` 中配置 `verification_commands`。执行文件工具或可能写入的命令后，Agent 正常结束时会用同一套权限与隔离策略执行检查，并报告通过、未通过或未运行。
+
+CLI 支持 `mewcode --prompt "查找入口文件" --plan --allow-tool find_files`，逐行输出 JSON 事件。交互式 CLI 可用 `/changes [轮次]` 查看差异和验证结果，用 `/undo <轮次> confirm` 还原本轮记录的文件编辑。桌面版的「上下文与权限」提供相同操作。文件发生后续修改时会中止撤销。
 
 ## 评测反馈与经验提炼
 

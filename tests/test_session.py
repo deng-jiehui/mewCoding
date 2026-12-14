@@ -90,6 +90,29 @@ class TestCompactMarker:
         # compact 标记后只有 摘要+新三，旧 m 行不回魂
         assert [m.content[0].text for m in msgs] == ["摘要", "新三"]
 
+    def test_search_and_restore_after_compaction(self, tmp_path):
+        store, conv = make_store(tmp_path)
+        original = store.session_id
+        conv.add("user", "初始标题")
+        conv.add("assistant", "Earlier answer")
+        conv.replace_range(0, 2, [Message("user", "摘要")])
+        conv.add("user", "继续对话")
+        for index in range(21):
+            store.new_session()
+            conv.add("user", f"另一会话 {index}")
+        assert original not in {item.id for item in store.list_sessions()}
+        reopened = SessionStore(tmp_path)
+        assert [row.id for row in reopened.list_sessions(query="earlier answer")] == [original]
+        saved = reopened.read_history(original)
+        assert [message.content[0].text for message in saved.messages] == ["摘要", "继续对话"]
+        assert [message.content[0].text for message in saved.transcript] == ["初始标题", "Earlier answer", "继续对话"]
+        reopened.select(original)
+        reopened.message_added(Message("assistant", "已恢复"))
+        reopened.display_message(Message("assistant", "已中断的回复"))
+        updated = reopened.read_history(original)
+        assert updated.messages[-1].content[0].text == "已恢复"
+        assert updated.transcript[-1].content[0].text == "已中断的回复"
+
 
 class TestMeta:
     def test_list_order_and_title(self, tmp_path):
@@ -104,6 +127,23 @@ class TestMeta:
         assert len(metas) == 2
         assert metas[0].title == "第二条"  # mtime 新→旧
         assert metas[0].msg_count == 1
+
+    def test_manage_existing_legacy_session(self, tmp_path):
+        store, conv = make_store(tmp_path)
+        ident = store.session_id
+        conv.add("user", "旧会话")
+        with store._file.open("a", encoding="utf-8") as file:
+            file.write('{"t":"compact"}\n{"t":"m","role":"user","content":[{"type":"text","text":"旧版本摘要"}]}\n')
+        store.update(ident, title="会议记录", archived=True)
+        assert not store.list_sessions()
+        assert store.list_sessions(query="会议", archived=True)[0].title == "会议记录"
+        assert store.read_history(ident).messages[0].content[0].text == "旧版本摘要"
+        store.update(ident, archived=False)
+        assert store.list_sessions()[0].id == ident
+        store.delete(ident)
+        assert not store.list_sessions()
+        with pytest.raises(ValueError):
+            store.read_history("../outside")
 
 
 class TestGc:

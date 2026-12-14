@@ -11,6 +11,7 @@ from typing import Any
 
 from mewcode.errors import MewCodeError
 from mewcode.tools.base import Tool, ToolContext, ToolResult
+from mewcode.tools.process import command_sandbox_enabled, run_process
 
 
 class SkillParseError(MewCodeError):
@@ -53,6 +54,7 @@ class ScriptTool(Tool):
     """
 
     read_only = False
+    may_change_workspace = True
     params_model = None              # schema 由 .json 声明，不走 pydantic
     sandbox_path_param = None        # 脚本行为不可静态判定路径
 
@@ -69,26 +71,18 @@ class ScriptTool(Tool):
         return self._schema
 
     async def run(self, ctx: ToolContext, **kwargs: Any) -> ToolResult:
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable, str(self._script),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(ctx.cwd),
-        )
         try:
-            out, err = await asyncio.wait_for(
-                proc.communicate(json.dumps(kwargs).encode()),
-                timeout=self.timeout,
+            result = await run_process(
+                [sys.executable, str(self._script)], ctx.cwd, self.timeout,
+                isolated=command_sandbox_enabled(), data=json.dumps(kwargs).encode(),
             )
-        except TimeoutError:
-            proc.kill()
+        except (asyncio.TimeoutError, TimeoutError):
             return ToolResult(
-                f"脚本执行超时（{self.timeout:.0f}s）", is_error=True
+                f"脚本执行超时（{self.timeout:.0f}s）", is_error=True, executed=True,
             )
-        if proc.returncode != 0:
-            tail = err.decode(errors="replace")[-500:]
+        if result.exit_code != 0:
+            tail = result.stderr[-500:]
             return ToolResult(
-                f"脚本退出码 {proc.returncode}: {tail}", is_error=True
+                f"脚本退出码 {result.exit_code}: {tail}", is_error=True, executed=True,
             )
-        return ToolResult(out.decode(errors="replace"))
+        return ToolResult(result.stdout)

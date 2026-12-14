@@ -83,7 +83,7 @@ async def connect_all(
 
     m = McpManager()
     factory = transport_factory or (
-        lambda c: _default_transport(c, Path.cwd())
+        lambda c: _default_transport(c, cwd or Path.cwd())
     )
     for name, cfg in servers.items():
         t = factory(cfg)
@@ -103,7 +103,7 @@ async def connect_all(
             continue
         handle = ServerHandle(cfg, t, session)
         for info in infos:
-            tool = McpTool(name, info, session)
+            tool = McpTool(name, info, session, allowed_read_only=info.name in cfg.read_only_tools)
             registry.register(tool)
             handle.tools.append(tool)
         m.handles[name] = handle

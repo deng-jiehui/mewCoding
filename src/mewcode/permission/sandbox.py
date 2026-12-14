@@ -15,8 +15,10 @@ def check_path(path: str | None, cwd: Path) -> str | None:
     root = cwd.resolve()
     try:
         target = (cwd / path).resolve()  # strict=False：不存在的路径不抛
+        portable = (cwd / path.replace("\\", "/")).resolve()
     except (OSError, RuntimeError) as e:
         return f"路径解析失败: {e}"
-    if target.is_relative_to(root):
-        return None
-    return f"路径越界: {path} → {target}（项目根: {root}）"
+    for resolved in (target, portable):
+        if not resolved.is_relative_to(root):
+            return f"路径越界: {path} → {resolved}（项目根: {root}）"
+    return None

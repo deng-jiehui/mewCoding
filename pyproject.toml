@@ -28,6 +28,7 @@ dev = [
 [project.scripts]
 mewcode = "mewcode.cli:main"
 mewcode-eval = "mewcode.evaluation.web:main"
+mewcode-regression = "mewcode.evaluation.regression:main"
 
 [tool.hatch.version]
 path = "src/mewcode/__init__.py"

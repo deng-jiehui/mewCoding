@@ -54,7 +54,9 @@ class PermissionEngine:
                 self.warnings += self.rules.load_file(path, source)
         return self.warnings
 
-    async def decide(self, tool, arguments: dict, ask: AskFn | None) -> Verdict:
+    async def decide(
+        self, tool, arguments: dict, ask: AskFn | None, *, cwd: Path | None = None,
+    ) -> Verdict:
         name = tool.name
 
         # L1 黑名单（仅 run_command）
@@ -66,7 +68,7 @@ class PermissionEngine:
         # L2 路径沙箱（文件类工具）
         path_param = getattr(tool, "sandbox_path_param", None)
         if path_param:
-            reason = check_path(arguments.get(path_param), self.cwd)
+            reason = check_path(arguments.get(path_param), cwd or self.cwd)
             if reason:
                 return Verdict("deny", f"沙箱: {reason}")
 

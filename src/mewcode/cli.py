@@ -13,6 +13,7 @@ from mewcode import __version__
 from mewcode.config import find_config_path, load_config
 from mewcode.errors import ConfigError
 from mewcode.permission import PermissionEngine
+from mewcode.permission.workspace import is_trusted_workspace
 from mewcode.providers import create_provider
 from mewcode.tools import default_registry
 
@@ -21,25 +22,42 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="mewcode", description="命令行 AI 编程助手")
     parser.add_argument("--config", metavar="PATH", help="配置文件路径")
     parser.add_argument("--version", action="version", version=f"mewcode {__version__}")
+    parser.add_argument("-p", "--prompt", metavar="TEXT", help="单次非交互执行，输出 JSONL")
+    parser.add_argument("--plan", action="store_true", help="单次执行只允许只读工具")
+    parser.add_argument("--allow-tool", action="append", default=[], metavar="NAME",
+                        help="非交互模式许可工具，可重复使用")
     args = parser.parse_args()
+    if args.prompt is None and (args.plan or args.allow_tool):
+        parser.error("--plan 和 --allow-tool 需要 --prompt")
+    if args.prompt is not None and not args.prompt.strip():
+        parser.error("--prompt 不能为空")
 
     stderr = Console(stderr=True)
+    cwd, home = Path.cwd(), Path.home()
+    trusted = is_trusted_workspace(cwd, home)
     try:
-        cfg = load_config(find_config_path(args.config))
+        if args.config:
+            config_path = Path(args.config)
+        elif trusted:
+            config_path = find_config_path(None)
+        else:
+            config_path = home / ".mewcode/config.yaml"
+            if not config_path.is_file() and (cwd / "mewcode.yaml").is_file():
+                raise ConfigError("工作区尚未授信。可用 --config mewcode.yaml 显式选择项目配置")
+        cfg = load_config(config_path)
     except ConfigError as e:
         stderr.print(f"[red]配置错误：{e}[/]")
         sys.exit(2)
 
     provider = create_provider(cfg)
-    registry = default_registry()
+    registry = default_registry(cfg.web_search)
 
     # 权限引擎：三层规则文件加载（会话层在内存，由 HITL 写入）
-    cwd = Path.cwd()
     permission = PermissionEngine(cwd, mode=cfg.permission_mode)
     warnings = permission.load_rules(
-        user=Path.home() / ".mewcode" / "rules.yaml",
-        project=cwd / ".mewcode" / "rules.yaml",
-        local=cwd / ".mewcode" / "rules.local.yaml",
+        user=home / ".mewcode" / "rules.yaml",
+        project=cwd / ".mewcode" / "rules.yaml" if trusted else None,
+        local=cwd / ".mewcode" / "rules.local.yaml" if trusted else None,
     )
     for w in warnings:
         stderr.print(f"[yellow]规则文件警告：{w}[/]")
@@ -48,17 +66,13 @@ def main() -> None:
     from mewcode.mcp import connect_all, load_mcp_servers
 
     mcp_servers, mcp_warnings = load_mcp_servers(
-        project=Path(args.config)
-        if args.config
-        else cwd / "mewcode.yaml",
-        user=Path.home() / ".mewcode" / "config.yaml",
+        project=(Path(args.config) if args.config else cwd / "mewcode.yaml") if trusted else None,
+        user=home / ".mewcode" / "config.yaml",
     )
     for w in mcp_warnings:
         stderr.print(f"[yellow]mcp 配置警告：{w}[/]")
 
     # 延迟导入：--version 等轻量路径不加载 TUI 依赖
-    from mewcode.tui.app import run_repl
-
     async def _run() -> int:
         manager = await connect_all(mcp_servers, registry)
         for w in manager.warnings:
@@ -68,6 +82,15 @@ def main() -> None:
                 f"[dim]mcp: {name} ✓ {len(h.tools)} tools[/]"
             )
         try:
+            if args.prompt is not None:
+                from mewcode.headless import run_once
+
+                return await run_once(
+                    cfg, provider, registry, permission, args.prompt,
+                    plan=args.plan, allowed=args.allow_tool, trusted=trusted,
+                )
+            from mewcode.tui.app import run_repl
+
             return await run_repl(cfg, provider, registry, permission)
         finally:
             await manager.aclose()

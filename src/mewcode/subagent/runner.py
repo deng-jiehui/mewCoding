@@ -27,7 +27,6 @@ from mewcode.memory.session import truncate_dangling
 from mewcode.permission.engine import PermissionEngine
 from mewcode.providers.base import Message, TextBlock
 from mewcode.subagent.model import MODEL_TIERS, AgentRole
-from mewcode.subagent.model import MODEL_TIERS, AgentRole
 from mewcode.sysprompt import build_system
 from mewcode.sysprompt.env import build_env_block
 from mewcode.sysprompt.modules import PromptModule
@@ -44,9 +43,9 @@ if TYPE_CHECKING:
 
 FORK_BOILERPLATE = "<fork_boilerplate>"
 # 定义式子 Agent 全局禁表：防无限委派与 Skill 套娃
-ROLE_DENY = frozenset({"agent", "skill"})
-# Fork 只摘 skill（agent 工具保留在列表，由 subagent_kind 调用层拦截）
-FORK_DENY = frozenset({"skill"})
+ROLE_DENY = frozenset({"agent", "skill", "update_plan"})
+# Fork 角色的 agent 工具由 subagent_kind 调用层拦截，主任务计划由主 Agent 维护。
+FORK_DENY = frozenset({"skill", "update_plan"})
 
 Emit = Callable[[str], None]
 
@@ -134,6 +133,7 @@ def _sub_ctx(
         fork_marker=fork_marker,
         subagent_active=deps.parent_ctx.subagent_active,
         detach_event=deps.parent_ctx.detach_event,
+        turn=deps.parent_ctx.turn,
     )
 
 

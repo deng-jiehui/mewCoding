@@ -7,6 +7,8 @@ history
 .pytest_cache/
 dist/
 build/
+desktop/node_modules
+desktop/release/
 .mewcode/rules.local.yaml
 .mewcode/tool-results/
 .mewcode/sessions/

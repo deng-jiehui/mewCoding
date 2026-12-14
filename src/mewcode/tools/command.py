@@ -7,13 +7,14 @@ import asyncio
 from pydantic import BaseModel, Field
 
 from mewcode.tools.base import Tool, ToolContext, ToolResult
+from mewcode.tools.process import IsolationError, command_sandbox_enabled, run_shell
 
 # create_subprocess_shell 跟随系统：Windows → %COMSPEC% /c，POSIX → sh -c（spec §5）
 
 
 class RunCommandParams(BaseModel):
     command: str = Field(description="要执行的命令")
-    timeout: int = Field(default=60, description="超时秒数，默认 60")
+    timeout: int = Field(default=60, ge=1, le=600, description="超时秒数，默认 60")
 
 
 class RunCommandTool(Tool):
@@ -25,6 +26,7 @@ class RunCommandTool(Tool):
         "命令执行前会向用户确认。"
     )
     params_model = RunCommandParams
+    may_change_workspace = True
     # 命令内路径无法静态判定，不走路径沙箱（黑名单/规则/ask 兜底）
     sandbox_path_param = None
 
@@ -35,28 +37,25 @@ class RunCommandTool(Tool):
     # registry 硬超时兜底；实际超时由 run 内 wait_for（用 arguments.timeout）控制
     timeout = 610.0
 
+    def __init__(self, *, isolated: bool | None = None) -> None:
+        self._isolated = command_sandbox_enabled() if isolated is None else isolated
+
     async def run(
         self, ctx: ToolContext, command: str, timeout: int = 60
     ) -> ToolResult:
-        proc = await asyncio.create_subprocess_shell(
-            command,
-            cwd=ctx.cwd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            out, err = await asyncio.wait_for(
-                proc.communicate(), timeout=float(timeout or 60)
-            )
+            output = await run_shell(command, ctx.cwd, timeout, isolated=self._isolated)
         except (asyncio.TimeoutError, TimeoutError):
-            proc.kill()
-            await proc.wait()
-            return ToolResult(f"命令执行超时（{timeout}s），已终止", is_error=True)
+            return ToolResult(f"命令执行超时（{timeout}s），已终止", is_error=True, executed=True)
+        except (IsolationError, OSError) as error:
+            return ToolResult(f"无法启动命令：{error}", is_error=True)
 
-        parts = [f"exit code: {proc.returncode}"]
-        if out:
-            parts.append("stdout:\n" + out.decode("utf-8", errors="replace"))
-        if err:
-            parts.append("stderr:\n" + err.decode("utf-8", errors="replace"))
+        if self._isolated and output.exit_code != 0 and output.stderr.startswith(("bwrap:", "sandbox-exec:")):
+            return ToolResult(f"无法启用命令隔离：{output.stderr.strip()}", is_error=True)
+        parts = [f"exit code: {output.exit_code}"]
+        if output.stdout:
+            parts.append("stdout:\n" + output.stdout)
+        if output.stderr:
+            parts.append("stderr:\n" + output.stderr)
         # 非零 exit code 是命令本身的结果，不算工具错误（模型要看输出自行处理）
-        return ToolResult("\n".join(parts))
+        return ToolResult("\n".join(parts), exit_code=output.exit_code, executed=True)

@@ -64,3 +64,22 @@ async def test_edit_same_string(ctx, tmp_path):
     f.write_text("same", encoding="utf-8")
     r = await EditFileTool().run(ctx, path="a.py", old_string="same", new_string="same")
     assert r.is_error and "相同" in r.content
+
+
+async def test_file_tools_enforce_boundary_when_opening(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "data.txt"
+    target.write_text("original", encoding="utf-8")
+    try:
+        (workspace / "alias").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("运行环境不支持创建目录符号链接")
+    ctx = ToolContext(cwd=workspace)
+    assert (await ReadFileTool().run(ctx, path="alias/data.txt")).is_error
+    assert (await EditFileTool().run(ctx, path="alias/data.txt", old_string="original", new_string="edited")).is_error
+    assert (await WriteFileTool().run(ctx, path="alias/new/data.txt", content="unwritten")).is_error
+    assert target.read_text(encoding="utf-8") == "original"
+    assert not (outside / "new").exists()

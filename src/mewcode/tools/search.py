@@ -34,6 +34,13 @@ def _excluded(path: Path, root: Path) -> bool:
     return any(p in EXCLUDE_DIRS or p.endswith(".egg-info") for p in parts)
 
 
+def _within_search_root(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _rel(p: Path, cwd: Path) -> str:
     try:
         return str(p.relative_to(cwd))
@@ -70,9 +77,10 @@ class FindFilesTool(Tool):
         root = _resolve(ctx, path or ".")
         if not root.is_dir():
             return ToolResult(f"目录不存在: {root}", is_error=True)
+        resolved_root = root.resolve()
         matches = sorted(
             p for p in root.glob(pattern)
-            if p.is_file() and not _excluded(p, root)
+            if p.is_file() and not _excluded(p, root) and _within_search_root(p, resolved_root)
         )
         if not matches:
             return ToolResult(f"无匹配文件（pattern={pattern}）")
@@ -111,11 +119,12 @@ class SearchCodeTool(Tool):
         if not root.is_dir():
             return ToolResult(f"目录不存在: {root}", is_error=True)
 
+        resolved_root = root.resolve()
         hits: list[str] = []
         for p in sorted(root.rglob("*")):
             if len(hits) >= _MAX_HITS:  # 提前封顶
                 break
-            if not p.is_file() or _excluded(p, root):
+            if not p.is_file() or _excluded(p, root) or not _within_search_root(p, resolved_root):
                 continue
             if include and not fnmatch.fnmatch(p.name, include):
                 continue

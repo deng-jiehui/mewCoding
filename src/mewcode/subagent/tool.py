@@ -142,7 +142,12 @@ class AgentTool(Tool):
 
         # 前台：wait_for 超时/ESC → 转后台
         task = asyncio.create_task(run_once(h))
-        outcome = await self._wait_foreground(ctx, task, float(timeout))
+        try:
+            outcome = await self._wait_foreground(ctx, task, float(timeout))
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
         if outcome == "done":
             text, usage = task.result()
             return ToolResult(text + _usage_line(usage))
@@ -256,5 +261,5 @@ class SendMessageTool(Tool):
     async def run(
         self, ctx: ToolContext, name: str, message: str
     ) -> ToolResult:
-        ok, msg = await self._mgr.send_message(name, message)
+        ok, msg = await self._mgr.send_message(name, message, turn=ctx.turn)
         return ToolResult(msg, is_error=not ok)

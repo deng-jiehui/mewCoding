@@ -94,6 +94,9 @@ class Done:
     usage: dict | None
 
 
+TRUNCATED_STOP_REASONS = frozenset({"length", "max_tokens", "model_context_window_exceeded"})
+
+
 StreamEvent = Union[ThinkingDelta, TextDelta, ToolCallDone, Done]
 # 说明：协议级错误不走事件流，直接抛 ProviderError，错误路径更直白
 

@@ -23,6 +23,7 @@ class ServerConfig:
     url: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
     timeout: float = 60.0
+    read_only_tools: tuple[str, ...] = ()
 
 
 def _expand(value: str, where: str, warnings: list[str]) -> str:
@@ -75,6 +76,10 @@ def _parse_server(name: str, raw, warnings: list[str]) -> ServerConfig | None:
     if not isinstance(args, list):
         warnings.append(f"{where}: args 应为列表，跳过")
         return None
+    read_only = raw.get("read_only_tools") or []
+    if not isinstance(read_only, list) or any(not isinstance(tool, str) for tool in read_only):
+        warnings.append(f"{where}: read_only_tools 应为工具名称列表")
+        read_only = []
     return ServerConfig(
         name=name,
         type=stype,
@@ -84,6 +89,7 @@ def _parse_server(name: str, raw, warnings: list[str]) -> ServerConfig | None:
         url=str(url) if url else None,
         headers=_expand_map(raw.get("headers"), f"{where}.headers", warnings),
         timeout=float(raw.get("timeout") or 60.0),
+        read_only_tools=tuple(read_only),
     )
 
 

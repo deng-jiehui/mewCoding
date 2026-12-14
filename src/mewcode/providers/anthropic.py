@@ -22,6 +22,7 @@ from mewcode.providers.base import (
     ToolCallDone,
     ToolResultBlock,
     ToolSpec,
+    TRUNCATED_STOP_REASONS,
     ToolUseBlock,
     normalize_system,
     reminder_text,
@@ -122,6 +123,7 @@ class AnthropicProvider(Provider):
                 stop_reason: str | None = None
                 usage: dict | None = None
                 pending: dict[int, dict] = {}  # index → 进行中的 tool_use 块
+                argument_error: ProviderError | None = None
                 async for evt in iter_sse(resp):
                     if evt.event == "error":
                         raise ProviderError(f"API error 事件: {evt.data[:300]}")
@@ -156,10 +158,11 @@ class AnthropicProvider(Provider):
                             try:
                                 args = json.loads(slot["buf"] or "{}")
                             except json.JSONDecodeError as e:
-                                raise ProviderError(
+                                argument_error = ProviderError(
                                     f"工具 {slot['name']} 参数 JSON 解析失败: {e}"
-                                ) from e
-                            yield ToolCallDone(slot["id"], slot["name"], args)
+                                )
+                            else:
+                                yield ToolCallDone(slot["id"], slot["name"], args)
                     elif evt.event == "message_start":
                         # input/cache 字段在 message_start 的 usage 里
                         usage = {
@@ -171,7 +174,12 @@ class AnthropicProvider(Provider):
                         stop_reason = delta.get("stop_reason", stop_reason)
                         usage = {**(usage or {}), **(data.get("usage") or {})}
                     elif evt.event == "message_stop":
+                        if argument_error and stop_reason not in TRUNCATED_STOP_REASONS:
+                            raise argument_error
                         yield Done(stop_reason, usage)
+                        return
                     # message_start / ping 忽略
+                if argument_error:
+                    raise argument_error
         except httpx.HTTPError as e:
             raise ProviderError(f"网络错误: {e}") from e

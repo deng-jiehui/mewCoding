@@ -121,7 +121,7 @@ class ToolRegistry:
         # 权限管线：黑名单 → 沙箱 → 规则 → 模式 → 人在回路
         if ctx.permission is not None:
             verdict = await ctx.permission.decide(
-                tool, raw, ctx.permission_ask
+                tool, raw, ctx.permission_ask, cwd=ctx.cwd
             )
             if verdict.action == "deny":
                 return ToolResult(f"权限拒绝: {verdict.reason}", is_error=True)
@@ -139,6 +139,9 @@ class ToolRegistry:
             raise
         except Exception as e:  # noqa: BLE001 —— 兜底包装回灌，不向上抛
             return ToolResult(f"{type(e).__name__}: {e}", is_error=True)
+
+        if ctx.turn and tool.may_change_workspace and (result.executed or not result.is_error):
+            ctx.turn.mark_changed(ctx.cwd)
 
         # Hook tool_post：拿到结果后触发（观察/日志/注入，engine 内部隔离）
         if ctx.hooks is not None:

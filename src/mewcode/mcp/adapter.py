@@ -21,7 +21,8 @@ class McpTool(Tool):
     """
 
     def __init__(
-        self, server: str, info: "McpToolInfo", session: "McpSession"
+        self, server: str, info: "McpToolInfo", session: "McpSession", *,
+        allowed_read_only: bool = False,
     ) -> None:
         self._server = server
         self._info = info
@@ -30,7 +31,7 @@ class McpTool(Tool):
         self.description = info.description or f"[mcp:{server}/{info.name}]"
         self.params_model = None
         # 远端注解映射只读性；缺省保守 False（串行 + Plan Mode 拒绝）
-        self.read_only = bool(info.annotations.get("readOnlyHint"))
+        self.read_only = allowed_read_only and info.annotations.get("readOnlyHint") is True
         self.sandbox_path_param = None  # 无本地路径概念
         self.timeout = session.timeout
 

@@ -5,23 +5,16 @@
 
 from __future__ import annotations
 
-import locale
 import re
 import asyncio
+from pathlib import Path
 
 import httpx
 
 from mewcode.hooks.model import Action
+from mewcode.tools.process import command_sandbox_enabled, run_shell
 
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
-
-
-def _decode(b: bytes) -> str:
-    """子进程输出解码：utf-8 优先，失败回落系统编码（Windows GBK）。"""
-    try:
-        return b.decode("utf-8")
-    except UnicodeDecodeError:
-        return b.decode(locale.getpreferredencoding(False), errors="replace")
 
 
 def render_tmpl(tmpl: str, payload: dict) -> str:
@@ -33,30 +26,15 @@ def render_tmpl(tmpl: str, payload: dict) -> str:
 
 
 async def run_command(
-    action: Action, payload: dict
+    action: Action, payload: dict, cwd: Path,
 ) -> tuple[int, str, str]:
     """shell 子进程执行 → (exit_code, stdout, stderr)；超时返回 (-1,...,""。"""
     cmd = render_tmpl(action.run, payload)
-    # shell 通道等价直接敲命令行——不经 argv 引号拼接，
-    # 内嵌引号（-c "..." 等）由 shell 自身规则处理
-    proc = await asyncio.create_subprocess_shell(
-        cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
     try:
-        out, err = await asyncio.wait_for(
-            proc.communicate(), timeout=action.timeout
-        )
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
+        result = await run_shell(cmd, cwd, action.timeout, isolated=command_sandbox_enabled())
+    except (asyncio.TimeoutError, TimeoutError):
         return -1, "", f"hook 命令超时（{action.timeout:g}s）"
-    return (
-        proc.returncode,
-        _decode(out),
-        _decode(err),
-    )
+    return result.exit_code, result.stdout, result.stderr
 
 
 async def run_http(action: Action, payload: dict) -> int:

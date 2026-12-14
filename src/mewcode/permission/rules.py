@@ -99,6 +99,9 @@ class RuleSet:
     def add_session(self, rule: Rule) -> None:
         self._tiers["session"].append(rule)
 
+    def clear_session(self) -> None:
+        self._tiers["session"].clear()
+
     def load_file(self, path: Path, source: str) -> list[str]:
         """加载一层规则文件；失败不 raise，收 warnings。"""
         warnings: list[str] = []

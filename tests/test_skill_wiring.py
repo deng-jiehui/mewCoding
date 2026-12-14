@@ -49,7 +49,7 @@ class Host:
     def show(self, text, level="info"):
         self.shown.append((level, text))
 
-    async def send_prompt(self, text):
+    async def send_prompt(self, text, *, turn=None):
         self.sent.append(text)
 
     def set_plan(self, on):
