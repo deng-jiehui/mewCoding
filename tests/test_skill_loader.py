@@ -166,6 +166,12 @@ class TestDirSkill:
 
 
 class TestScriptTool:
+    @pytest.fixture(autouse=True)
+    def disable_host_sandbox_for_script_io_tests(self, monkeypatch):
+        # These tests validate ScriptTool's JSON/stdin/stdout behavior, not the
+        # host-specific bubblewrap/Seatbelt installation or policy.
+        monkeypatch.setenv("MEWCODE_COMMAND_SANDBOX", "off")
+
     async def test_run_ok(self, tmp_path):
         script = tmp_path / "up.py"
         script.write_text(

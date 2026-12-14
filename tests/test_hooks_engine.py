@@ -147,9 +147,9 @@ class TestToolPre:
     async def test_deny_default_stderr(self, tmp_path):
         e, _, _ = _mk(tmp_path, _yaml([_rule(
             "tool_pre",
-            _cmd("import sys;sys.stderr.write('理由');sys.exit(2)"))]))
+            _cmd("import sys;sys.stderr.write('reason');sys.exit(2)"))]))
         deny = await e.tool_pre("run_command", {}, "x")
-        assert "理由" in deny
+        assert "reason" in deny
 
     async def test_timeout_is_allow(self, tmp_path):
         e, _, logs = _mk(tmp_path, _yaml([_rule(

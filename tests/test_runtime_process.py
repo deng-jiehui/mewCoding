@@ -12,6 +12,8 @@ from mewcode.runtime import RunContext, SessionContext
 from mewcode.runtime.process import ProcessManager, RunNotActiveError
 from mewcode.tools import RunCommandTool, ToolContext
 
+pytestmark = pytest.mark.integration
+
 
 def command(code):
     argv = [sys.executable, "-c", code]
@@ -23,7 +25,12 @@ SLEEP = command("import time; time.sleep(20)")
 
 @pytest.fixture
 def spawning(monkeypatch):
-    spawn = asyncio.create_subprocess_exec
+    # run_shell uses create_subprocess_shell on Windows and exec on POSIX.
+    spawn_name = (
+        "create_subprocess_shell" if os.name == "nt"
+        else "create_subprocess_exec"
+    )
+    spawn = getattr(asyncio, spawn_name)
     created = asyncio.Queue()
     release = asyncio.Event()
 
@@ -33,7 +40,7 @@ def spawning(monkeypatch):
         await release.wait()
         return proc
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", delayed)
+    monkeypatch.setattr(asyncio, spawn_name, delayed)
     return created, release
 
 

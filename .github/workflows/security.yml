@@ -1,0 +1,85 @@
+name: Security Audit
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+      - "feature/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-dependency-audit:
+    name: Python Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Create isolated audit environment
+        run: |
+          python -m venv .venv-audit
+          source .venv-audit/bin/activate
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,evaluation]"
+          python -m pip install pip-audit
+          pip-audit
+
+  desktop-dependency-audit:
+    name: Desktop Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Audit desktop dependencies
+        working-directory: desktop
+        run: npm audit --audit-level=high
+
+  security-success:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - python-dependency-audit
+      - desktop-dependency-audit
+    steps:
+      - name: Verify dependency audits
+        env:
+          PYTHON_AUDIT_RESULT: ${{ needs.python-dependency-audit.result }}
+          DESKTOP_AUDIT_RESULT: ${{ needs.desktop-dependency-audit.result }}
+        run: |
+          set -euo pipefail
+
+          for result in "$PYTHON_AUDIT_RESULT" "$DESKTOP_AUDIT_RESULT"; do
+            if [ "$result" != "success" ]; then
+              echo "::error::A dependency audit finished with status: $result"
+              exit 1
+            fi
+          done
+
+          echo "All dependency audits passed."
