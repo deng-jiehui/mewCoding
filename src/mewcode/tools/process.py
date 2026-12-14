@@ -150,19 +150,27 @@ async def _reap(start: asyncio.Task, output: asyncio.Task | None) -> None:
 async def run_shell(
     command: str, cwd: Path, timeout: float, *, isolated: bool,
 ) -> CommandOutput:
-    argv = ([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", command]
-            if os.name == "nt" else ["/bin/sh", "-c", command])
-    return await run_process(argv, cwd, timeout, isolated=isolated)
+    # Windows 的 cmd.exe /c 需要原始命令字符串。将它作为 create_subprocess_exec
+    # 的一个 argv 参数会被 CRT 风格转义，cmd.exe 会把内层引号解释成字面字符。
+    # create_subprocess_shell 会按平台规则构造 shell 命令行。
+    if os.name == "nt":
+        return await run_process(command, cwd, timeout, isolated=isolated)
+    return await run_process(["/bin/sh", "-c", command], cwd, timeout, isolated=isolated)
 
 
 async def run_process(
-    argv: list[str], cwd: Path, timeout: float, *, isolated: bool, data: bytes | None = None,
+    argv: list[str] | str, cwd: Path, timeout: float, *,
+    isolated: bool, data: bytes | None = None,
 ) -> CommandOutput:
     cwd = cwd.resolve()
     with TemporaryDirectory(prefix="mewcode-command-") as temp:
         scratch = Path(temp).resolve()
         env = {key: value for key, value in os.environ.items() if key in _ENV_KEYS}
         if isolated:
+            if isinstance(argv, str):
+                raise IsolationError(
+                    "本机缺少支持的命令隔离后端（macOS Seatbelt 或 Linux bubblewrap）"
+                )
             git_dir = _linked_git_dir(cwd)
             argv, shell_home = _isolated_command(argv, cwd, scratch, git_dir)
             if git_dir is not None:
@@ -173,12 +181,18 @@ async def run_process(
             env[key] = str(shell_home)
         options = ({"start_new_session": True} if os.name == "posix"
                    else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
-        start = asyncio.create_task(asyncio.create_subprocess_exec(
-            *argv, cwd=cwd, env=env,
+        process_options = dict(
+            cwd=cwd,
+            env=env,
             stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, **options,
-        ))
+            stderr=asyncio.subprocess.PIPE,
+            **options,
+        )
+        if isinstance(argv, str):
+            start = asyncio.create_task(asyncio.create_subprocess_shell(argv, **process_options))
+        else:
+            start = asyncio.create_task(asyncio.create_subprocess_exec(*argv, **process_options))
         output = None
         try:
             proc = await asyncio.shield(start)
