@@ -68,12 +68,12 @@ async def test_real_engine_in_execute(tmp_path, monkeypatch):
     # This test validates hook interception, not host sandbox availability.
     monkeypatch.setenv("MEWCODE_COMMAND_SANDBOX", "off")
     (tmp_path / "hooks.yaml").write_text(
-        "hooks:\\n"
-        "  - event: tool_pre\\n"
-        "    action:\\n"
-        "      type: command\\n"
-        "      run: exit 1\\n"
-        '      deny: "被 hook 拦"\\n',
+        "hooks:\n"
+        "  - event: tool_pre\n"
+        "    action:\n"
+        "      type: command\n"
+        "      run: exit 1\n"
+        '      deny: "被 hook 拦"\n',
         encoding="utf-8",
     )
     logs = []
