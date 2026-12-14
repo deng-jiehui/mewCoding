@@ -12,6 +12,8 @@ from mewcode.runtime import RunContext, SessionContext
 from mewcode.runtime.process import ProcessManager, RunNotActiveError
 from mewcode.tools import RunCommandTool, ToolContext
 
+pytestmark = pytest.mark.integration
+
 
 def command(code):
     argv = [sys.executable, "-c", code]
