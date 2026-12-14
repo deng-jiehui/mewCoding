@@ -20,7 +20,7 @@ from mewcode.permission.sandbox import check_path
 PermissionMode = Literal["strict", "default", "permissive"]
 
 # ask 通道：同步工厂返回单次 Future；UI 侧 set_result("y"|"a"|"p"|"n") 回传。
-# 取消竞态下由 UI 兜底给 pending future 送 "n"（DENY_ONCE），保证不泄漏。
+# 调用者取消时，取消会传给当前 Future，UI 随之关闭对应的弹窗。
 AskFn = Callable[[str, str], "asyncio.Future[str]"]
 
 

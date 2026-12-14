@@ -3,6 +3,7 @@
 from mewcode.subagent.model import AgentRole, parse_role, scan
 from mewcode.subagent.manager import BackgroundManager, TaskInfo
 from mewcode.subagent.runner import (
+    AgentRunResult,
     RunnerDeps,
     SubAgentHandle,
     launch_fork,
@@ -11,6 +12,7 @@ from mewcode.subagent.runner import (
 )
 
 __all__ = [
+    "AgentRunResult",
     "AgentRole",
     "parse_role",
     "scan",

@@ -192,8 +192,8 @@ class TestIsolationRole:
         note = await mgr.finalize(h.worktree)
         assert "保留" in note and str(h.worktree) in note
 
-    async def test_drive_appends_finalize_note(self, tmp_path, monkeypatch):
-        """manager._drive 完成后 finalize 结果进 result。"""
+    async def test_completed_task_appends_finalize_note(self, tmp_path, monkeypatch):
+        """后台任务完成后 finalize 结果进 result。"""
         fg = FakeGit()
         monkeypatch.setattr(wtgit, "_git", fg)
         mgr = WorktreeManager(tmp_path, WorktreeCfg())
@@ -206,3 +206,42 @@ class TestIsolationRole:
         await info.task
         assert info.status == "done"
         assert "已清理" in info.result
+
+
+@pytest.mark.parametrize("before_start", [True, False])
+async def test_cancelled_subagent_preserves_dirty_worktree(env, tmp_path, before_start):
+    import asyncio
+
+    manager, _, git = env
+    git.dirty = True
+    deps = _deps(tmp_path, manager)
+    started = asyncio.Event()
+
+    async def stream(*args, **kwargs):
+        started.set()
+        await asyncio.Future()
+        yield Done("x", {})
+
+    deps.provider.stream = stream
+    handle = await launch_role(_role(), "x", deps)
+    handle.worktree.mkdir(parents=True)
+    draft = handle.worktree / "draft"
+    draft.write_text("unfinished")
+    background = BackgroundManager()
+    info = background.spawn(handle, "role", "x")
+    if not before_start:
+        await started.wait()
+    await background.cancel_all()
+    assert info.status == "cancelled" and str(handle.worktree) in background.notices[0]
+    assert draft.read_text() == "unfinished"
+    assert not any(c[:2] == ("worktree", "remove") for c in git.calls)
+
+
+async def test_finalize_keeps_worktree_when_git_status_fails(tmp_path, monkeypatch):
+    async def git(cwd, *args):
+        assert args[0] == "status"
+        return 1, "", "status unavailable"
+
+    monkeypatch.setattr(wtgit, "_git", git)
+    note = await WorktreeManager(tmp_path).finalize(tmp_path / "draft")
+    assert "保留" in note and "draft" in note

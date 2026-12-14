@@ -125,7 +125,6 @@ async def serve(config: Config, warnings: list[str]) -> None:
     pending: dict[int, asyncio.Future[str]] = {}
     identifiers = count(1)
     turn: asyncio.Task | None = None
-    note_jobs: set[asyncio.Task] = set()
     needs_repair = False
 
     def ask_permission(name: str, detail: str) -> asyncio.Future[str]:
@@ -329,9 +328,7 @@ async def serve(config: Config, warnings: list[str]) -> None:
                 if enabled_hooks:
                     await enabled_hooks.fire("assistant_message", {"text": "".join(reply)})
                 if notes and not context.allow_read_only and notes.should_update(text):
-                    job = asyncio.create_task(update_notes(text, "".join(reply)))
-                    note_jobs.add(job)
-                    job.add_done_callback(note_jobs.discard)
+                    context.session.start_job(update_notes(text, "".join(reply)))
         except asyncio.CancelledError:
             reason = "cancelled"
         except Exception as error:
@@ -462,15 +459,17 @@ async def serve(config: Config, warnings: list[str]) -> None:
             if not turn.cancelling():
                 turn.cancel()
             await asyncio.gather(turn, return_exceptions=True)
-        for job in tuple(note_jobs):
-            job.cancel()
-        await asyncio.gather(*note_jobs, return_exceptions=True)
-        if hooks and hooks_started:
-            await hooks.fire("session_end", {})
-            await hooks.aclose()
-        await tasks.cancel_all()
-        if mcp is not None:
-            await mcp.aclose()
+        try:
+            if hooks and hooks_started:
+                await hooks.fire("session_end", {})
+                await hooks.aclose()
+        finally:
+            for future in tuple(pending.values()):
+                future.cancel()
+            await tasks.cancel_all()
+            await context.session.aclose()
+            if mcp is not None:
+                await mcp.aclose()
 
 
 async def run() -> None:

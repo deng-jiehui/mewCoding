@@ -12,11 +12,12 @@ import dataclasses
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Literal
 
 from mewcode.agent.events import (
     AgentDone,
     AgentError,
+    StopReason,
     TextOut,
     ToolCallStart,
     UsageOut,
@@ -125,6 +126,7 @@ def _sub_ctx(
     perm.rules = deps.rules  # 共享规则对象：用户 p 批准跨 agent 生效
     return ToolContext(
         cwd=root,
+        session=deps.parent_ctx.session,
         permission=perm,
         permission_ask=_wrap_ask(name, deps),
         allowed_tools=allowed,
@@ -159,9 +161,12 @@ async def launch_role(
                 "worktree 不可用（非 git 仓库或未初始化），"
                 "无法运行 isolation: worktree 角色"
             )
-        wt, err = await deps.worktree_mgr.ensure(
-            agent_name(uuid.uuid4().hex)
-        )
+        name = agent_name(uuid.uuid4().hex)
+        try:
+            wt, err = await deps.worktree_mgr.ensure(name)
+        except asyncio.CancelledError:
+            deps.emit(f"子 Agent 初始化中断，worktree 路径: {deps.worktree_mgr.path_for(name)}")
+            raise
         if wt is None:
             raise ValueError(f"worktree 创建失败: {err}")
 
@@ -271,8 +276,23 @@ def launch_fork(
     )
 
 
-async def run_once(handle: SubAgentHandle) -> tuple[str, dict]:
-    """跑到底归集：(终复文本, usage)。异常转文本不抛出。"""
+@dataclass(frozen=True)
+class AgentRunResult:
+    status: Literal["completed", "cancelled", "failed", "max_iterations", "unknown_tool"]
+    output: str
+    usage: dict[str, int]
+    error: str | None = None
+    stop_reason: StopReason | None = None
+
+    @property
+    def text(self) -> str:
+        return "\n".join(filter(None, (self.output, self.error))) or "(无输出)"
+
+
+async def run_once(handle: SubAgentHandle) -> AgentRunResult:
+    """前台、后台和接管共用同一执行与 worktree 收尾路径。"""
+    reason: StopReason = "error"
+    error = None
     usage: dict[str, int] = {"input": 0, "output": 0, "cache_read": 0}
     parts: list[str] = []
     loop = AgentLoop(
@@ -296,9 +316,23 @@ async def run_once(handle: SubAgentHandle) -> tuple[str, dict]:
                         u.get("cache_read_input_tokens") or 0
                     )
                 elif isinstance(ev, AgentError):
-                    return f"子 Agent 出错: {ev.message}", usage
+                    error = f"子 Agent 出错: {ev.message}"
                 elif isinstance(ev, AgentDone):
-                    break
-        except Exception as e:  # AC20：子 agent 崩溃不传染主流程
-            return f"子 Agent 异常: {e}", usage
-    return "".join(parts).strip() or "(无输出)", usage
+                    reason = ev.reason
+        except Exception as e:
+            error = f"子 Agent 异常: {e}"
+
+        status = reason if reason in (
+            "completed", "cancelled", "max_iterations", "unknown_tool"
+        ) else "failed"
+        if status != "completed" and not error:
+            error = f"子 Agent 停止（{reason}）"
+        output = "".join(parts).strip()
+        wt = handle.worktree
+        if wt is not None:
+            if status == "completed" and handle.deps.worktree_mgr is not None:
+                note = await handle.deps.worktree_mgr.finalize(wt)
+            else:
+                note = f"worktree 保留: {wt}"
+            output = f"{output}\n\n---\n{note}"
+        return AgentRunResult(status, output, usage, error, reason)

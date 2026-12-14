@@ -115,6 +115,9 @@ def _isolated_command(
 async def _terminate_tree(proc: asyncio.subprocess.Process) -> None:
     if os.name == "posix":
         try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            # shell 可能先退出，组内仍有不响应 SIGTERM 的子进程。
+            await asyncio.sleep(0.15)
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
@@ -132,6 +135,16 @@ async def _terminate_tree(proc: asyncio.subprocess.Process) -> None:
                 except ProcessLookupError:
                     pass
     await proc.wait()
+
+
+async def _reap(start: asyncio.Task, output: asyncio.Task | None) -> None:
+    try:
+        proc = await start
+    except OSError:
+        return  # 取消与启动失败同时发生，没有子进程需要清理。
+    if output is None:
+        output = asyncio.create_task(proc.communicate())
+    await asyncio.gather(_terminate_tree(proc), output)
 
 
 async def run_shell(
@@ -166,18 +179,27 @@ async def run_process(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, **options,
         ))
+        output = None
         try:
             proc = await asyncio.shield(start)
-        except asyncio.CancelledError:
-            proc = await start
-            await asyncio.gather(_terminate_tree(proc), proc.communicate())
-            raise
-        output = asyncio.create_task(proc.communicate(data))
-        try:
-            out, err = await asyncio.wait_for(asyncio.shield(output), timeout)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
-            await _terminate_tree(proc)
-            await output
+            output = asyncio.create_task(proc.communicate(data))
+            async with asyncio.timeout(timeout):
+                out, err = await asyncio.shield(output)
+            # 后台子进程可能已重定向输出，shell 正常返回也不代表进程组为空。
+            if os.name == "posix":
+                await _terminate_tree(proc)
+        except (TimeoutError, asyncio.CancelledError):
+            # 重复按 ESC 也必须等启动句柄返回、进程退出和管道排空。
+            cleanup = asyncio.create_task(_reap(start, output))
+            cancelled = False
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    cancelled = True
+            cleanup.result()
+            if cancelled:
+                raise asyncio.CancelledError
             raise
         return CommandOutput(
             proc.returncode, out.decode("utf-8", errors="replace"),

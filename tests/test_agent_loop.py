@@ -301,3 +301,100 @@ async def test_unknown_name_goes_serial_with_error():
     assert ends[0].result.is_error and "未知工具" in ends[0].result.content
     assert not ends[1].result.is_error
     assert evs[-1] == AgentDone("completed")  # 只一轮未知，streak 未达上限
+
+
+async def test_cancelled_error_propagates_from_tool():
+    with pytest.raises(asyncio.CancelledError):
+        await reg(HangTool()).execute(ctx(), "hang", {})
+
+
+async def test_cancel_provider_closes_stream_and_rerun_gets_new_id():
+    entered, closed = asyncio.Event(), asyncio.Event()
+
+    class Streaming(Provider):
+        async def stream(self, messages, **kwargs):
+            try:
+                entered.set()
+                await asyncio.Future()
+                yield Done("end_turn", {})
+            finally:
+                closed.set()
+
+    context = ctx()
+    task = asyncio.create_task(drive(AgentLoop(Streaming(), reg(), context), new_conv()))
+    await entered.wait()
+    first = context.run
+    task.cancel()
+    assert (await task)[-1] == AgentDone("cancelled")
+    assert closed.is_set() and first.state == "cancelled"
+    await drive(AgentLoop(FakeProvider([]), reg(), context), new_conv())
+    assert context.run.run_id != first.run_id and context.run.state == "completed"
+
+
+async def test_cancel_readonly_batch_joins_both_tools():
+    ready = asyncio.Event()
+    children = []
+
+    class Waiting(ReadT):
+        async def run(self, ctx, **kwargs):
+            children.append(asyncio.current_task())
+            if len(children) == 2:
+                ready.set()
+            await asyncio.Future()
+
+    conv = new_conv()
+    provider = FakeProvider([[call("a", "read_it"), call("b", "read_it"), Done("tool_use", {})]])
+    task = asyncio.create_task(drive(AgentLoop(provider, reg(Waiting()), ctx()), conv))
+    await ready.wait()
+    task.cancel()
+    assert (await task)[-1] == AgentDone("cancelled")
+    assert all(child.cancelled() for child in children)
+    assert [b.tool_use_id for b in conv.messages[-1].content] == ["a", "b"]
+
+
+async def test_taskgroup_unexpected_failure_cancels_sibling(monkeypatch):
+    started, cleaned = asyncio.Event(), asyncio.Event()
+    registry = reg(ReadT())
+
+    async def execute(ctx, name, args):
+        if args["x"] == 1:
+            await started.wait()
+            raise RuntimeError("broken registry")
+        try:
+            started.set()
+            await asyncio.Future()
+        finally:
+            cleaned.set()
+
+    monkeypatch.setattr(registry, "execute", execute)
+    provider = FakeProvider([[call("a", "read_it", x=1), call("b", "read_it", x=2), Done("tool_use", {})]])
+    with pytest.raises(ExceptionGroup, match="TaskGroup"):
+        await drive(AgentLoop(provider, registry, ctx()), new_conv())
+    assert cleaned.is_set()
+
+
+async def test_readonly_tool_error_does_not_cancel_sibling():
+    provider = FakeProvider([[call("a", "read_it", x="invalid"), call("b", "read_it", x=2), Done("tool_use", {})]])
+    events = await drive(AgentLoop(provider, reg(ReadT()), ctx()), new_conv())
+    results = [ev.result for ev in events if isinstance(ev, ToolCallEnd)]
+    assert results[0].is_error and results[1].content == "ok2"
+
+
+async def test_cancel_during_permission_request_closes_future(tmp_path):
+    from mewcode.permission.engine import PermissionEngine
+
+    pending = asyncio.get_running_loop().create_future()
+    requested = asyncio.Event()
+
+    def ask(name, detail):
+        requested.set()
+        return pending
+
+    context = ToolContext(tmp_path, permission=PermissionEngine(tmp_path), permission_ask=ask)
+    provider = FakeProvider([[call("a", "write_it"), Done("tool_use", {})]])
+    conv = new_conv()
+    task = asyncio.create_task(drive(AgentLoop(provider, reg(WriteT()), context), conv))
+    await asyncio.wait_for(requested.wait(), 2)
+    task.cancel()
+    assert (await task)[-1] == AgentDone("cancelled")
+    assert pending.cancelled() and conv.messages[-1].content[0].is_error

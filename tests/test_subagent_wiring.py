@@ -171,7 +171,7 @@ class TestSkillForkBase:
         deps.parent_conv.add("user", "上文")
         from mewcode.subagent.runner import run_once
         h = launch_fork("渲染后SOP", deps)
-        text, _ = await run_once(h)
-        assert "SOP结果" in text
+        result = await run_once(h)
+        assert "SOP结果" in result.output
         # 种子含父历史 + prompt 注入在 assistant 回复之前
         assert h.conv.messages[1].content == "渲染后SOP"

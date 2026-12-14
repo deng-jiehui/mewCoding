@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 
 from mewcode.providers.sse import iter_sse
+from mewcode.runtime import SessionJobs
 
 # MCP 协议基线版本（spec §3.2：发基线，采用 server 返回的版本）
 PROTOCOL_VERSION = "2025-03-26"
@@ -70,6 +71,7 @@ class Transport(ABC):
 
     def __init__(self) -> None:
         self.pending = PendingMap()
+        self._replies = SessionJobs()
         self._closed = False
 
     async def start(self) -> "Transport":
@@ -120,12 +122,12 @@ class Transport(ABC):
 
     def _dispatch(self, msg: dict) -> None:
         """入站消息路由：响应按 id 配对；server 请求回 -32601；通知忽略。"""
-        if not isinstance(msg, dict):
+        if self._closed or not isinstance(msg, dict):
             return
         mid = msg.get("id")
         if "method" in msg:
             if mid is not None:  # server→client 请求：不支持，回错误防其挂起
-                asyncio.ensure_future(
+                self._replies.start_job(
                     self._send(
                         {
                             "jsonrpc": "2.0",
@@ -170,7 +172,7 @@ class StdioTransport(Transport):
         self._stderr_buf: deque[str] = deque(maxlen=self._STDERR_MAX)
 
     async def start(self) -> "StdioTransport":
-        self._proc = await asyncio.create_subprocess_exec(
+        start = asyncio.create_task(asyncio.create_subprocess_exec(
             self._command,
             *self._args,
             stdin=asyncio.subprocess.PIPE,
@@ -180,7 +182,13 @@ class StdioTransport(Transport):
                     if key in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "COMSPEC",
                                "PATHEXT", "TEMP", "TMP", "TMPDIR")}, **self._env_extra},
             cwd=self._cwd,
-        )
+        ))
+        try:
+            self._proc = await asyncio.shield(start)
+        except asyncio.CancelledError:
+            self._proc = await start
+            await self.aclose()
+            raise
         self._tasks = [
             asyncio.create_task(self._stdout_loop()),
             asyncio.create_task(self._stderr_loop()),
@@ -211,7 +219,7 @@ class StdioTransport(Transport):
                     self._dispatch(json.loads(line))
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue  # 杂散非 JSON / 非 UTF-8 行跳过，一行坏数据不打死会话
-        except (asyncio.CancelledError, RuntimeError):
+        except RuntimeError:
             pass
         finally:
             # EOF/进程退出：pending 兜底，等待方拿异常而不是悬挂
@@ -224,27 +232,34 @@ class StdioTransport(Transport):
                 self._stderr_buf.append(
                     raw.decode("utf-8", errors="replace").rstrip()
                 )
-        except (asyncio.CancelledError, RuntimeError):
+        except RuntimeError:
             pass
 
     async def aclose(self) -> None:
         if self._closed:
             return
         self._closed = True
-        for t in self._tasks:
-            t.cancel()
         self.pending.fail_all(McpError("transport closed"))
+        await self._replies.aclose()
+        for reader in self._tasks:
+            reader.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
         proc = self._proc
-        if proc is not None and proc.returncode is None:
+        if proc is None:
+            return
+        if proc.returncode is None:
             try:
                 proc.terminate()
             except ProcessLookupError:
                 pass
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=5)
-            except (asyncio.TimeoutError, TimeoutError):
+        # reader 已退出，由 communicate 排空剩余输出，避免满管道阻塞 wait。
+        drain = asyncio.create_task(proc.communicate())
+        try:
+            await asyncio.wait_for(asyncio.shield(drain), timeout=5)
+        except TimeoutError:
+            if proc.returncode is None:
                 proc.kill()
-                await proc.wait()
+            await drain
 
 
 class HttpTransport(Transport):
@@ -303,5 +318,6 @@ class HttpTransport(Transport):
             return
         self._closed = True
         self.pending.fail_all(McpError("transport closed"))
+        await self._replies.aclose()
         if self._owns_client:
             await self._client.aclose()

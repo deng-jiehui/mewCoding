@@ -13,12 +13,22 @@ from pathlib import Path
 
 async def _git(cwd: Path, *args: str) -> tuple[int, str, str]:
     """`git -C cwd args` → (exit, stdout, stderr)。"""
-    proc = await asyncio.create_subprocess_exec(
-        "git", "-C", str(cwd), *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    out_b, err_b = await proc.communicate()
+    async def execute():
+        proc = await asyncio.create_subprocess_exec(
+            "git", "-C", str(cwd), *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await proc.communicate()
+        return proc.returncode, out, err
+
+    # 写 Git 元数据的命令完成后才能释放 worktree 锁。
+    task = asyncio.create_task(execute())
+    try:
+        code, out_b, err_b = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
     def dec(b: bytes) -> str:
         try:
@@ -27,7 +37,7 @@ async def _git(cwd: Path, *args: str) -> tuple[int, str, str]:
             return b.decode(locale.getpreferredencoding(False),
                             errors="replace")
 
-    return proc.returncode or 0, dec(out_b).strip(), dec(err_b).strip()
+    return code, dec(out_b).strip(), dec(err_b).strip()
 
 
 async def repo_root(cwd: Path) -> Path | None:

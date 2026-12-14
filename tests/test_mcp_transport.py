@@ -211,3 +211,38 @@ class TestHttpTransport:
         with pytest.raises(httpx.HTTPStatusError):
             await t.request("initialize")
         await t.aclose()
+
+
+async def test_mcp_close_joins_readers_and_resolves_pending():
+    transport = await _stdio()
+    readers = tuple(transport._tasks)
+    _, pending = transport.pending.new()
+    await transport.aclose()
+    assert len(readers) == 2 and all(reader.done() for reader in readers)
+    assert transport._proc.returncode is not None
+    with pytest.raises(McpError):
+        await pending
+    await transport.aclose()
+
+
+async def test_cancel_request_preserves_session_readers():
+    transport = await _stdio()
+    started = asyncio.Event()
+    send = transport._send
+
+    async def stalled(msg):
+        started.set()
+        await asyncio.Future()
+
+    try:
+        transport._send = stalled
+        request = asyncio.create_task(transport.request("initialize"))
+        await started.wait()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert not transport.pending._pending and all(not t.done() for t in transport._tasks)
+        transport._send = send
+        assert (await transport.request("initialize"))["serverInfo"]["name"] == "echo-mcp"
+    finally:
+        await transport.aclose()

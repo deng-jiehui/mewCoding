@@ -161,5 +161,4 @@ class SkillManager:
             seed=align_seed(list(self._conv.messages), stub.history),
             allowed=frozenset(allowed),
         )
-        text, _ = await run_once(handle)
-        return text
+        return (await run_once(handle)).text

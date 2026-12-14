@@ -35,14 +35,17 @@ async def run_once(config, provider, registry, permission, prompt, *, plan, allo
         verification_commands=config.verification_commands,
         verification_trusted=trusted,
     )
-    async for event in loop.run(
-        conv,
-        system=build_system(config, extra_modules=instructions, env=build_env_block(cwd, config)),
-        tools=registry.specs(read_only_only=plan),
-    ):
-        payload = asdict(event)
-        kind = "done" if isinstance(event, AgentDone) else type(event).__name__
-        print(json.dumps({"kind": kind, **payload}, ensure_ascii=True), flush=True)
-        if isinstance(event, AgentDone):
-            return 0 if event.reason == "completed" else 130 if event.reason == "cancelled" else 1
-    return 1
+    try:
+        async for event in loop.run(
+            conv,
+            system=build_system(config, extra_modules=instructions, env=build_env_block(cwd, config)),
+            tools=registry.specs(read_only_only=plan),
+        ):
+            payload = asdict(event)
+            kind = "done" if isinstance(event, AgentDone) else type(event).__name__
+            print(json.dumps({"kind": kind, **payload}, ensure_ascii=True), flush=True)
+            if isinstance(event, AgentDone):
+                return 0 if event.reason == "completed" else 130 if event.reason == "cancelled" else 1
+        return 1
+    finally:
+        await context.session.aclose()

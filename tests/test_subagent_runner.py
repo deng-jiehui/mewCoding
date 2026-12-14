@@ -93,9 +93,9 @@ class TestLaunchRole:
                                              "output_tokens": 3})],
         ])
         h = await launch_role(_role(), "看结构", deps)
-        text, usage = await run_once(h)
-        assert "探索完成" in text
-        assert usage["input"] == 5 and usage["output"] == 3
+        result = await run_once(h)
+        assert result.status == "completed" and "探索完成" in result.output
+        assert result.usage["input"] == 5 and result.usage["output"] == 3
 
     async def test_agent_skill_excluded(self, tmp_path):
         prov = FakeProvider()
@@ -157,8 +157,8 @@ class TestLaunchRole:
         deps, *_ = _deps(tmp_path, scripts=[[RuntimeError("boom")]])
         deps.provider = FakeProvider([[RuntimeError("boom")]])
         h = await launch_role(_role(), "x", deps)
-        text, _ = await run_once(h)
-        assert "异常" in text or "出错" in text  # AC20：不抛出
+        result = await run_once(h)
+        assert result.status == "failed" and "boom" in result.error
 
 
 class TestLaunchFork:
@@ -213,3 +213,27 @@ class TestLaunchFork:
             isinstance(last.content, list)
             and any(isinstance(b, ToolUseBlock) for b in last.content)
         )
+
+
+@pytest.mark.parametrize("reason", ["unknown_tool", "max_iterations", "cancelled", "error", "truncated"])
+async def test_result_preserves_stop_reason(tmp_path, reason):
+    import asyncio
+    from mewcode.errors import ProviderError
+
+    calls = [ToolCallDone("call", "missing", {}), Done("tool_use", {})]
+    scripts = {
+        "unknown_tool": [calls, calls],
+        "max_iterations": [calls],
+        "cancelled": [[asyncio.CancelledError()]],
+        "error": [[ProviderError("unavailable")]],
+        "truncated": [[TextDelta("partial"), Done("length", {})]],
+    }
+    deps, *_ = _deps(tmp_path, scripts=scripts[reason])
+    handle = await launch_role(_role(), "x", deps)
+    if reason == "max_iterations":
+        handle.max_iterations = 1
+    result = await run_once(handle)
+    assert result.stop_reason == reason
+    assert result.status == ("failed" if reason in ("error", "truncated") else reason)
+    if reason == "truncated":
+        assert result.output == "partial"

@@ -6,6 +6,7 @@ import asyncio
 
 from pydantic import BaseModel, Field
 
+from mewcode.runtime.process import RunNotActiveError
 from mewcode.tools.base import Tool, ToolContext, ToolResult
 from mewcode.tools.process import IsolationError, command_sandbox_enabled, run_shell
 
@@ -44,10 +45,16 @@ class RunCommandTool(Tool):
         self, ctx: ToolContext, command: str, timeout: int = 60
     ) -> ToolResult:
         try:
-            output = await run_shell(command, ctx.cwd, timeout, isolated=self._isolated)
+            if ctx.run is None:  # 独立调用工具时，调用者直接等待进程清理。
+                output = await run_shell(command, ctx.cwd, timeout, isolated=self._isolated)
+            else:
+                output = await ctx.run.session.process_manager.run(
+                    run_id=ctx.run.run_id, command=command, cwd=ctx.cwd,
+                    timeout=timeout, isolated=self._isolated,
+                )
         except (asyncio.TimeoutError, TimeoutError):
             return ToolResult(f"命令执行超时（{timeout}s），已终止", is_error=True, executed=True)
-        except (IsolationError, OSError) as error:
+        except (RunNotActiveError, IsolationError, OSError) as error:
             return ToolResult(f"无法启动命令：{error}", is_error=True)
 
         if self._isolated and output.exit_code != 0 and output.stderr.startswith(("bwrap:", "sandbox-exec:")):

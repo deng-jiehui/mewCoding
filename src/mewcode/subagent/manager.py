@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -25,7 +26,7 @@ class TaskInfo:
     name: str                    # 角色名或 "fork"
     kind: str                    # role|fork|hook|skill
     title: str                   # 首行摘要
-    status: str = "running"      # running|done|failed|cancelled
+    status: str = "running"      # running|cancelling|done|failed|cancelled
     handle: "SubAgentHandle | None" = None   # 复活载体（send_message）
     result: "str | None" = None
     usage: dict = field(default_factory=dict)
@@ -33,6 +34,7 @@ class TaskInfo:
     started: float = field(default_factory=time.monotonic)
     finished: "float | None" = None
     error: "str | None" = None
+    stop_reason: str | None = None
 
     @property
     def tool_count(self) -> int:
@@ -46,6 +48,7 @@ def _notification(info: TaskInfo) -> str:
         f"task_id: {info.id}\n"
         f"name: {info.name}\n"
         f"status: {info.status}\n"
+        f"stop_reason: {info.stop_reason or info.status}\n"
         f"result: {body}\n"
         "</task-notification>"
     )
@@ -65,17 +68,7 @@ class BackgroundManager:
         self, handle: SubAgentHandle, kind: str, title: str
     ) -> TaskInfo:
         """注册一条后台任务并开跑。返回立即，结果经 notices 回流。"""
-        self._seq += 1
-        info = TaskInfo(
-            id=f"t{self._seq}", name=handle.name, kind=kind,
-            title=title.splitlines()[0][:60] if title else "",
-            handle=handle,
-        )
-        self._tasks[info.id] = info
-        info.task = asyncio.create_task(self._drive(info))
-        if handle.ctx.turn is not None:
-            handle.ctx.turn.track(info.task)
-        return info
+        return self.adopt(asyncio.create_task(run_once(handle)), handle, kind, title)
 
     def adopt(
         self, task: "asyncio.Task", handle: SubAgentHandle,
@@ -89,46 +82,31 @@ class BackgroundManager:
             handle=handle,
         )
         self._tasks[info.id] = info
-        info.task = task
-        task.add_done_callback(lambda _t, i=info: self._finish(i))
-        if handle.ctx.turn is not None:
-            handle.ctx.turn.track(task)
+        self._watch(info, task, handle.ctx.turn)
         return info
 
-    async def _drive(self, info: TaskInfo) -> None:
-        """spawn 路径的执行体：run_once → finalize → 落表 → notification。"""
-        try:
-            text, usage = await run_once(info.handle)
-            # isolation: worktree 按需清理（clean 自动删、dirty 保留+路径）
-            if info.handle and info.handle.worktree is not None:
-                mgr = info.handle.deps.worktree_mgr
-                if mgr is not None:
-                    note = await mgr.finalize(info.handle.worktree)
-                    text = f"{text}\n\n---\n{note}"
-            info.result = text
-            info.usage = usage
-            info.status = "done"
-        except asyncio.CancelledError:
-            info.status = "cancelled"
-            raise
-        except Exception as e:
-            info.status = "failed"
-            info.error = str(e)
-        finally:
-            info.finished = time.monotonic()
-        self.notices.append(_notification(info))
+    def _watch(self, info: TaskInfo, task: asyncio.Task, turn: TurnState | None) -> None:
+        info.task = task
+        task.add_done_callback(lambda done: self._finish(info, done))
+        if turn is not None:
+            turn.track(task)
 
-    def _finish(self, info: TaskInfo) -> None:
-        """adopt 路径的完成回调：task 已结束，结果已在 task.result()。"""
+    def _finish(self, info: TaskInfo, task: asyncio.Task) -> None:
+        """仅在任务真正结束后发布一次终态，包括尚未起跑就被取消的任务。"""
         info.finished = time.monotonic()
         try:
-            text, usage = info.task.result()
-            info.result, info.usage, info.status = text, usage, "done"
+            result = task.result()
+            info.result, info.usage, info.error = result.text, result.usage, result.error
+            info.stop_reason = result.stop_reason
+            info.status = {"completed": "done", "cancelled": "cancelled"}.get(result.status, "failed")
         except asyncio.CancelledError:
-            info.status = "cancelled"
+            info.status = info.stop_reason = "cancelled"
+            info.error = "任务已取消"
         except Exception as e:
             info.status = "failed"
             info.error = str(e)
+        if info.result is None and info.handle and info.handle.worktree:
+            info.error = f"{info.error}，worktree 保留: {info.handle.worktree}"
         self.notices.append(_notification(info))
 
     # ---- 查询 ----
@@ -154,12 +132,14 @@ class BackgroundManager:
         info = self._tasks.get(task_id)
         if info is None:
             return f"未知任务 {task_id}"
+        if info.status == "cancelling":
+            return f"任务 {task_id} 正在取消"
         if info.status != "running":
             return f"任务 {task_id} 已结束（{info.status}）"
-        if info.task:
-            info.task.cancel()
-        info.status = "cancelled"
-        return f"任务 {task_id} 已取消"
+        if info.task and info.task.cancel():
+            info.status = "cancelling"
+            return f"任务 {task_id} 正在取消"
+        return f"任务 {task_id} 已结束"
 
     async def send_message(self, ref: str, message: str, *, turn: TurnState | None = None) -> tuple[bool, str]:
         """给存活任务追加新任务并重跑（AC15）。返回 (ok, 说明)。"""
@@ -168,7 +148,7 @@ class BackgroundManager:
             return False, f"未找到任务 {ref}"
         if info.handle is None:
             return False, f"任务 {ref} 无可复活句柄"
-        if info.status == "running":
+        if info.status in ("running", "cancelling"):
             return False, f"任务 {ref} 仍在运行，不能追加消息"
         if info.status == "cancelled":
             return False, f"任务 {ref} 已终止"
@@ -177,18 +157,18 @@ class BackgroundManager:
         info.handle.ctx.turn = turn
         info.status = "running"
         info.finished = None
-        info.task = asyncio.create_task(self._drive(info))
-        if turn is not None:
-            turn.track(info.task)
+        info.started = time.monotonic()
+        info.result = info.stop_reason = info.error = None
+        info.usage = {}
+        self._watch(info, asyncio.create_task(run_once(info.handle)), turn)
         return True, f"任务 {ref} 已接管新任务，重新运行中"
 
     async def cancel_all(self, timeout: float = 2.0) -> None:
-        """session 收尾：取消全部 running 任务并短暂等待。"""
-        running = [
-            t.task for t in self._tasks.values()
-            if t.status == "running" and t.task
-        ]
-        for t in running:
-            t.cancel()
+        running = {t.task: t.id for t in self._tasks.values() if t.task and not t.task.done()}
+        for task_id in running.values():
+            self.stop(task_id)
         if running:
-            await asyncio.wait(running, timeout=timeout)
+            _, pending = await asyncio.wait(running, timeout=timeout)
+            if pending:
+                ids = ", ".join(running[task] for task in pending)
+                logging.getLogger(__name__).warning("后台任务仍在清理: %s", ids)

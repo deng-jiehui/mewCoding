@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 
 from mewcode.providers.base import ToolSpec
+from mewcode.runtime import RunContext, SessionContext
 
 if TYPE_CHECKING:
     from mewcode.turn import TurnState
@@ -60,6 +61,8 @@ class ToolContext:
     worktree: "Path | None" = None
     worktree_root: "Path | None" = None
     turn: "TurnState | None" = None
+    session: SessionContext = field(default_factory=SessionContext)
+    run: RunContext | None = None
 
 
 class Tool(ABC):
@@ -89,7 +92,7 @@ class Tool(ABC):
         return None if v is None else str(v)
 
     # ---- 行为字段 ----
-    timeout: float = 60.0                 # registry.execute 的硬超时（秒）
+    timeout: float | None = 60.0                 # registry.execute 的硬超时（秒）
 
     @property
     def parameters(self) -> dict:

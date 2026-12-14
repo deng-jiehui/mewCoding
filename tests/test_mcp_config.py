@@ -186,3 +186,26 @@ class TestConnectAll:
         )
         await m.aclose()
         assert closed
+
+
+async def test_cancel_handshake_closes_new_and_connected_transports():
+    import asyncio
+    from mewcode.mcp.config import ServerConfig
+
+    connecting = asyncio.Event()
+
+    class Waiting(_FakeTransport):
+        async def _send(self, msg):
+            connecting.set()
+            await asyncio.Future()
+
+    transports = {"ready": _FakeTransport(), "waiting": Waiting()}
+    servers = {key: ServerConfig(key, "stdio", command="x") for key in transports}
+    task = asyncio.create_task(connect_all(
+        servers, ToolRegistry(), transport_factory=lambda cfg: transports[cfg.name],
+    ))
+    await asyncio.wait_for(connecting.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert all(t._closed and not t.pending._pending for t in transports.values())

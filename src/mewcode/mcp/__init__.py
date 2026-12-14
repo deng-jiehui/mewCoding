@@ -6,6 +6,7 @@ aclose 统一清理（子进程终止、HTTP 连接池关闭、pending 兜底）
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -92,6 +93,9 @@ async def connect_all(
             await t.start()
             await session.initialize()
             infos = await session.list_tools()
+        except asyncio.CancelledError:
+            await asyncio.gather(t.aclose(), m.aclose(), return_exceptions=True)
+            raise
         except Exception as e:  # noqa: BLE001 —— 隔离单 server 故障
             tail = getattr(t, "stderr_tail", lambda n=5: [])(3)
             extra = f"；stderr: {' | '.join(tail)}" if tail else ""

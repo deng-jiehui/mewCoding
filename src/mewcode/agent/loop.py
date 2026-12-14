@@ -39,6 +39,7 @@ from mewcode.providers.base import (
 from mewcode.sysprompt.reminders import ReminderPolicy
 from mewcode.tools.base import ToolContext, ToolResult
 from mewcode.tools.registry import ToolRegistry
+from mewcode.runtime import RunContext
 from mewcode.turn import TurnState
 
 if TYPE_CHECKING:
@@ -95,20 +96,27 @@ class AgentLoop:
         system: "str | list[SystemBlock]",
         tools: list[ToolSpec],
     ) -> AsyncIterator[AgentEvent]:
-        turn = self._ctx.turn
-        if turn is None and not self._ctx.subagent_kind:
-            turn = self._ctx.turn = TurnState()
-        owns_turn = turn is not None and not self._ctx.subagent_kind
+        if self._ctx.turn is None and not self._ctx.subagent_kind:
+            self._ctx.turn = TurnState()
+        run = self._ctx.run = RunContext(self._ctx.session, self._ctx.cwd)
+        await run.start()
+        reason: StopReason = "cancelled"
         try:
             async with aclosing(self._run_steps(conv, system=system, tools=tools)) as steps:
                 async for event in steps:
-                    if owns_turn and isinstance(event, AgentDone) and event.reason != "completed":
-                        await turn.cancel_delegates()
+                    if isinstance(event, AgentDone):
+                        reason = event.reason
+                        break
                     yield event
         except asyncio.CancelledError:
-            if owns_turn:
-                await turn.cancel_delegates()
-            yield AgentDone("cancelled")
+            reason = "cancelled"
+        except Exception:
+            reason = "error"
+            raise
+        finally:
+            await run.finish(reason)
+        # 终态发布前完成回收，即使调用方收到 AgentDone 就停止迭代。
+        yield AgentDone(reason)
 
     async def _run_steps(
         self, conv: Conversation, *, system: str | list[SystemBlock], tools: list[ToolSpec],
@@ -141,11 +149,11 @@ class AgentLoop:
             while True:
                 collector = StreamCollector()
                 try:
-                    async for ev in self._provider.stream(
-                        msgs, system=system, tools=tools
-                    ):
-                        if out := collector.feed(ev):
-                            yield out
+                    stream = self._provider.stream(msgs, system=system, tools=tools)
+                    async with aclosing(stream):
+                        async for ev in stream:
+                            if out := collector.feed(ev):
+                                yield out
                     break
                 except ProviderError as e:
                     if (
@@ -269,7 +277,7 @@ class AgentLoop:
             yield VerificationOut(command, status, result.exit_code, result.content, str(workspace))
 
     async def _execute(self, calls) -> AsyncIterator[AgentEvent]:
-        """按调用序分批执行：连续 read_only 段 gather，非只读串行。
+        """按调用序分批执行：连续 read_only 段 TaskGroup，非只读串行。
 
         is_read_only 对未知工具返回 False，未知名自动归入串行段，
         registry.execute 统一回灌"未知工具"错误。
@@ -284,11 +292,13 @@ class AgentLoop:
                 seg = calls[i:j]
                 for c in seg:
                     yield ToolCallStart(c.id, c.name, c.input)
-                rs = await asyncio.gather(
-                    *(self._reg.execute(self._ctx, c.name, c.input or {}) for c in seg)
-                )
-                for c, r in zip(seg, rs):
-                    yield ToolCallEnd(c.id, c.name, r)
+                async with asyncio.TaskGroup() as group:
+                    jobs = [
+                        group.create_task(self._reg.execute(self._ctx, c.name, c.input or {}))
+                        for c in seg
+                    ]
+                for c, job in zip(seg, jobs):
+                    yield ToolCallEnd(c.id, c.name, job.result())
                 i = j
             else:
                 c = calls[i]

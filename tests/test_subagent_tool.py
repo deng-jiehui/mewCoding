@@ -204,7 +204,7 @@ class TestManagerAndTaskTools:
         mgr, _, ctx, agent = _env(tmp_path, delay=1.0)
         await agent.run(ctx, "x")
         r = await TaskStopTool(mgr).run(ctx, "t1")
-        assert "已取消" in r.content
+        assert "正在取消" in r.content
         await asyncio.sleep(0.05)
         assert mgr._tasks["t1"].status == "cancelled"
 
@@ -241,6 +241,86 @@ class TestManagerAndTaskTools:
         deps.provider = FakeProvider([[RuntimeError("炸")]])
         await agent.run(ctx, "x")
         await mgr._tasks["t1"].task
-        assert mgr._tasks["t1"].status == "done"  # run_once 内部隔离 → done
-        # run_once 把异常转文本，所以走 done+错误文本
+        assert mgr._tasks["t1"].status == "failed"
+        assert "status: failed" in mgr.notices[0]
         assert "异常" in mgr._tasks["t1"].result
+
+
+async def test_foreground_cancel_before_adopt_joins_child(tmp_path, monkeypatch):
+    manager, _, ctx, agent = _env(tmp_path, delay=10)
+    started = asyncio.Event()
+    children = []
+
+    async def wait(context, task, timeout):
+        children.append(task)
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(agent, "_wait_foreground", wait)
+    parent = asyncio.create_task(agent.run(ctx, "go", subagent_type="explore"))
+    await started.wait()
+    parent.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await parent
+    assert children[0].done() and not manager.list()
+
+
+async def test_stop_waits_for_cleanup_and_reports_pending(tmp_path, monkeypatch, caplog):
+    manager, deps, ctx, agent = _env(tmp_path)
+    ready, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def stream(*args, **kwargs):
+        try:
+            ready.set()
+            await asyncio.Future()
+            yield Done("x", {})
+        finally:
+            cleaning.set()
+            await release.wait()
+
+    monkeypatch.setattr(deps.provider, "stream", stream)
+    await agent.run(ctx, "go")
+    await ready.wait()
+    info = manager.get("t1")
+    manager.stop(info.id)
+    await cleaning.wait()
+    try:
+        assert info.status == "cancelling" and not info.task.done()
+        assert not (await manager.send_message(info.id, "again"))[0]
+        await manager.cancel_all(timeout=0)
+        assert info.id in caplog.text and info.status == "cancelling"
+    finally:
+        release.set()
+        await asyncio.gather(info.task, return_exceptions=True)
+    assert info.status == "cancelled" and len(manager.notices) == 1
+
+
+async def test_cancel_parent_wait_does_not_cancel_adopted_child(tmp_path):
+    from mewcode.turn import TurnState
+
+    manager, _, ctx, agent = _env(tmp_path, delay=10)
+    ctx.turn = TurnState()
+    await agent.run(ctx, "go", subagent_type="explore", timeout=0)
+    child = manager.get("t1").task
+    waiter = asyncio.create_task(ctx.turn.wait_for_delegates())
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert not child.done() and not child.cancelling()
+    await manager.cancel_all()
+    assert child.done() and manager.get("t1").status == "cancelled"
+
+
+async def test_failed_adoption_joins_foreground_child(tmp_path, monkeypatch):
+    manager, _, ctx, agent = _env(tmp_path, delay=10)
+    children = []
+
+    def reject(task, *args):
+        children.append(task)
+        raise RuntimeError("adoption failed")
+
+    monkeypatch.setattr(manager, "adopt", reject)
+    with pytest.raises(RuntimeError, match="adoption failed"):
+        await agent.run(ctx, "go", subagent_type="explore", timeout=0)
+    assert children[0].done() and not manager.list()

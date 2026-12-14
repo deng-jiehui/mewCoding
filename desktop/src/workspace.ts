@@ -16,7 +16,7 @@ interface Controls {
 const permissionNames: Record<ToolMode, string> = {
   agent: '执行 · 按需确认', plan: '只读', full: '完全访问', strict: '严格规则',
 };
-const taskStatus: Record<string, string> = { running: '进行中', done: '已完成', failed: '失败', cancelled: '已取消' };
+const taskStatus: Record<string, string> = { running: '进行中', cancelling: '正在取消', done: '已完成', failed: '失败', cancelled: '已取消' };
 
 function textElement(tag: 'h3' | 'p' | 'pre', text: string) {
   const element = document.createElement(tag);
@@ -177,6 +177,10 @@ export function installWorkspacePanel(controls: Controls) {
         const section = card(`${task.name} · ${taskStatus[task.status] ?? task.status}`, [task.title]);
         if (task.result) section.append(textElement('pre', task.result));
         if (Object.keys(task.usage).length) section.append(textElement('p', Object.entries(task.usage).map(([name, total]) => `${name} ${total}`).join(' · ')));
+        if (task.status === 'cancelling' || task.status === 'cancelled') {
+          content.append(section);
+          continue;
+        }
         const live = task.status === 'running';
         actions(section, button(live ? '停止任务' : '追加指令', async () => {
           if (live) await api.request({ operation: 'task-stop', args: { id: task.id } });
@@ -186,7 +190,7 @@ export function installWorkspacePanel(controls: Controls) {
             await api.request({ operation: 'task-send', args: { id: task.id, text } });
           }
           await refresh();
-        }, (!live && (running || task.status === 'cancelled' || controls.mode() === 'plan' || controls.mode() === 'strict'))));
+        }, (!live && (running || controls.mode() === 'plan' || controls.mode() === 'strict'))));
         content.append(section);
       }
     }

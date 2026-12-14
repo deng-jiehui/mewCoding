@@ -25,7 +25,7 @@ from mewcode.tools.base import Tool, ToolContext, ToolResult
 if TYPE_CHECKING:
     from mewcode.subagent.model import AgentRole
 
-_DEFAULT_TIMEOUT = 120.0  # AC10：前台等待上限
+_DEFAULT_TIMEOUT = 120  # 前台转后台的默认等待秒数
 
 
 class _AgentParams(BaseModel):
@@ -38,7 +38,7 @@ class _AgentParams(BaseModel):
         default=False, description="立即后台执行，不等待结果",
     )
     timeout: int = Field(
-        default=120, description="前台等待秒数，超时自动转后台",
+        default=_DEFAULT_TIMEOUT, description="前台等待秒数，超时自动转后台",
     )
 
 
@@ -69,6 +69,8 @@ class AgentTool(Tool):
     is_system_tool = True
     sandbox_path_param = None
     params_model = _AgentParams
+    # 前台等待时限由 _wait_foreground 控制，避免 registry 的默认 60 秒抢先取消。
+    timeout = None
 
     def __init__(
         self,
@@ -86,7 +88,7 @@ class AgentTool(Tool):
         prompt: str,
         subagent_type: str | None = None,
         run_in_background: bool = False,
-        timeout: int = 120,
+        timeout: int = _DEFAULT_TIMEOUT,
     ) -> ToolResult:
         # 嵌套拦截：QuerySource（ctx 标记）+ boilerplate 兜底（AC5/AC19）
         if ctx.subagent_kind == "fork" or ctx.fork_marker:
@@ -121,17 +123,14 @@ class AgentTool(Tool):
                 f"未知 subagent_type: {subagent_type}。可用: {avail}",
                 is_error=True,
             )
+        if run_in_background and not self._deps.config.enable_subagent_background:
+            return ToolResult("后台执行被禁用（enable_subagent_background=false）", is_error=True)
         try:
             h = await launch_role(role, prompt, self._deps)
         except ValueError as e:
             return ToolResult(str(e), is_error=True)
 
         if run_in_background:
-            if not self._deps.config.enable_subagent_background:
-                return ToolResult(
-                    "后台执行被禁用（enable_subagent_background=false）",
-                    is_error=True,
-                )
             info = self._mgr.spawn(h, "role", prompt)
             return ToolResult(
                 json.dumps(
@@ -140,18 +139,22 @@ class AgentTool(Tool):
                 )
             )
 
-        # 前台：wait_for 超时/ESC → 转后台
+        # 前台等待超时或 ESC → 同步移交给后台管理器
         task = asyncio.create_task(run_once(h))
         try:
             outcome = await self._wait_foreground(ctx, task, float(timeout))
-        except asyncio.CancelledError:
+            if outcome == "done":
+                result = task.result()
+                return ToolResult(
+                    result.text + _usage_line(result.usage), is_error=result.status != "completed",
+                )
+            info = self._mgr.adopt(task, h, "role", prompt)
+        except (asyncio.CancelledError, Exception):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            if h.worktree is not None:
+                self._deps.emit(f"子 Agent 已中断，worktree: {h.worktree}")
             raise
-        if outcome == "done":
-            text, usage = task.result()
-            return ToolResult(text + _usage_line(usage))
-        info = self._mgr.adopt(task, h, "role", prompt)
         status = (
             "timed_out_to_background" if outcome == "timeout"
             else "detached_to_background"
@@ -202,7 +205,7 @@ class TaskListTool(Tool):
         rows = [
             {
                 "id": t.id, "name": t.name, "status": t.status,
-                "tool_count": t.tool_count,
+                "tool_count": t.tool_count, "stop_reason": t.stop_reason,
             }
             for t in self._mgr.list()
         ]
@@ -225,9 +228,11 @@ class TaskGetTool(Tool):
             return ToolResult(f"未知任务 {task_id}", is_error=True)
         if info.status == "running":
             return ToolResult(f"任务 {task_id} 仍在运行")
+        if info.status == "cancelling":
+            return ToolResult(f"任务 {task_id} 正在取消")
         return ToolResult(
-            (info.result or info.error or "(无结果)")
-            + _usage_line(info.usage)
+            (info.result or info.error or "(无结果)") + _usage_line(info.usage),
+            is_error=info.status in ("failed", "cancelled"),
         )
 
 

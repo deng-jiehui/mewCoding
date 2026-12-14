@@ -134,7 +134,8 @@ class ToolRegistry:
             )
             result = await asyncio.wait_for(call, timeout=tool.timeout)
         except (asyncio.TimeoutError, TimeoutError):
-            return ToolResult(f"执行超时（{tool.timeout:.0f}s）", is_error=True)
+            duration = f"（{tool.timeout:.0f}s）" if tool.timeout is not None else ""
+            return ToolResult(f"执行超时{duration}", is_error=True)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 —— 兜底包装回灌，不向上抛

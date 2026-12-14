@@ -76,13 +76,8 @@ class TurnState(BaseModel):
 
     async def wait_for_delegates(self) -> None:
         while self._tasks:
-            await asyncio.gather(*tuple(self._tasks), return_exceptions=True)
-
-    async def cancel_delegates(self) -> None:
-        tasks = tuple(self._tasks)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+            # 后台任务归会话管理。正常结束等它们写完再验证，取消等待不取消任务。
+            await asyncio.wait(tuple(self._tasks))
 
     def summary(self) -> str:
         labels = {"passed": "通过", "failed": "未通过", "skipped": "未运行", "cancelled": "已取消"}

@@ -245,7 +245,10 @@ class WorktreeManager:
         在此精确豁免。
         """
         code, out, _ = await git._git(wt, "status", "--porcelain")
-        if code != 0 or not out:
+        if code != 0:
+            self._warn(f"无法确认 worktree 状态，保留: {wt}")
+            return True
+        if not out:
             return False
         if not self.cfg.link_dirs:
             return True
@@ -298,10 +301,12 @@ class WorktreeManager:
             name = wt.name
             async with self._lock:
                 await asyncio.sleep(_REMOVE_SETTLE_MS)
-                await git._git(
-                    self.root, "worktree", "remove", "--force", str(wt)
-                )
-                await git._git(self.root, "branch", "-D", f"wt/{name}")
+                code, _, err = await git._git(self.root, "worktree", "remove", str(wt))
+                if code:
+                    return f"worktree 保留: {wt}（{err}）"
+                code, _, err = await git._git(self.root, "branch", "-d", f"wt/{name}")
+                if code:
+                    return f"worktree 已清理，分支 wt/{name} 保留（{err}）"
             return f"worktree 已清理: {wt}"
         except Exception as e:
             return f"worktree 清理失败（保留）: {wt}（{e}）"
@@ -330,11 +335,11 @@ class WorktreeManager:
                 continue
             async with self._lock:
                 code, _, _ = await git._git(
-                    self.root, "worktree", "remove", "--force", str(p)
+                    self.root, "worktree", "remove", str(p)
                 )
                 if code == 0:
                     await git._git(
-                        self.root, "branch", "-D", f"wt/{p.name}"
+                        self.root, "branch", "-d", f"wt/{p.name}"
                     )
                     removed += 1
         return removed

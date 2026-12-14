@@ -152,7 +152,7 @@ class _KeyWatcher:
         ):
             self._detach.set()  # 转后台不取消，继续监听（下次 ESC 才杀主任务）
             return
-        self._task.cancel()
+        self._task.get_loop().call_soon_threadsafe(self._task.cancel)
 
     def _run_nt(self) -> None:
         import msvcrt
@@ -163,7 +163,7 @@ class _KeyWatcher:
             elif msvcrt.kbhit():
                 ch = msvcrt.getwch()
                 if ch == "\x03":
-                    self._task.cancel()
+                    self._task.get_loop().call_soon_threadsafe(self._task.cancel)
                     return
                 if ch == "\x1b":
                     self._on_esc()
@@ -181,7 +181,7 @@ class _KeyWatcher:
             if r:
                 ch = os.read(self._fd, 1)
                 if ch == b"\x03":
-                    self._task.cancel()
+                    self._task.get_loop().call_soon_threadsafe(self._task.cancel)
                     return
                 if ch == b"\x1b":
                     self._on_esc()
@@ -346,36 +346,36 @@ async def run_repl(
     )
 
     # 权限确认走 Future 通道：工厂产单次 Future，弹窗在独立 task 里
-    # set_result 回传（永不阻塞）；取消竞态下由 ask() 清理段兜底送 "n"
+    # 每个请求仅取消自己的弹窗，避免干扰已由后台接管的任务。
     ask_paused = threading.Event()   # 弹窗期间暂停按键监听，防 watcher 抢输入
     prompt_lock = asyncio.Lock()     # 并发工具调用共用同一 Application，弹窗必须串行
-    pending_asks: set[asyncio.Future] = set()
     prompt_tasks: set[asyncio.Task] = set()
 
     def permission_ask(name: str, detail: str) -> asyncio.Future:
         """人在回路弹窗工厂：返回 Future，UI 侧 y/a/p/n 经 set_result 回传。"""
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        pending_asks.add(fut)
 
         async def _prompt() -> None:
-            ask_paused.set()
             try:
                 async with prompt_lock:
-                    ans = await ask_session.prompt_async(
-                        f'权限确认 ▸ {name}("{detail}")\n'
-                        "[y] 本次 / [a] 本会话 / [p] 永久 / [n] 拒绝: "
-                    )
+                    ask_paused.set()
+                    try:
+                        ans = await ask_session.prompt_async(
+                            f'权限确认 ▸ {name}("{detail}")\n'
+                            "[y] 本次 / [a] 本会话 / [p] 永久 / [n] 拒绝: "
+                        )
+                    finally:
+                        ask_paused.clear()
                 if not fut.done():
                     fut.set_result(ans.strip().lower() or "n")
             except (EOFError, KeyboardInterrupt, asyncio.CancelledError):
                 if not fut.done():
                     fut.set_result("n")
-            finally:
-                ask_paused.clear()
-                pending_asks.discard(fut)
-                prompt_tasks.discard(asyncio.current_task())
 
-        prompt_tasks.add(asyncio.create_task(_prompt()))
+        task = asyncio.create_task(_prompt())
+        prompt_tasks.add(task)
+        task.add_done_callback(prompt_tasks.discard)
+        fut.add_done_callback(lambda done: task.cancel() if done.cancelled() else None)
         return fut
 
     ctx = ToolContext(
@@ -414,7 +414,7 @@ async def run_repl(
             if n:
                 emit_line(f"已清理 {n} 个过期 worktree", "dim")
 
-        asyncio.create_task(_sweep())  # 启动异步扫一次，不做周期 loop
+        ctx.session.start_job(_sweep())
 
     def build_extra() -> list[PromptModule]:
         """system 可选模块装配：指令/记忆索引/Skill 索引（ask 与 fork 共用）。"""
@@ -601,18 +601,13 @@ async def run_repl(
             try:
                 await task
             except asyncio.CancelledError:
-                emit_line("── 已取消 ──", "dim")
+                reason = "cancelled"
             except KeyboardInterrupt:
                 task.cancel()
-                emit_line("── 已取消 ──", "dim")
+                await asyncio.gather(task, return_exceptions=True)
+                reason = "cancelled"
             finally:
                 renderer.end()
-                # 取消竞态兜底：未答复的确认请求统一送 DENY_ONCE，不留泄漏
-                for f in tuple(pending_asks):
-                    if not f.done():
-                        f.set_result("n")
-                for t in tuple(prompt_tasks):
-                    t.cancel()
 
         if session_store is not None:
             try:
@@ -620,7 +615,9 @@ async def run_repl(
             except OSError as error:
                 emit_line(f"无法保存本轮改动记录：{error}", "warn")
 
-        if reason == "max_iterations":
+        if reason == "cancelled":
+            emit_line("── 已取消 ──", "dim")
+        elif reason == "max_iterations":
             emit_line("⚠ 已达迭代上限，任务未完成", "warn")
         elif reason == "truncated":
             emit_line("⚠ 模型输出达到上限，任务未完成", "warn")
@@ -644,32 +641,36 @@ async def run_repl(
                     except Exception:
                         pass  # best-effort，静默
 
-                asyncio.create_task(_update())
+                ctx.session.start_job(_update())
 
-    async def _shutdown() -> None:
-        if hooks_started:
-            await hook_engine.fire("session_end", {})
-        await hook_engine.aclose()
-        await task_manager.cancel_all()
-
-    while True:
-        try:
-            text = (await session.prompt_async("❯ ")).strip()
-        except EOFError:  # Ctrl+D
-            emit_line("再见", "dim")
-            await _shutdown()
-            return 0
-        except KeyboardInterrupt:  # 空输入上的 Ctrl+C：清行继续
-            continue
-
-        if not text:
-            continue
-        # 分流：/ 开头走命令分发（本地/UI/prompt），其余进 ask() 对话通道
-        if text.startswith("/"):
-            await dispatch(text, host, cmd_registry)
-            if quit_requested:
+    try:
+        while True:
+            try:
+                text = (await session.prompt_async("❯ ")).strip()
+            except EOFError:  # Ctrl+D
                 emit_line("再见", "dim")
-                await _shutdown()
                 return 0
-            continue
-        await ask(text)
+            except KeyboardInterrupt:  # 空输入上的 Ctrl+C：清行继续
+                continue
+
+            if not text:
+                continue
+            # 分流：/ 开头走命令分发（本地/UI/prompt），其余进 ask() 对话通道
+            if text.startswith("/"):
+                await dispatch(text, host, cmd_registry)
+                if quit_requested:
+                    emit_line("再见", "dim")
+                    return 0
+                continue
+            await ask(text)
+    finally:
+        try:
+            if hooks_started:
+                await hook_engine.fire("session_end", {})
+            await hook_engine.aclose()
+        finally:
+            await task_manager.cancel_all()
+            for prompt in prompt_tasks:
+                prompt.cancel()
+            await asyncio.gather(*prompt_tasks, return_exceptions=True)
+            await ctx.session.aclose()
