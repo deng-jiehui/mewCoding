@@ -1,4 +1,4 @@
-"""在本地模型和英文维基百科上运行固定 FRAMES 子集，参考信息只交给评分端。"""
+"""用指定模型和英文维基百科运行固定 FRAMES 子集，参考信息只交给评分端。"""
 
 from __future__ import annotations
 
@@ -22,7 +22,8 @@ from mewcode.config import Config, load_config
 from mewcode.errors import ConfigError
 
 from .accounting import duration
-from .freeze import endpoint_type, runtime_digest
+from .freeze import runtime_digest
+from .gateway import option, validate_model, verify_journal
 from .research_trial import OUTPUT_LIMIT, Bridge
 from .runner import save
 from .suite import encode
@@ -148,10 +149,10 @@ def summarize(cases, rows) -> dict:
 
 
 class Live(Bridge):
-    """模型限回环，公开检索只允许英文百科搜索与导语。分别统计两类调用。"""
+    """模型默认回环，检索只允许英文百科搜索与词条提取。分别统计两类调用。"""
 
-    def __init__(self, cfg, http, limit, wiki):
-        super().__init__(cfg, http, limit)
+    def __init__(self, cfg, http, limit, wiki, *, allow_remote=False, journal=None):
+        super().__init__(cfg, http, limit, allow_remote=allow_remote, journal=journal)
         self.wiki = wiki
 
     def reset(self):
@@ -180,13 +181,17 @@ class Live(Bridge):
         return response
 
 
-def _meta(model, split, limit):
+def _meta(model, split, limit, *, endpoint="local"):
+    if endpoint not in {"local", "remote"}:
+        raise ValueError("未知模型端点类型")
     return {
-        "schema": "frames-direct-1",
+        "schema": "frames-direct-remote-1"
+        if endpoint == "remote"
+        else "frames-direct-1",
         "model": model,
         "split": split,
         "data_sha256": DIGEST,
-        "endpoint_type": "local",
+        "endpoint_type": endpoint,
         "temperature": 0,
         "max_tokens": OUTPUT_LIMIT,
         "max_calls": limit,
@@ -195,27 +200,30 @@ def _meta(model, split, limit):
     }
 
 
-async def run(cfg: Config, split, data, out, http, wiki, limit):
+async def run(cfg: Config, split, data, out, http, wiki, limit, *, allow_remote=False):
     from mewcode.web.api import Settings, create_app
 
     cases = select(data, split)
-    url = urlsplit(cfg.base_url)
-    if (
-        cfg.protocol != "openai"
-        or endpoint_type(cfg.base_url) != "local"
-        or url.username is not None
-        or url.query
-        or url.fragment
-        or limit != len(cases) * 4
-    ):
-        raise ValueError("仅允许回环地址和每题四次请求的固定预算")
+    kind = validate_model(cfg, allow_remote=allow_remote)
+    if limit != len(cases) * 4:
+        raise ValueError("每题固定四次请求预算")
     out.mkdir(parents=True, exist_ok=False)
     save(
         out / "manifest.json",
-        {**_meta(cfg.model, split, limit), "runtime_sha256": runtime_digest()},
+        {
+            **_meta(cfg.model, split, limit, endpoint=kind),
+            "runtime_sha256": runtime_digest(),
+        },
     )
     key = secrets.token_urlsafe(32)
-    bridge = Live(cfg, http, limit, wiki)
+    bridge = Live(
+        cfg,
+        http,
+        limit,
+        wiki,
+        allow_remote=allow_remote,
+        journal=out / "model-calls.json" if kind == "remote" else None,
+    )
     rows = []
     with TemporaryDirectory(prefix="mew-wiki-") as tmp:
         settings = Settings(
@@ -289,8 +297,12 @@ def replay(folder, data):
 
     info = read("manifest.json")
     cases = select(data, info["split"])
-    expected = _meta(info["model"], info["split"], len(cases) * 4)
+    expected = _meta(
+        info["model"], info["split"], len(cases) * 4, endpoint=info["endpoint_type"]
+    )
     result = summarize(cases, read("turns.json"))
+    if info["endpoint_type"] == "remote":
+        verify_journal(read("model-calls.json"), result["requests"])
     if (
         not re.fullmatch("[a-f0-9]{64}", info["runtime_sha256"])
         or any(info[k] != v for k, v in expected.items())
@@ -308,6 +320,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--max-calls", type=int)
+    option(parser)
     args = parser.parse_args()
 
     async def evaluate():
@@ -327,12 +340,13 @@ def main():
                 http,
                 wiki,
                 args.max_calls,
+                allow_remote=args.allow_remote,
             )
 
     try:
         result = asyncio.run(evaluate())
     except (ConfigError, OSError, KeyError, ValueError, TypeError, httpx.HTTPError):
-        parser.error("请核实本机模型、数据、预算或档案")
+        parser.error("请核实模型、数据、预算或档案")
     print(encode(result))
     return 0 if result["passed"] == result["total"] else 1
 

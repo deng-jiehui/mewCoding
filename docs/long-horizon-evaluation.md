@@ -92,12 +92,14 @@ mewcode-horizon-report "$run/result-control" --regrade
 mewcode-horizon-report "$run/result-candidate" --regrade
 ```
 
-默认拒绝外部地址。确实允许付费模型时，单独指定已有的 HTTPS 配置和 `--allow-remote`。本轮网关配对使用 `--split holdout --case invoice --stage-calls 12 --max-calls 36 --max-tokens 3000 --connect-retries 2`。保留相同的任务、镜像、模型和上限。`--group solo` 同时关闭自动协同、进度提示和自适应学习，用于整体功能开关对照。单独衡量委派的效果时，用同一版本的本地自动组生成 `lead` 对照。输入模型、每题预算、学习、进度提示和可信验收保持一致，主任务独自处理全部工作。这个对照必须在同一运行时代码下进行，读取已有批次的实验条件，不把作答、补丁或分数发给模型。
+默认拒绝外部地址。确实允许付费模型时，单独指定已有的 HTTPS 配置和 `--allow-remote`。本轮网关配对使用 `--split holdout --case invoice --stage-calls 12 --max-calls 36 --max-tokens 3000 --connect-retries 2`。保留相同的任务、镜像、模型和上限。`--group solo` 同时关闭自动协同、进度提示和自适应学习，用于整体功能开关对照。单独衡量委派的效果时，用同一版本及同一端点类型的自动组生成 `lead` 对照。输入模型、每题预算、学习、进度提示和可信验收保持一致，主任务独自处理全部工作。这个对照必须在同一运行时代码下进行，读取已有批次的实验条件，不把作答、补丁或分数发给模型。
 
 ```powershell
 python -m mewcode.evaluation.horizon.lead "$run/result-candidate" --config $cfg --max-calls 180 --output "$run/lead"
 mewcode-horizon-report "$run/lead" --compare "$run/result-candidate" --html "$run/delegation.html"
 ```
+
+下文的八轮偏好、检索追问和 FRAMES 也都默认使用回环模型。新版在单次命令里明确添加 `--allow-remote`，并指定 HTTPS 配置时，才允许使用网关。不会在本机模型慢或出错时自动转发。本机与远程归档分开标识。远程迭代会把对应题目、临时仓库片段、模拟资料或公开检索证据发往所选模型端点，可能产生费用。检索与 FRAMES 的远程评测另存 `model-calls.json`，发送前登记序号，失败保留状态，不记录请求正文和访问凭证。历史版本的复测开关以对应版本的 `--help` 为准。
 
 若要按历史评测器重跑，在 `freeze` 命令后附加 `--suite-revision <可信提交>`。运行时与评测器会从两个提交分别提取。原 Django 配对使用 `--suite-revision 0195e95`，扩展仓库用后续版本。
 
@@ -132,7 +134,7 @@ python -m mewcode.evaluation.horizon.study .\results --output .\replayed --data 
 三轮需求结束时，技能可能才达到采纳门槛。为观察后续使用，另设八次独立的包裹计费修改。首轮设置本项目用表格汇报，第 3 轮临时改为段落，第 5 轮持久改为分点，第 7 轮忘记格式。第 2、4、6 轮不提醒风格，第 8 轮观察撤回后的提示。每次新建对话、保留项目和学习目录。任务简单且指定仅改一行，不参与三轮仓库能力总分。
 
 ```powershell
-# 仅连接本机模型，两个隔离组，每组 8 轮，每轮最多 6 次模型请求
+# 下面使用本机模型，两个隔离组，每组 8 轮，每轮最多 6 次模型请求
 mewcode-continuity --config $cfg --image $image --output "$run/preferences" --max-calls 96
 mewcode-continuity --regrade "$run/preferences"
 ```
@@ -143,7 +145,7 @@ mewcode-continuity --regrade "$run/preferences"
 
 [FRAMES](https://arxiv.org/abs/2409.12941) 将检索和跨资料推理放进同一任务。这里采用两个原创的四轮对话，分别涉及科学节和软件插件。前一问找到的场馆或插件是追问中的省略对象。检索索引只按真实收到的关键词返回固定的虚构网页，混入往届公告、文档版本、容易混淆的金额和网页内的干扰指令。模型只能看到问题、历史和后端实际提供的材料。
 
-路径经过 FastAPI、临时 SQLite、历史读取、模型工具选择、SearXNG 适配、排序和引用核对。HTTP 层在进程内替换搜索索引，只将对话请求发往显式指定的本机模型。使用 `web` 可选依赖。它不测试真实互联网覆盖率、生产模型成本或网络时延。
+路径经过 FastAPI、临时 SQLite、历史读取、模型工具选择、SearXNG 适配、排序和引用核对。HTTP 层在进程内替换搜索索引，只将对话请求发往显式指定的模型。使用 `web` 可选依赖。它不测试真实互联网覆盖率、生产模型成本或网络时延。
 
 ```powershell
 mewcode-research-trial --config $cfg --max-calls 32 --output "$run/web-dialogs"
@@ -161,7 +163,7 @@ mewcode-research-trial --regrade "$run/web-dialogs"
 ```powershell
 $frames = Join-Path $run 'frames-test.tsv'
 Invoke-WebRequest -Uri 'https://huggingface.co/datasets/google/frames-benchmark/resolve/01448f9500f3a1d19d442c74b5c0f18b63bc7abc/test.tsv' -OutFile $frames
-# 每批 4 题，只允许使用本机模型。检索关键词通过 HTTPS 发给英文维基。
+# 每批 4 题，下面使用本机模型。检索关键词通过 HTTPS 发给英文维基。
 mewcode-frames --data $frames --split dev --config $cfg --max-calls 16 --output "$run/frames-dev"
 mewcode-frames --data $frames --split holdout --config $cfg --max-calls 16 --output "$run/frames-holdout"
 mewcode-frames --data $frames --regrade "$run/frames-dev"

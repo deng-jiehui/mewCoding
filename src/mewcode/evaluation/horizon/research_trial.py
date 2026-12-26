@@ -1,4 +1,4 @@
-"""检索追问的端到端评测。只允许本机模型，检索使用固定的虚构文档。"""
+"""检索追问的端到端评测。默认本机模型，检索使用固定的虚构文档。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import secrets
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -18,7 +17,8 @@ from mewcode.config import Config, load_config
 from mewcode.errors import ConfigError
 
 from . import research_suite as suite
-from .freeze import endpoint_type, runtime_digest
+from .freeze import runtime_digest
+from .gateway import UsageJournal, option, validate_model, verify_journal
 from .runner import save
 from .suite import encode
 
@@ -26,16 +26,8 @@ OUTPUT_LIMIT = 300
 _TURNS = sum(len(steps) for steps in suite.DIALOGS.values())
 
 
-def validate(cfg: Config, limit: int) -> None:
-    url = urlsplit(cfg.base_url)
-    if (
-        endpoint_type(cfg.base_url) != "local"
-        or cfg.protocol != "openai"
-        or url.username is not None
-        or url.fragment
-        or url.query
-    ):
-        raise ValueError("仅允许无内嵌凭证的本机 OpenAI 兼容地址")
+def validate(cfg: Config, limit: int, *, allow_remote: bool = False) -> None:
+    validate_model(cfg, allow_remote=allow_remote)
     if limit < 4 * _TURNS:
         raise ValueError("请明确提供可覆盖每轮至多四次调用的总预算")
 
@@ -48,9 +40,12 @@ def fingerprint() -> str:
 
 
 class Bridge:
-    """只将指定模型的请求转发到回环端点，检索词不离开进程。"""
+    """只将对话请求转发到指定模型端点，检索索引留在进程内。"""
 
-    def __init__(self, cfg, http, limit):
+    def __init__(self, cfg, http, limit, *, allow_remote=False, journal=None):
+        if validate_model(cfg, allow_remote=allow_remote) == "remote" and not journal:
+            raise ValueError("远程批次缺少请求账目路径")
+        self.usage = UsageJournal(journal)
         self.config, self.model, self.limit = cfg, http, limit
         self.count = 0
         self.reset()
@@ -90,13 +85,7 @@ class Bridge:
         body.update(temperature=0, max_tokens=OUTPUT_LIMIT)
         self.count += 1
         self.calls.append(self.count)
-        cfg = self.config
-        return await self.model.post(
-            cfg.base_url.rstrip("/") + "/chat/completions",
-            json=body,
-            headers={"Authorization": "Bearer " + cfg.api_key},
-            follow_redirects=False,
-        )
+        return await self.usage.send(self.count, self.model, self.config, body)
 
 
 def _review(name, index, step, row):
@@ -238,23 +227,30 @@ async def _session(client, bridge, out, keys):
     return rows
 
 
-async def run(cfg, out, http, limit):
+async def run(cfg, out, http, limit, *, allow_remote=False):
     from mewcode.web.api import Settings, create_app
 
-    validate(cfg, limit)
+    validate(cfg, limit, allow_remote=allow_remote)
+    kind = validate_model(cfg, allow_remote=allow_remote)
     out.mkdir(parents=True, exist_ok=False)
-    bridge = Bridge(cfg, http, limit)
+    bridge = Bridge(
+        cfg,
+        http,
+        limit,
+        allow_remote=allow_remote,
+        journal=out / "model-calls.json" if kind == "remote" else None,
+    )
     save(
         out / "manifest.json",
         {
-            "schema": "web-dialogs-1",
+            "schema": "web-dialogs-remote-1" if kind == "remote" else "web-dialogs-1",
             "model": cfg.model,
             "max_calls": limit,
             "runtime_sha256": runtime_digest(),
             "suite_sha256": fingerprint(),
             "max_tokens": OUTPUT_LIMIT,
             "temperature": 0,
-            "endpoint_type": "local",
+            "endpoint_type": kind,
         },
     )
     keys = [secrets.token_urlsafe(32) for _ in range(2)]
@@ -293,13 +289,22 @@ def replay(folder):
 
     meta = read("manifest.json")
     report = summarize(read("turns.json"))
+    digests = {fingerprint()}
+    if meta["endpoint_type"] == "remote":
+        expected = "web-dialogs-remote-1"
+        verify_journal(read("model-calls.json"), report["requests"])
+    elif meta["endpoint_type"] == "local":
+        expected = "web-dialogs-1"
+        # 旧版仅回环，使用相同的题库、判分与每轮上限。
+        digests.add("94e63ac9ac0a5e563f6aa9577d26670c6a2371efc17cb6dca55812b728f37b0e")
+    else:
+        raise ValueError("未知模型端点类型")
     if (
-        meta["schema"] != "web-dialogs-1"
-        or meta["suite_sha256"] != fingerprint()
+        meta["schema"] != expected
+        or meta["suite_sha256"] not in digests
         or meta["temperature"] != 0
         or meta["max_tokens"] != OUTPUT_LIMIT
         or meta["max_calls"] < 4 * _TURNS
-        or meta["endpoint_type"] != "local"
         or report["requests"] > meta["max_calls"]
         or report != read("results.json")
     ):
@@ -313,6 +318,7 @@ def main():
     parser.add_argument("--config", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--max-calls", type=int)
+    option(parser)
     args = parser.parse_args()
 
     async def evaluate():
@@ -322,13 +328,17 @@ def main():
             parser.error("必须指定模型配置、总预算和全新输出目录")
         async with httpx.AsyncClient(trust_env=False, timeout=65) as http:
             return await run(
-                load_config(args.config), args.output, http, args.max_calls
+                load_config(args.config),
+                args.output,
+                http,
+                args.max_calls,
+                allow_remote=args.allow_remote,
             )
 
     try:
         report = asyncio.run(evaluate())
     except (OSError, ConfigError, TypeError, KeyError, ValueError, httpx.HTTPError):
-        parser.error("检查本机模型配置、预算或归档完整性，本次未完成评测")
+        parser.error("检查模型配置、预算或归档完整性，本次未完成评测")
     print(encode(report))
     return 0 if report["complete"] == report["isolated"] == report["dialogs"] else 1
 

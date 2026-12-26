@@ -16,7 +16,8 @@ from mewcode.errors import ConfigError
 from mewcode.evolution.adaptation import LocalLearning
 from mewcode.providers.base import Done, ReminderBlock, TextDelta, ToolCallDone
 
-from .freeze import evaluator_digest, runtime_digest
+from .freeze import endpoint_type, evaluator_digest, runtime_digest
+from .gateway import option, validate_model
 from .runner import Limits, Metered, configuration, model_client, run_stage, save
 from .scoring import InfrastructureError, grade, resolve_image
 from .suite import Check, encode
@@ -222,19 +223,24 @@ def settings(argv):
     parser.add_argument("--stage-calls", type=int, default=6)
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--max-tokens", type=int, default=900)
-    parser.set_defaults(allow_remote=False, worker_rounds=1)
+    option(parser)
+    parser.set_defaults(worker_rounds=1)
     args = parser.parse_args(argv)
     if args.max_calls < 2 * len(Rates.steps) * args.stage_calls:
         raise ValueError("请求预算不足以覆盖两组")
     try:
-        return args, configuration(args, "auto")
+        cfg = configuration(args, "auto")
+        validate_model(cfg, allow_remote=args.allow_remote)
+        return args, cfg
     except (ConfigError, UnicodeError):
-        raise ValueError("无法读取本地模型配置") from None
+        raise ValueError("无法读取模型配置") from None
 
 
 def _condition(image, cfg, options):
+    kind = endpoint_type(cfg.base_url)
     return {
-        "schema": "continuity-1",
+        "schema": "continuity-remote-1" if kind == "remote" else "continuity-1",
+        "endpoint_type": kind,
         "image": image,
         "case_sha256": Rates().fingerprint,
         "runtime_sha256": runtime_digest(),
@@ -293,6 +299,7 @@ async def _trial(task, group, config, folder, image, options):
 
 
 async def run(options, cfg):
+    validate_model(cfg, allow_remote=options.allow_remote)
     image = resolve_image(options.image)
     out = options.output
     out.mkdir(parents=True, exist_ok=False)
@@ -348,8 +355,11 @@ def replay(path: Path):
     meta = _read(path, "manifest.json")
     recorded = _read(path, "results.json")
     image = resolve_image(meta["image"])
+    expected = {"local": "continuity-1", "remote": "continuity-remote-1"}
+    kind = meta.get("endpoint_type", "local")
     if (
-        meta["schema"] != "continuity-1"
+        kind not in expected
+        or meta["schema"] != expected[kind]
         or image != meta["image"]
         or meta["case_sha256"] != Rates().fingerprint
         or meta["horizon_sha256"] != evaluator_digest()

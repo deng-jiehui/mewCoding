@@ -460,3 +460,46 @@ def test_reject_inconsistent_costs(tmp_path, key, value):
     write(root / "results.json", [row])
     with pytest.raises(ValueError):
         read_batch(root)
+
+
+async def test_gateway_lead_matches_endpoint_and_obeys_same_cap(tmp_path, monkeypatch):
+    from mewcode.evaluation.horizon import lead
+    from mewcode.evaluation.horizon.freeze import evaluator_digest, runtime_digest
+    from mewcode.evaluation.horizon.runner import POLICY
+
+    auto = batch(tmp_path / "remote-auto")
+    auto.manifest.update(
+        policy_version=POLICY,
+        endpoint_type="remote",
+        runtime_sha256=runtime_digest(),
+        evaluator_sha256=evaluator_digest(),
+    )
+    write(auto.root / "manifest.json", auto.manifest)
+    config = tmp_path / "config.yaml"
+    out = tmp_path / "lead"
+    attempts = []
+
+    async def trial(project, group, cfg, limits, *rest):
+        assert limits.total == 30 and limits.per_stage == 10
+        assert cfg.collaboration.mode == "lead" and cfg.adaptive_learning
+        attempts.append(project.name)
+        row = deepcopy(auto.rows[project.name])
+        row.update(group=group, artifact_path=f"{project.name}-{group}")
+        for stage in row["stages"]:
+            stage["coordination"]["mode"] = "solo"
+        return row
+
+    monkeypatch.setattr(lead, "trial", trial)
+    monkeypatch.setattr(lead, "resolve_image", lambda x: x)
+    base = "model: fixture\nprotocol: openai\napi_key: test\nbase_url: "
+    for url in ("http://localhost/v1", "http://example.org/v1"):
+        config.write_text(base + url)
+        with pytest.raises(ValueError):
+            await lead.run(auto.root, config, out, 30, allow_remote=True)
+    config.write_text(base + "https://example.org/v1")
+    with pytest.raises(ValueError):
+        await lead.run(auto.root, config, out, 30)
+    assert not attempts and not out.exists()
+    assert await lead.run(auto.root, config, out, 30, allow_remote=True) == 1
+    assert attempts == ["inventory"]
+    assert read_batch(out).manifest["endpoint_type"] == "remote"
