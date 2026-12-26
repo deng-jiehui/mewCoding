@@ -67,7 +67,9 @@ def requested_line_edit(prompt: str) -> bool:
     """用户限定一行时优先提供行号，避免用一行内容替换整个函数或配置块。"""
     for clause in re.split(r"[。！？.!?\n,，;；]", prompt):
         if re.search(
-            r"不要|禁止|无需|不必|不应|别|不能|\b(?:not|never|avoid)\b", clause, re.I
+            r"不要|禁止|无需|不必|不应|别|不能|不[只仅]|不限|\b(?:not|never|avoid|don['’]t)\b",
+            clause,
+            re.IGNORECASE,
         ):
             continue
         if re.search(
@@ -77,7 +79,7 @@ def requested_line_edit(prompt: str) -> bool:
             r"|(?:edit|change|update|replace)\s+(?:only|just))"
             r"\s+(?:(?:one|1|a single)\s+line|line\s+\d+)\b",
             clause,
-            re.I,
+            re.IGNORECASE,
         ):
             return True
     return False

@@ -317,6 +317,8 @@ async def test_plain_line_edit_can_still_stage_incomplete_syntax(tmp_path):
         ("Edit job.py, just change line 5.", True),
         ("修改 job.py，需要补充一行注释", False),
         ("改写 job.py，不要只改一行。", False),
+        ("这个修改不只改一行，需要重构 job.py。", False),
+        ("Don't just edit one line. Rework the whole script.", False),
         ("修改 job.py，实现每次只读一行的新接口", False),
         ("修改 job.py。对每个异常仅输出一行。", False),
         ("Update job.py so it can read one line at a time.", False),
