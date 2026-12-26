@@ -9,6 +9,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from mewcode import delegation
 from mewcode.config import Config
 from mewcode.conversation import Conversation
 from mewcode.evolution.preferences import private
@@ -31,19 +32,7 @@ from mewcode.tools.file_tools import ReadFileTool
 from mewcode.turn import CoordinationReport, WorkerReport
 
 _READERS = {"read_file", "find_files", "search_code"}
-_NO_TEAM = re.compile(
-    r"(?:不要|不允许|不准|不得).{0,12}(?:并行|委派|智能体|代理|agent)|(?:禁止|不用|别用|无需).{0,8}"
-    r"(?:并行|委派|智能体|代理|agent)|单(?:个)?(?:智能体|agent)|独自完成|"
-    r"\b(?:no|without|do not use|don't use)\s+(?:any\s+)?(?:sub[- ]?agents?|"
-    r"delegation|parallelism)|\bsingle[- ]agent\b|(?<![a-z])(?:do not|don't|never) delegate\b",
-    re.IGNORECASE,
-)
-_REQUEST = re.compile(
-    r"(?:请|让|使用|用|派|开启|启动).{0,12}(?:子智能体|多智能体|多代理|子代理|sub.?agents?)"
-    r"|(?:并行|分头)(?:排查|调查|审查|检查|实现)|\b(?:use|spawn|launch|delegate to)"
-    r" .{0,20}(?:sub.?agents?|agents?)\b",
-    re.IGNORECASE,
-)
+
 _ACTION = re.compile(
     r"改造|重构|迁移|排查|修复|实现|设计|开发|审查|审核|评审|优化|分析|检查|集成|新增|"
     r"升级|接入|诊断|调查|修改|更新|调整|对照|对比|比较|"
@@ -101,11 +90,6 @@ def _targets(text: str) -> tuple[str, ...]:
     return tuple(paths)
 
 
-_WAIT = re.compile(
-    r"等我确认|逐步等我|我(?:批准|确认)后(?:再|才)|"
-    r"\b(?:wait for my approval|after I approve|once I confirm)\b",
-    re.IGNORECASE,
-)
 _GENERIC = ("入口、依赖及最小改动边界", "失败路径、反例及回归测试")
 _PLANNER = (
     "你是代码任务调度器。判断是否存在两个以上能独立阅读代码、互不依赖的调查方向。"
@@ -128,9 +112,16 @@ class Decision:
 
 def route(text: str) -> Decision:
     """短任务不增加推理请求，复杂度不明时由同一模型评估可分解性。"""
-    if _NO_TEAM.search(text) or _WAIT.search(text) or "严格串行" in text:
+    if (
+        delegation.NO_TEAM.search(text)
+        or delegation.WAIT.search(text)
+        or "严格串行" in text
+    ):
         return Decision("solo", "要求单独或分步执行", block=True)
-    if _REQUEST.search(text):
+    text = delegation.without_examples(text)
+    if delegation.explanation_only(text):
+        return Decision("solo", "解释或概念性问题", block=True)
+    if delegation.requested(text):
         files = _targets(text)
         return Decision(
             "parallel",
@@ -187,7 +178,7 @@ def _work_mode(text: str) -> str:
         re.IGNORECASE,
     ):
         return "review"
-    if _WAIT.search(text):
+    if delegation.WAIT.search(text):
         return "review"
     head = text[:240].strip()
     if re.match(r"(?:how\b|what\b|why\b|如何|怎么|为什么)", head, re.IGNORECASE):

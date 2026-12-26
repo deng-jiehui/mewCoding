@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from mewcode.delegation import SOLO_PATTERN
+
 _PATTERNS = {
     "language": {"中文": r"中文|汉语|chinese\b", "英文": r"英文|英语|english\b"},
     "length": {
@@ -35,7 +37,7 @@ _PATTERNS = {
         "按严重程度排序": r"按严重(?:性|程度)|按优先级排序|order by severity",
     },
     "delegation": {
-        "单独执行": r"(?:不要|不用|别用|禁止|不允许).{0,10}(?:多智能体|子智能体|子代理|并行|委派)|单人执行|单独执行|no subagents",
+        "单独执行": SOLO_PATTERN,
         "按需协同": r"恢复自动分工|自动决定是否并行|按需协同|resume auto delegation",
     },
     "sources": {"给出来源链接": r"附.{0,5}链接|给出来源|引用来源|include sources"},
