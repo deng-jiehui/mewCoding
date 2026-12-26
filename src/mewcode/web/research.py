@@ -318,6 +318,36 @@ def _query_guide(report: Report) -> str:
     return " 按词面匹配列出候选，仍需核实内容。" + "，".join(groups) + "。"
 
 
+def site_lookups(query: Query, jobs, batches, exclude, remaining: int):
+    """仅补查用户限定且通用搜索首轮漏掉的站点，每个子问题先分配一次机会。"""
+    if query.depth != "deep" or not query.domains or remaining <= 0:
+        return []
+    candidates = []
+    for position, ((name, index), (batch, warning, _)) in enumerate(
+        zip(jobs, batches, strict=True)
+    ):
+        text = query.queries[index]
+        if (
+            name != "searxng"
+            or warning
+            or re.search(r"(?:^|\s)-?site:", text, re.IGNORECASE)
+        ):
+            continue
+        hosts = {
+            link[1]
+            for hit in batch.hits
+            if (link := canonical(hit.url)) and link[0] not in exclude and hit.excerpt
+        }
+        missing = [
+            host
+            for host in query.domains
+            if not any(h == host or h.endswith("." + host) for h in hosts)
+        ]
+        for order, host in enumerate(missing):
+            candidates.append((order, position, index, f"site:{host} {text}"))
+    return [item[1:] for item in sorted(candidates)[: min(3, remaining)]]
+
+
 class Research:
     def __init__(self, sources: Sources, timeout: float = 12):
         self.sources = sources
@@ -416,6 +446,25 @@ class Research:
             for pos, batch in zip(retry, again):
                 batches[pos] = batch
                 record(*jobs[pos], batch[0], batch[1])
+        # 站点限定最终仍由本地核对。部分上游不识别 site:，不能据此放宽过滤。
+        probes = site_lookups(
+            query, jobs, batches, exclude, search_budget - report.calls
+        )
+        if probes:
+            report.calls += len(probes)
+            extra_sites = await asyncio.gather(
+                *(run("searxng", i, text) for _, i, text in probes)
+            )
+            for (pos, index, text), (add, warning, _) in zip(
+                probes, extra_sites, strict=True
+            ):
+                record("searxng", index, add, warning, text)
+                if warning:
+                    report.warnings.append(warning)
+                    continue
+                # 同一问题、同一引擎的结果并在一起去重，不能为同一来源重复加权。
+                previous = batches[pos][0]
+                batches[pos] = (Batch([*previous.hits, *add.hits]), "", False)
         if query.depth == "deep" and query.topic == "general" and "wikipedia" in names:
             # 为导语、正文各留一次额度。只能使用已校验查询内的名称，不能借网页内容发起检索。
             extra = focus_queries(
