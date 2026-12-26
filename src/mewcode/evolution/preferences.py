@@ -191,42 +191,97 @@ def preference_choices() -> dict[str, list[str]]:
     return {k: list(items) for k, items in _PATTERNS.items() if k != "delegation"}
 
 
-def retractions(text: str) -> list[tuple[bool, str, set[str]]]:
-    """只从明确的撤回指令所在分句取范围，不把任务描述当作删除请求。"""
+_Reset = tuple[bool, str, set[str]]
+_EN_FIELDS = {
+    "language": "language",
+    "length": "length",
+    "verbosity": "length",
+    "format": "format",
+    "formatting": "format",
+    "order": "order",
+    "comments": "comments",
+    "delegation": "delegation",
+    "citations": "sources",
+    "sources": "sources",
+    "testing": "tests",
+    "package manager": "packages",
+}
+
+
+def _reset_clause(clause: str) -> _Reset | None:
+    """明确的分句才可撤回，英文指令用完整匹配，避免删掉不认识的设置。"""
+    if re.match(r"^(?:please )?forget my\b", clause, re.IGNORECASE):
+        match = re.fullmatch(
+            r"(?:please )?forget my (?:(code review|web search|image analysis|unit tests?) )?"
+            r"(?:([a-z ]{1,24}) )?(preferences?)(?: for (this project|this repo))?\.?",
+            clause.casefold(),
+        )
+        if not match:
+            return None
+        context, key, noun, project = match.groups()
+        if not key and noun == "preference":
+            return None
+        if key and key not in _EN_FIELDS:
+            return None
+        return (
+            bool(project),
+            scenario(context or ""),
+            {_EN_FIELDS[key]} if key else set(),
+        )
+    if not re.match(
+        rf"^(?:{_LOCAL_PREFIX}\s*)?(?:请你?|麻烦你?)?(?:帮我)?(?:忘记|忘掉|清除)",
+        clause,
+        re.IGNORECASE,
+    ):
+        return None
+    if re.search(r"怎么|如何|为什么|[?？]|功能|按钮|页面|接口|实现", clause):
+        return None
+    targets = {key for key, pat in _FORGET.items() if re.search(pat, clause)}
+    if not re.search(r"偏好|习惯|要求", clause) and not any(
+        re.search(f"(?:{_FORGET[key]})$", clause) for key in targets
+    ):
+        return None
+    if re.search(r"偏好(?:时|后|会|是否|的|之前|之后)", clause):
+        return None
+    if not targets and not re.search(r"所有偏好|全部偏好|清除偏好", clause):
+        return None
+    return bool(_PROJECT.search(clause)), scenario(clause), targets
+
+
+def _changes(text: str) -> list[str | _Reset]:
     if private(text) or len(text) > 500 or _QUOTED.search(text):
         return []
-    resets = []
-    # 保留独立的项目限定语，避免“本项目，忘记格式偏好”误删全局设置。
-    text = re.sub(
-        rf"(^|[。！，,;\n；？?])\s*({_LOCAL_PREFIX})\s*[，,]\s*",
+    if not re.search(r"忘记|忘掉|清除|forget", text, re.IGNORECASE):
+        return [text]
+    # 仅合并紧邻撤回的项目限定，不改变其他偏好分句的作用域。
+    merged = re.sub(
+        rf"(^|[。！，,;\n；？?])\s*({_LOCAL_PREFIX})\s*[，,]\s*"
+        r"(?=(?:请你?|麻烦你?)?(?:帮我)?(?:忘记|忘掉|清除))",
         r"\1\2",
         text,
         flags=re.IGNORECASE,
     )
-    for clause in re.split(r"[。！，,;\n；]|(?<=[?？])", text):
-        clause = clause.strip()
-        if not re.match(
-            rf"^(?:{_LOCAL_PREFIX}\s*)?(?:(?:请你?|麻烦你?)?(?:帮我)?"
-            r"(?:忘记|忘掉|清除)|(?:please )?forget my\b)",
-            clause,
-            re.IGNORECASE,
-        ):
-            continue
-        if re.search(r"怎么|如何|为什么|[?？]|功能|按钮|页面|接口|实现", clause):
-            continue
-        targets = {key for key, pat in _FORGET.items() if re.search(pat, clause)}
-        if not re.search(
-            r"偏好|习惯|要求|preferences?", clause, re.IGNORECASE
-        ) and not any(re.search(f"(?:{_FORGET[key]})$", clause) for key in targets):
-            continue
-        if re.search(r"偏好(?:时|后|会|是否|的|之前|之后)", clause):
-            continue
-        if not targets and not re.search(
-            r"所有偏好|全部偏好|清除偏好|forget my preferences", clause, re.IGNORECASE
-        ):
-            continue
-        resets.append((bool(_PROJECT.search(clause)), scenario(clause), targets))
-    return resets
+    changes = []
+    start = 0
+    for segment in re.finditer(
+        r"[^。！，,\n;；？?]+?(?:[?？]|(?<=[.!])(?=\s)|(?=[。！，,\n;；]|$))",
+        merged,
+    ):
+        if reset := _reset_clause(segment[0].strip()):
+            prefix = merged[start : segment.start()]
+            if prefix.strip(" \t\n。！，,;；"):
+                changes.append(prefix)
+            changes.append(reset)
+            start = segment.end()
+    if not changes:
+        return [text]
+    if merged[start:].strip(" \t\n。！，,;；"):
+        changes.append(merged[start:])
+    return changes
+
+
+def retractions(text: str) -> list[_Reset]:
+    return [item for item in _changes(text) if isinstance(item, tuple)]
 
 
 def preference_signal(text: str) -> bool:
@@ -262,15 +317,37 @@ class Preferences(BaseModel):
         location: Literal["user", "project", "any"] = "any",
         explicit_only: bool = False,
     ) -> None:
-        if private(text) or len(text) > 500 or _QUOTED.search(text):
-            return
-        if resets := retractions(text):
-            self.discard(resets, location=location)
-            return
+        changes = _changes(text)
+        previous = None
+        for change in changes:
+            if isinstance(change, tuple):
+                self.discard([change], location=location)
+                previous = change
+            else:
+                # 逗号连接的更正沿用项目和场景。跨句要重新指定，避免范围外溢。
+                linked = (
+                    previous if change.lstrip(" \t").startswith(("，", ",")) else None
+                )
+                self._observe_text(
+                    change,
+                    event,
+                    scope,
+                    location,
+                    explicit_only or len(changes) > 1,
+                    linked,
+                )
+                previous = None
+
+    def _observe_text(self, text, event, scope, location, explicit_only, linked):
         explicit = group_project = False
         for sentence in _SENTENCE.split(text):
             context = scope or "general"
             project = group_project
+            if linked:
+                project, focus, _ = linked
+                if focus != "general":
+                    context = focus
+                linked = None
             temporary = False
             for index, clause in enumerate(_style_clauses(sentence)):
                 if clause is None:
