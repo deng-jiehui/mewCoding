@@ -82,6 +82,33 @@ class Revision(BaseModel):
     fixes: dict[str, list[str]] = Field(default_factory=dict)
 
 
+class Recheck(BaseModel):
+    """只保存任务与验收条件的摘要，旧证据不能用于证明新版本可用。"""
+
+    steps: list[str]
+    failed_task: str
+    checks: str
+    excluded: list[str]
+    fixed: bool = False
+    fresh: list[str] = Field(default_factory=list)
+
+    def record(self, task: str) -> bool:
+        if task == self.failed_task:
+            self.fixed = True
+        elif (
+            task not in self.excluded and task not in self.fresh and len(self.fresh) < 3
+        ):
+            self.fresh.append(task)
+        return self.fixed and len(self.fresh) == 3
+
+    def status(self) -> dict:
+        return {
+            "原失败任务已通过": self.fixed,
+            "新任务通过数": len(self.fresh),
+            "所需新任务": 3,
+        }
+
+
 class Recipe(BaseModel):
     """两条独立样本形成候选，第三条同序成功后才可影响下一次任务。"""
 
@@ -95,12 +122,45 @@ class Recipe(BaseModel):
     fixes: dict[str, list[str]] = Field(default_factory=dict)
     high_water: int = 0
 
-    def observe(self, task: str, steps: list[str], ok: bool, recoveries=()) -> None:
+    recheck: Recheck | None = None
+
+    def observe(
+        self, task: str, steps: list[str], ok: bool, recoveries=(), *, checks: str = ""
+    ) -> None:
         steps = list(dict.fromkeys(s for s in steps if s in STEPS))
         key = "/".join(steps)
+        if self.recheck and self.recheck.steps == steps:
+            if not ok:
+                # 再次失败或用户否定时维持隔离，不滚动替换未解决的失败样本。
+                self.recheck = None
+            elif (
+                self.stage == "rolled_back"
+                and checks
+                and self.recheck.checks == checks
+                and not any(task in examples for examples in self.alternatives.values())
+                and self.recheck.record(task)
+            ):
+                self.steps = steps
+                self.support = [self.recheck.failed_task, *self.recheck.fresh]
+                self.rejected = [r for r in self.rejected if r != steps]
+                self._activate()
+            return
         if not ok:
             if self.steps == steps or self.stage == "active" and not steps:
+                # 有历史可用时优先恢复，不用新样本覆盖仍然可靠的工作流。
+                eligible = (
+                    self.stage == "active"
+                    and not self.history
+                    and self.steps == steps
+                    and checks
+                    and {"edit_file", "write_file"}.intersection(steps)
+                )
+                excluded = list(self.support)
                 self.rollback()
+                if eligible:
+                    self.recheck = Recheck(
+                        steps=steps, failed_task=task, checks=checks, excluded=excluded
+                    )
             else:
                 self.alternatives.pop(key, None)
             return
@@ -135,6 +195,7 @@ class Recipe(BaseModel):
                 self.history = [*self.history[-2:], prior]
             elif self.steps:
                 self.alternatives["/".join(self.steps)] = self.support
+            self.recheck = None
             self.steps, self.support = steps, self.alternatives.pop(key)
             self.stage = "observing"
 
@@ -142,10 +203,14 @@ class Recipe(BaseModel):
         if len(self.support) == 2:
             self.stage = "candidate"
         elif len(self.support) >= 3 and self.stage != "active":
-            self.stage = "active"
-            self.alternatives.clear()
-            self.fixes = self._matching_fixes(self.support)
-            self.version = self.high_water = max(self.high_water, self.version) + 1
+            self._activate()
+
+    def _activate(self) -> None:
+        self.recheck = None
+        self.stage = "active"
+        self.alternatives.clear()
+        self.fixes = self._matching_fixes(self.support)
+        self.version = self.high_water = max(self.high_water, self.version) + 1
 
     def _remember_fixes(self, task, recoveries):
         for name in recoveries:
@@ -167,6 +232,7 @@ class Recipe(BaseModel):
         ]
 
     def rollback(self) -> None:
+        self.recheck = None
         if self.steps:
             self.rejected = [*self.rejected[-7:], self.steps]
         self.alternatives.clear()

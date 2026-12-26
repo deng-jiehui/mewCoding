@@ -49,12 +49,28 @@ class LearningState(BaseModel):
     recipes: dict[str, Recipe] = Field(default_factory=dict)
     latest: Sample | None = None
 
-    def rate(self, good: bool) -> None:
+    def veto_recheck(self) -> bool:
         sample = self.latest
+        recipe = self.recipes.get(sample.key) if sample else None
+        if (
+            recipe
+            and recipe.recheck
+            and sample
+            and recipe.recheck.steps == sample.steps
+        ):
+            recipe.recheck = None
+            sample.rated, sample.positive = True, False
+            return True
+        return False
+
+    def rate(self, good: bool, *, checks="") -> None:
+        sample = self.latest
+        if not good and not checks and self.veto_recheck():
+            return
         if not sample or (sample.rated and not (sample.positive and not good)):
             raise ValueError("最近没有可评价的技能调用")
         self.recipes.setdefault(sample.key, Recipe()).observe(
-            sample.task, sample.steps, good, sample.recoveries
+            sample.task, sample.steps, good, sample.recoveries, checks=checks
         )
         sample.rated = True
         sample.positive = good
@@ -141,6 +157,7 @@ class LocalLearning:
         verified: bool | None,
         recoveries: tuple[str, ...] = (),
         previous: str | None = None,
+        checks: str = "",
     ) -> None:
         if not text or private(text):
             return
@@ -152,6 +169,8 @@ class LocalLearning:
                 if last and (previous is None or last.event == previous):
                     if not last.rated or (last.positive and not positive):
                         project.rate(positive)
+                    elif not positive:
+                        project.veto_recheck()
                     last.event = event
                 return
             # 用户明确指定的习惯独立于代码验收，失败时不采集隐含纠正。
@@ -173,7 +192,7 @@ class LocalLearning:
                     recoveries=sorted(recoveries),
                 )
                 if verified is not None:
-                    project.rate(verified)
+                    project.rate(verified, checks=checks)
 
     def control(self, command: str) -> str:
         op, _, name = command.strip().partition(" ")
@@ -207,6 +226,7 @@ class LocalLearning:
                             "样本数": len(v.support),
                             "步骤": v.steps,
                             "恢复经验": v.lessons(),
+                            **({"待复核": v.recheck.status()} if v.recheck else {}),
                             "可回退版本": [r.version for r in v.history],
                         }
                         for k, v in project.recipes.items()
@@ -279,11 +299,11 @@ class LearningTurn:
                     self.error = "无法撤回偏好，请检查本地存储"
             return
         verified = None
+        latest = {(v.workspace, v.command): v.status for v in turn.verification}
         if reason == "verification_failed":
             verified = False
-        elif turn.verification:
+        elif latest:
             # 修复后同一工作区重跑同一条验证可以恢复。其他工作区或命令不能代替。
-            latest = {(v.workspace, v.command): v.status for v in turn.verification}
             if "failed" in latest.values():
                 verified = False
             elif all(value == "passed" for value in latest.values()):
@@ -293,6 +313,15 @@ class LearningTurn:
                     "write_file",
                 }.intersection(self.steps):
                     self.trace.recovered.add("verification_repair")
+        checks = ""
+        if (
+            latest
+            and verified is not None
+            and all(w and command for w, command in latest)
+            and set(latest.values()) <= {"passed", "failed"}
+            and verified == ("failed" not in latest.values())
+        ):
+            checks = digest(json.dumps(sorted(latest), ensure_ascii=False))
         try:
             await asyncio.to_thread(
                 self.store.complete,
@@ -303,6 +332,7 @@ class LearningTurn:
                 verified,
                 tuple(self.trace.recovered),
                 self.previous,
+                checks,
             )
         except (OSError, sqlite3.Error, ValueError):
             self.error = "无法写入自适应经验，本次学习已跳过"
