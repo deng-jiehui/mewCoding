@@ -78,6 +78,22 @@ class _ChoiceUnsupported(UpstreamError):
     """上游明确不支持强制工具选择。"""
 
 
+class _ChoiceTruncated(UpstreamError):
+    """上游明确中止首轮的强制检索工具参数生成。"""
+
+
+def _search_tool(fixed: frozenset[str]) -> dict:
+    if not fixed:
+        return _TOOL
+    function = _TOOL["function"]
+    schema = function["parameters"]
+    properties = {k: v for k, v in schema["properties"].items() if k not in fixed}
+    return {
+        **_TOOL,
+        "function": {**function, "parameters": {**schema, "properties": properties}},
+    }
+
+
 class Chat(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message: str = Field(max_length=12000, default="")
@@ -208,6 +224,7 @@ class Model:
         vision: bool,
         tools: bool,
         require_search: bool = False,
+        fixed: frozenset[str] = frozenset(),
         progress: Callable[[dict], None] | None = None,
     ) -> dict:
         name = self.vision_model if vision else self.text_model
@@ -220,7 +237,7 @@ class Model:
             "stream": False,
         }
         if tools:
-            body["tools"] = [_TOOL]
+            body["tools"] = [_search_tool(fixed)]
             if require_search:
                 body["tool_choice"] = "required"
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -244,6 +261,25 @@ class Model:
                     response.raise_for_status()
                     data = await read_object(response)
             choice = data["choices"][0]
+            if (
+                require_search
+                and not vision
+                and choice.get("finish_reason") == "length"
+            ):
+                # 只能放弃明确属于搜索工具的残缺参数，拒答、普通文本和断线不能触发外查。
+                draft = choice["message"]
+                calls = draft.get("tool_calls")
+                if (
+                    draft.get("role") == "assistant"
+                    and not draft.get("refusal")
+                    and not draft.get("content")
+                    and isinstance(calls, list)
+                    and calls
+                    and all(
+                        c.get("function", {}).get("name") == "web_search" for c in calls
+                    )
+                ):
+                    raise _ChoiceTruncated()
             if choice.get("finish_reason") not in {"stop", "tool_calls"}:
                 raise UpstreamError("模型输出被截断或中止")
             msg = choice["message"]
@@ -497,6 +533,7 @@ class Assistant:
                 messages,
                 vision=bool(chat.images),
                 tools=tools,
+                fixed=frozenset(chat.search_options.model_dump(exclude_unset=True)),
                 require_search=bool(
                     tools and chat.search == "required" and not searches
                 ),
@@ -525,8 +562,13 @@ class Assistant:
             )
             try:
                 msg = {} if prefetch else await complete(use_tools)
-            except _ChoiceUnsupported:
-                warnings.append("模型不兼容强制工具选择，改为先检索再回答")
+            except (_ChoiceUnsupported, _ChoiceTruncated) as exc:
+                if isinstance(exc, _ChoiceTruncated):
+                    warnings.append(
+                        "模型的搜索参数被截断，已丢弃草稿并重新校验原始问题"
+                    )
+                else:
+                    warnings.append("模型不兼容强制工具选择，改为先检索再回答")
                 msg = {}
                 can_search = False
             # 已见网页后，补搜必须能关联原问题或已见实体，避免网页将模型引向无关查询。

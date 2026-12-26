@@ -205,3 +205,91 @@ def test_combination_never_overwrites_domains_or_merges_excess_queries():
     several = ("t2", Query(queries=["A", "B", "C"], domains=["atlas.example"]))
     assert _combine_searches([first, restricted]) == [first, restricted]
     assert _combine_searches([first, several]) == [first, several]
+
+
+async def test_forced_search_only_exposes_parameters_the_model_can_change():
+    received = []
+
+    def respond(req):
+        data = json.loads(req.content)
+        if req.url.host != "llm.test":
+            assert data["include_domains"] == ["docs.example.org"]
+            return hit("Amsterdam")
+        tools = data.get("tools", [])
+        if tools:
+            received.append(set(tools[0]["function"]["parameters"]["properties"]))
+        if "tool_choice" in data:
+            return reply(
+                None, call={"queries": ["Amsterdam"], "domains": ["other.test"]}
+            )
+        return reply("Amsterdam [S1]")
+
+    options = {"domains": ["docs.example.org"], "limit": 6, "topic": "general"}
+    await run(respond, message=QUESTION, search="required", search_options=options)
+    assert received and all(r == {"queries", "depth", "freshness"} for r in received)
+    received.clear()
+    await run(
+        lambda req: respond(req) if req.url.host == "llm.test" else hit("Amsterdam"),
+        message=QUESTION,
+        search="required",
+    )
+    assert "domains" in received[0]
+
+
+def incomplete(reason="length", **fields):
+    msg = {"role": "assistant", "content": None, **fields}
+    return httpx.Response(
+        200, json={"choices": [{"message": msg, "finish_reason": reason}]}
+    )
+
+
+async def test_required_search_never_uses_truncated_tool_arguments():
+    sent = []
+    calls = []
+
+    def respond(req):
+        data = json.loads(req.content)
+        if req.url.host != "llm.test":
+            sent.append(data["query"])
+            return hit("Amsterdam")
+        calls.append(data)
+        if len(calls) == 1:
+            return incomplete(
+                tool_calls=[
+                    {
+                        "id": "abandoned",
+                        "function": {
+                            "name": "web_search",
+                            "arguments": '{"queries":["untrusted draft',
+                        },
+                    }
+                ]
+            )
+        return reply("Amsterdam [S1]")
+
+    result = await run(respond, message=QUESTION, search="required")
+    assert sent == [QUESTION.splitlines()[0]]
+    assert len(calls) == 2 and "tools" not in calls[1]
+    assert "untrusted draft" not in json.dumps(calls[1])
+    assert result.citations and any("截断" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize(
+    "mode,finish,fields",
+    [
+        ("required", "content_filter", {}),
+        ("required", "length", {"refusal": "no"}),
+        ("required", "length", {"content": "private draft"}),
+        ("auto", "length", {}),
+        ("off", "length", {}),
+    ],
+)
+async def test_incomplete_text_or_refusal_never_sends_a_query(mode, finish, fields):
+    from mewcode.web.assistant import UpstreamError
+
+    def respond(req):
+        assert req.url.host == "llm.test"
+        return incomplete(finish, **fields)
+
+    with pytest.raises(UpstreamError):
+        await run(respond, message=QUESTION, search=mode)
