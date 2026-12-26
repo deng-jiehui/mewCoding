@@ -87,7 +87,9 @@ def site_rank(report: dict, target: str) -> int:
     return 0
 
 
-def check(client: httpx.Client, *, questions=False, vision=False, sites=False) -> bool:
+def check(
+    client: httpx.Client, *, questions=False, vision=False, sites=False, charts=False
+) -> bool:
     def post(path, data):
         response = client.post(path, json=data)
         response.raise_for_status()
@@ -181,6 +183,13 @@ def check(client: httpx.Client, *, questions=False, vision=False, sites=False) -
         )
         print("蓝色样本识别", "通过" if recognized else "待核查")
         ok = ok and recognized
+    if charts:
+        from .vision_checks import visual_cases
+
+        for case in visual_cases():
+            passed = case.passed(post("/v1/chat", case.request()))
+            print(case.label, "通过" if passed else "待核查")
+            ok = ok and passed
     return ok
 
 
@@ -194,6 +203,9 @@ def main():
     )
     parser.add_argument(
         "--vision", action="store_true", help="提交一张程序生成的蓝色小图"
+    )
+    parser.add_argument(
+        "--charts", action="store_true", help="追加三道图形计数、图表读数与双图比较题"
     )
     parser.add_argument(
         "--sites", action="store_true", help="追加 8 条通用网页检索，统计目标域名排名"
@@ -210,7 +222,11 @@ def main():
             follow_redirects=False,
         ) as client:
             ok = check(
-                client, questions=args.questions, vision=args.vision, sites=args.sites
+                client,
+                questions=args.questions,
+                vision=args.vision,
+                sites=args.sites,
+                charts=args.charts,
             )
     except httpx.HTTPStatusError as error:
         parser.exit(1, f"验收请求失败，HTTP {error.response.status_code}\n")

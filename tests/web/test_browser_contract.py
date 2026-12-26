@@ -136,3 +136,68 @@ async def test_model_cannot_expand_search_using_unrelated_embedded_instructions(
 
     result = await run(respond, message="FastAPI", search="required")
     assert calls == ["FastAPI"] and result.citations
+
+
+def test_server_can_opt_in_to_one_trusted_agent_gateway(monkeypatch, tmp_path):
+    from mewcode.web.api import Settings
+
+    settings(monkeypatch, tmp_path)
+    for key in ("MEW_WEB_MODEL", "MEW_WEB_MODEL_URL", "MEW_WEB_MODEL_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    project = tmp_path / "mewcode.yaml"
+    project.write_text(
+        "protocol: openai\nmodel: fixture-text\nbase_url: https://gateway.example/v1/\n"
+        "api_key: fixture-private-key\nsystem_prompt: should-not-be-forwarded\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    assert not Settings.from_env().text_model
+    monkeypatch.setenv("MEW_WEB_MODEL_CONFIG", str(project))
+    cfg = Settings.from_env()
+    assert (cfg.model_url, cfg.text_model) == (
+        "https://gateway.example/v1",
+        "fixture-text",
+    )
+    assert cfg.api_key == "fixture-private-key"
+    assert "fixture-private-key" not in repr(cfg)
+    assert not cfg.vision_model
+    monkeypatch.setenv("MEW_WEB_VISION_MODEL", "vision")
+    monkeypatch.setenv("MEW_WEB_MODEL", "other")
+    cfg = Settings.from_env()
+    assert (cfg.text_model, cfg.vision_model) == ("other", "vision")
+    assert "should-not-be-forwarded" not in repr(cfg)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["foreign_url", "extra_key", "relative", "wrong_protocol", "invalid", "missing"],
+)
+def test_cannot_mix_gateway_key_or_silently_change_address(
+    monkeypatch, tmp_path, invalid
+):
+    from mewcode.web.api import Settings
+
+    settings(monkeypatch, tmp_path)
+    for key in ("MEW_WEB_MODEL_URL", "MEW_WEB_MODEL_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    text = (
+        "protocol: openai\nmodel: model-name\nbase_url: https://first.example/v1\n"
+        "api_key: private-value\n"
+    )
+    gateway = tmp_path / "explicit.yaml"
+    if invalid == "foreign_url":
+        monkeypatch.setenv("MEW_WEB_MODEL_URL", "https://second.example/v1")
+    if invalid == "extra_key":
+        monkeypatch.setenv("MEW_WEB_MODEL_KEY", "private-value")
+    if invalid == "wrong_protocol":
+        text = text.replace("openai", "anthropic")
+    if invalid == "invalid":
+        text = "api_key: [private-value"
+    if invalid != "missing":
+        gateway.write_text(text, encoding="utf-8")
+    monkeypatch.setenv(
+        "MEW_WEB_MODEL_CONFIG", gateway.name if invalid == "relative" else str(gateway)
+    )
+    with pytest.raises(ValueError, match="MEW_WEB_MODEL_CONFIG") as exc:
+        Settings.from_env()
+    assert "private-value" not in str(exc.value)

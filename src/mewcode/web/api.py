@@ -23,6 +23,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from mewcode.config import load_config
+from mewcode.errors import ConfigError
 from mewcode.evolution.preferences import preference_choices
 
 from .assistant import Answer, Assistant, Chat, Model, UpstreamError
@@ -116,16 +118,32 @@ class Settings(BaseModel):
             identity = json.loads(env.get("MEW_WEB_JWT", "null"))
         except ValueError:
             raise ValueError("访问凭证配置必须是合法 JSON") from None
+        model_url = env.get("MEW_WEB_MODEL_URL", "https://api.openai.com/v1")
+        api_key = env.get("MEW_WEB_MODEL_KEY", "")
+        model = env.get("MEW_WEB_MODEL", "")
+        # 只读取运维明确指定的可信文件，绝不自动发现当前目录或租户工作区的配置。
+        if path := env.get("MEW_WEB_MODEL_CONFIG"):
+            if not Path(path).is_absolute() or env.get("MEW_WEB_MODEL_URL") or api_key:
+                raise ValueError(
+                    "MEW_WEB_MODEL_CONFIG 须为绝对路径，不能同时配置网关地址或密钥"
+                )
+            try:
+                cfg = load_config(Path(path))
+            except (ConfigError, ValueError, TypeError, RecursionError):
+                raise ValueError("无法加载 MEW_WEB_MODEL_CONFIG") from None
+            if cfg.protocol != "openai":
+                raise ValueError("MEW_WEB_MODEL_CONFIG 需使用 OpenAI 兼容协议")
+            model_url, api_key, model = cfg.base_url, cfg.api_key, model or cfg.model
         return cls(
             credentials=credentials,
             jwt=identity,
             database_url=env.get(
                 "MEW_WEB_DATABASE_URL", f"sqlite:///{Path.home() / '.mewcode-web.db'}"
             ),
-            model_url=env.get("MEW_WEB_MODEL_URL", "https://api.openai.com/v1"),
-            text_model=env.get("MEW_WEB_MODEL", ""),
+            model_url=model_url,
+            text_model=model,
             vision_model=env.get("MEW_WEB_VISION_MODEL", ""),
-            api_key=env.get("MEW_WEB_MODEL_KEY", ""),
+            api_key=api_key,
             tavily=env.get("MEW_WEB_TAVILY_KEY", ""),
             brave=env.get("MEW_WEB_BRAVE_KEY", ""),
             deepseek=env.get("MEW_WEB_DEEPSEEK_SEARCH_KEY", ""),

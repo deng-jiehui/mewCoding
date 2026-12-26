@@ -1,6 +1,6 @@
 # 通用网页助手后端
 
-使用 FastAPI 提供 REST 和 SSE 接口，SQLite 可单机试用，PostgreSQL 支持多进程共享。服务独立运行，不加载本地编程助手的命令、读写文件、MCP、项目指令、技能脚本、对话或密钥。网页端只需要用户访问令牌。服务没有内置聊天页面，`/docs` 提供交互式接口文档。
+使用 FastAPI 提供 REST 和 SSE 接口，SQLite 可单机试用，PostgreSQL 支持多进程共享。服务独立运行，不加载本地编程助手的命令、文件工具、MCP、项目指令、技能脚本或对话。默认不读取本地编程助手配置。网页端只需要用户访问令牌。服务没有内置聊天页面，`/docs` 提供交互式接口文档。
 
 ## 先跑一次搜索
 
@@ -27,6 +27,14 @@ $env:MEW_WEB_TAVILY_KEY = $env:TAVILY_API_KEY
 $env:MEW_WEB_BRAVE_KEY = $env:BRAVE_SEARCH_API_KEY
 # 模型不支持工具调用时设为 false，明确要求检索的提问会先搜后答
 $env:MEW_WEB_TOOL_CALLING = "true"
+```
+
+也可以复用可信服务器上已有的项目网关。明确设置 `MEW_WEB_MODEL_CONFIG` 的绝对路径，服务启动时读取 OpenAI 兼容地址、密钥和文本模型名。它不会查找仓库中的配置。请勿把路径指向租户可写目录。`MEW_WEB_MODEL` 可单独覆盖文本模型名，识图须另设 `MEW_WEB_VISION_MODEL`。服务拒绝同时设置配置文件和非空的 `MEW_WEB_MODEL_URL` 或 `MEW_WEB_MODEL_KEY`，以免向另一个地址发送密钥。
+
+```powershell
+# 在新终端中使用自己控制的文件，保留上方的用户凭证和检索设置
+$env:MEW_WEB_MODEL_CONFIG = (Resolve-Path -LiteralPath ".\mewcode.yaml").Path
+$env:MEW_WEB_VISION_MODEL = "替换为网关上的视觉模型名"
 ```
 
 **本机开发**可选用以下后台启动方式，保留当前终端的 `$token`。也可直接前台运行 `.\.venv\Scripts\mewcode-web.exe`，按 Ctrl+C 结束。
@@ -166,13 +174,13 @@ Invoke-RestMethod "$base/v1/chat" -Method Post -Headers $headers -ContentType "a
 
 ## 验证实际接入的服务
 
-使用独立的测试账号。检查只发送内置公开问题和一张程序生成的蓝色小图，问答均为临时请求。搜索和模型调用仍可能计费。默认只检查健康、能力和一次检索。`--sites` 追加 8 条中英文检索，检查预设官网在不限制域名时的排名。`--questions` 追加 3 道公开题，`--vision` 追加 1 次图片识别，可单独使用。
+使用独立的测试账号。检查只发送内置公开问题和程序生成的图片，问答均为临时请求。搜索和模型调用仍可能计费。默认只检查健康、能力和一次检索。`--sites` 追加 8 条中英文检索，检查预设官网在不限制域名时的排名。`--questions` 追加 3 道公开题，`--vision` 追加 1 次蓝色图片识别。`--charts` 追加 3 个临时请求，分别检查条件计数、柱状图读数和双图增量比较。各选项均可单独使用。
 
 ```powershell
 $env:MEW_WEB_USER_TOKEN = $token
 .\.venv\Scripts\python.exe -m mewcode.web.verify --base $base
 .\.venv\Scripts\python.exe -m mewcode.web.verify --base $base --sites
-.\.venv\Scripts\python.exe -m mewcode.web.verify --base $base --questions --vision
+.\.venv\Scripts\python.exe -m mewcode.web.verify --base $base --questions --vision --charts
 ```
 
 退出码 0 表示所选样本满足预设条件。`--sites` 需要通用搜索源，要求每个预设域名均排在前三，同时报告首位命中和前六条内的平均倒数排名。公开问答题要求答案和正文实际引用的同一条证据都包含预期信息。未配置模型、检索无结果或模型拒答时按未通过处理。详细结果和限制见[验收记录](assistant-validation.md)。
