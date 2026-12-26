@@ -23,7 +23,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from mewcode.evolution.preferences import Preferences, private
+from mewcode.evolution.preferences import PreferenceEdits, Preferences, private
 
 from .assistant import Answer, Chat
 from .followup import public_focus
@@ -69,6 +69,15 @@ class Active(Scoped, Base):
     expires: Mapped[float] = mapped_column(Float)
 
 
+class PreferenceGuard(Scoped, Base):
+    """仅在用户更新偏好时有未完成的请求才写入，随原请求租约回收。"""
+
+    __tablename__ = "web_preference_guards"
+    nonce: Mapped[str] = mapped_column(String(36), primary_key=True)
+    expires: Mapped[float] = mapped_column(Float)
+    fields: Mapped[list[str]] = mapped_column(JSON)
+
+
 class Profile(Scoped, Base):
     __tablename__ = "web_preferences"
     payload: Mapped[dict] = mapped_column(JSON)
@@ -105,6 +114,7 @@ class Ticket:
     preferences: Preferences = field(default_factory=Preferences)
     cached: dict | None = None
     search_focus: str = ""
+    earlier: tuple[str, ...] = ()
 
 
 def fingerprint(chat: Chat) -> str:
@@ -133,12 +143,51 @@ class Store:
         row = db.scalar(
             select(Meter).where(Meter.tenant == who.tenant).with_for_update()
         )
+        now = time.time()
         db.execute(
-            delete(Active).where(
-                Active.tenant == who.tenant, Active.expires <= time.time()
+            delete(Active).where(Active.tenant == who.tenant, Active.expires <= now)
+        )
+        db.execute(
+            delete(PreferenceGuard).where(
+                PreferenceGuard.tenant == who.tenant, PreferenceGuard.expires <= now
             )
         )
         return row
+
+    @staticmethod
+    def _protect(
+        db: Session,
+        who: Owner,
+        fields: set[str],
+        earlier: tuple[str, ...] | None = None,
+    ) -> None:
+        # 租户锁内只给尚未完成的旧请求加标记。取消、重试和稍后提交的新请求互不影响。
+        if not fields or earlier == ():
+            return
+        query = select(Active).where(Active.owned(who), Active.chat_id != "")
+        if earlier is not None:
+            query = query.where(Active.nonce.in_(earlier))
+        for active in db.scalars(query.with_for_update()):
+            key = {"tenant": who.tenant, "user_id": who.user, "nonce": active.nonce}
+            marker = db.get(PreferenceGuard, key)
+            if marker is None:
+                db.add(
+                    PreferenceGuard(
+                        **key, expires=active.expires, fields=sorted(fields)
+                    )
+                )
+            else:
+                marker.fields = sorted(fields.union(marker.fields))
+
+    @staticmethod
+    def _guard(db: Session, ticket: Ticket) -> list[str]:
+        who = ticket.owner
+        key = {"tenant": who.tenant, "user_id": who.user, "nonce": ticket.nonce}
+        marker = db.get(PreferenceGuard, key)
+        if marker is None:
+            return []
+        db.delete(marker)
+        return marker.fields
 
     @staticmethod
     def _profile(db: Session, who: Owner) -> Preferences:
@@ -215,6 +264,15 @@ class Store:
             if usage.used >= self.rpm or count >= self.concurrency:
                 raise ServiceError(429, "租户请求额度或并发数已达上限")
             usage.used += 1
+            if count and chat and not chat.temporary:
+                # 只记当时已存在的请求，避免跨主机依赖墙钟来比较先后顺序。
+                ticket.earlier = tuple(
+                    db.scalars(
+                        select(Active.nonce).where(
+                            Active.owned(who), Active.chat_id != ""
+                        )
+                    )
+                )
             db.add(
                 Active(
                     tenant=who.tenant,
@@ -240,6 +298,8 @@ class Store:
     def release(self, ticket: Ticket) -> None:
         with self.session.begin() as db:
             db.execute(delete(Active).where(self._claim(ticket)))
+            if ticket.conversation:
+                self._guard(db, ticket)
 
     def finish(self, ticket: Ticket, chat: Chat, result: Answer) -> dict:
         who = ticket.owner
@@ -249,6 +309,7 @@ class Store:
             removed = db.execute(delete(Active).where(self._claim(ticket)))
             if removed.rowcount != 1:
                 raise ServiceError(409, "请求已过期，请重试")
+            protected = self._guard(db, ticket)
             if chat.temporary:
                 return {
                     **payload,
@@ -277,7 +338,9 @@ class Store:
                     if result.search_calls
                     else None
                 )
-                prefs.observe(chat.message, ticket.request, scope)
+                edits = PreferenceEdits(protected)
+                prefs.observe(chat.message, ticket.request, scope, edits=edits)
+                self._protect(db, who, edits.committed, ticket.earlier)
                 after = prefs.model_dump(mode="json")
                 if before != after:
                     db.merge(
@@ -339,6 +402,7 @@ class Store:
                 prefs.update(scope, changes)
             except ValueError:
                 raise ServiceError(422, "偏好名称或取值不受支持") from None
+            self._protect(db, who, {f"{scope}/{key}" for key in changes})
             db.merge(
                 Profile(
                     tenant=who.tenant,
@@ -351,4 +415,5 @@ class Store:
     def forget(self, who: Owner):
         with self.session.begin() as db:
             self._lock(db, who)
+            self._protect(db, who, {"*/*"})
             db.execute(delete(Profile).where(Profile.owned(who)))

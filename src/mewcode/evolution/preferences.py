@@ -290,21 +290,49 @@ def preference_signal(text: str) -> bool:
     )
 
 
+class PreferenceEdits:
+    """并发输入按字段合并。这里只记录作用域和字段名称，不记录用户值。"""
+
+    def __init__(self, protected=()):
+        self.protected = set(protected)
+        self.committed: set[str] = set()
+
+    def locked(self, scope: str, key: str) -> bool:
+        return bool(
+            self.protected.intersection(
+                ("*/*", f"*/{key}", f"{scope}/*", f"{scope}/{key}")
+            )
+        )
+
+    def clear(self, focus: str, keys: set[str]) -> None:
+        scope = "*" if focus == "general" else focus
+        self.committed.update(f"{scope}/{key}" for key in (keys or {"*"}))
+
+
 class Preferences(BaseModel):
     confirmed: dict[str, dict[str, str]] = Field(default_factory=dict)
     pending: dict[str, tuple[str, str]] = Field(default_factory=dict)
 
-    def discard(self, resets, *, location="any") -> None:
+    def discard(
+        self, resets, *, location="any", edits: PreferenceEdits | None = None
+    ) -> None:
+        edits = edits or PreferenceEdits()
         for local, focus, keys in resets:
             if local and location == "user":
                 continue
+            edits.clear(focus, keys)
             for name, values in self.confirmed.items():
                 if focus == "general" or name == focus:
                     for key in keys or list(values):
-                        values.pop(key, None)
+                        if not edits.locked(name, key):
+                            values.pop(key, None)
             for token in list(self.pending):
                 scope, _, key = token.partition("/")
-                if (focus == "general" or focus == scope) and (not keys or key in keys):
+                if (
+                    (focus == "general" or focus == scope)
+                    and (not keys or key in keys)
+                    and not edits.locked(scope, key)
+                ):
                     self.pending.pop(token)
         self.confirmed = {k: v for k, v in self.confirmed.items() if v}
 
@@ -316,12 +344,14 @@ class Preferences(BaseModel):
         *,
         location: Literal["user", "project", "any"] = "any",
         explicit_only: bool = False,
+        edits: PreferenceEdits | None = None,
     ) -> None:
+        edits = edits or PreferenceEdits()
         changes = _changes(text)
         previous = None
         for change in changes:
             if isinstance(change, tuple):
-                self.discard([change], location=location)
+                self.discard([change], location=location, edits=edits)
                 previous = change
             else:
                 # 逗号连接的更正沿用项目和场景。跨句要重新指定，避免范围外溢。
@@ -335,10 +365,11 @@ class Preferences(BaseModel):
                     location,
                     explicit_only or len(changes) > 1,
                     linked,
+                    edits,
                 )
                 previous = None
 
-    def _observe_text(self, text, event, scope, location, explicit_only, linked):
+    def _observe_text(self, text, event, scope, location, explicit_only, linked, edits):
         explicit = group_project = False
         for sentence in _SENTENCE.split(text):
             context = scope or "general"
@@ -374,7 +405,7 @@ class Preferences(BaseModel):
                 if not explicit and (explicit_only or not _CORRECTION.search(clause)):
                     continue
                 self._observe_clause(
-                    clause, event, context, explicit, location, project
+                    clause, event, context, explicit, location, project, edits
                 )
 
     def _observe_clause(
@@ -385,6 +416,7 @@ class Preferences(BaseModel):
         explicit: bool,
         location: str,
         project: bool,
+        edits: PreferenceEdits,
     ):
         negative = re.search(
             r"不要|别用|不用|不再|不喜欢|不需要|不想|禁止|\b(not|never|don't)\b",
@@ -397,16 +429,21 @@ class Preferences(BaseModel):
                 continue
             if key == "delegation" and not explicit:
                 continue
+            if edits.locked(context, key):
+                continue
+            name = f"{context}/{key}"
             if negative and key != "delegation":
                 if explicit and self.confirmed.get(context, {}).get(key) == value:
                     self.confirmed[context].pop(key)
-                self.pending.pop(f"{context}/{key}", None)
+                self.pending.pop(name, None)
+                if explicit:
+                    edits.committed.add(name)
                 continue
-            name = f"{context}/{key}"
             old = self.pending.get(name)
             if explicit or (old and old[0] == value and old[1] != event):
                 self.confirmed.setdefault(context, {})[key] = value
                 self.pending.pop(name, None)
+                edits.committed.add(name)
             else:
                 self.pending[name] = value, event
 
