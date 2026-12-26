@@ -184,3 +184,48 @@ def test_replay_preserves_both_sides_for_comparison(tmp_path, monkeypatch):
     result = compare(a, b, tmp_path)
     assert result["identical"]
     assert result["before"]["fixed"] == 1 and result["after"]["preserved"] == 1
+
+
+def test_trial_report_separates_token_cost_unknown_usage_and_no_patch(
+    tmp_path, monkeypatch
+):
+    from mewcode.evaluation.horizon.replay_verified import replay
+    from mewcode.evaluation.horizon.study import _verified
+
+    folder, row = make_run(tmp_path, monkeypatch)
+    row["elapsed"] = 123.45
+    row["calls"][0].update(
+        input_tokens=500, output_tokens=33, cache_read_input_tokens=4
+    )
+    row["calls"].append({"number": 2, "status": "timeout"})
+    row["requests"] = 2
+    row["usage"] = {
+        "input_tokens": 500,
+        "output_tokens": 33,
+        "cache_read_input_tokens": 4,
+    }
+    (folder / "results.json").write_text(json.dumps([row]), encoding="utf-8")
+    report = replay(folder, tmp_path)
+    assert report["input_tokens"] == 500 and report["output_tokens"] == 33
+    assert report["cache_read_input_tokens"] == 4 and report["usage_missing"] == 1
+    assert report["elapsed"] == 123.45 and report["with_patch"] == 1
+    assert report["cases"][0]["changed_files"] == [A]
+    panel = _verified("测评", "", {"before": report, "after": report}).panel(1)
+    assert "未回报用量" in panel and "123.45" in panel and "有补丁" in panel
+    assert "500" in panel and "33" in panel
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [("input_tokens", True), ("output_tokens", -1), ("seconds", float("inf"))],
+)
+def test_ill_formed_or_negative_usage_is_not_a_cost_saving(
+    tmp_path, monkeypatch, key, value
+):
+    from mewcode.evaluation.horizon.replay_verified import replay
+
+    folder, row = make_run(tmp_path, monkeypatch)
+    row["calls"][0][key] = value
+    (folder / "results.json").write_text(json.dumps([row]), encoding="utf-8")
+    with pytest.raises(ValueError):
+        replay(folder, tmp_path)

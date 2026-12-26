@@ -437,3 +437,26 @@ def test_change_log_must_agree_with_file_snapshot(tmp_path, monkeypatch):
     data.rows["inventory"]["stages"][0]["changed"] = ["other.py"]
     result = report.regrade(data)
     assert not result["identical"] and result["differences"][0]["files_mismatch"]
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        (
+            "usage",
+            {"input_tokens": 1, "output_tokens": 6, "cache_read_input_tokens": 0},
+        ),
+        ("elapsed", 0.1),
+        ("number", True),
+        ("seconds", -0.1),
+    ],
+)
+def test_reject_inconsistent_costs(tmp_path, key, value):
+    root = tmp_path / "tampered"
+    run = batch(root)
+    row = next(iter(run.rows.values()))
+    target = row["stages"][0]["calls"][0] if key in {"number", "seconds"} else row
+    target[key] = value
+    write(root / "results.json", [row])
+    with pytest.raises(ValueError):
+        read_batch(root)

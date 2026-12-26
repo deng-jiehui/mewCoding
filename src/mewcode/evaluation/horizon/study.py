@@ -31,10 +31,22 @@ def _verified(label, note, pair):
         for title, k in (
             ("全部测试通过", "resolved"),
             ("通过且按时交付", "accepted"),
+            ("有补丁的任务", "with_patch"),
+            ("目标修复总数", "fixed"),
+            ("原有行为保留数", "preserved"),
             ("模型请求", "requests"),
+            ("输入令牌", "input_tokens"),
+            ("输出令牌", "output_tokens"),
+            ("未回报用量的请求", "usage_missing"),
             ("缺失测试", "missing"),
         )
     ]
+    rows.append(
+        (
+            "耗时（秒）",
+            *(s["elapsed"] if s["elapsed"] is not None else "未记录" for s in sides),
+        )
+    )
     for a, b in zip(before["cases"], after["cases"], strict=True):
         name = a["case_id"]
         for title, key, total in (
@@ -45,6 +57,9 @@ def _verified(label, note, pair):
                 (name + " · " + title, *(f"{s[key]} / {s[total]}" for s in (a, b)))
             )
         rows.append((name + " · 终态", a["stop_reason"], b["stop_reason"]))
+        rows.append(
+            (name + " · 修改文件数", *(len(s["changed_files"]) for s in (a, b)))
+        )
         if a.get("timed_out") or b.get("timed_out"):
             rows.append(
                 (

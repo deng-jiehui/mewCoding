@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from .accounting import costs
 from .scoring import InfrastructureError, final_verdict, grade, resolve_image
 from .suite import select
 
@@ -65,8 +65,6 @@ def _verify_row(row, manifest, project):
             or any(call.get("kind") != "lead" for call in stage["calls"])
         ):
             raise ValueError("单智能体对照中出现了额外模型调用")
-        if not math.isfinite(stage["elapsed"]) or stage["elapsed"] < 0:
-            raise ValueError("阶段耗时无效")
         if stage["reason"] == "unavailable":
             if index != len(stages) or stage["checks"] is not None:
                 raise ValueError("不可用批次不能带入分数")
@@ -82,14 +80,7 @@ def _verify_row(row, manifest, project):
         ):
             raise ValueError("验收缺失、重复或类型无效")
     calls = [c for s in stages for c in s["calls"]]
-    if row["requests"] != len(calls):
-        raise ValueError("请求数与明细不符")
-    if any(
-        type(c.get(k, 0)) is not int or c.get(k, 0) < 0
-        for c in calls
-        for k in ("input_tokens", "output_tokens", "cache_read_input_tokens")
-    ):
-        raise ValueError("用量无效")
+    costs(row, calls, stages=stages)
     if any(
         row.get(k) != v
         for k, v in final_verdict(stages).items()

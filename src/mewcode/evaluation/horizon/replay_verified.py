@@ -14,6 +14,7 @@ from mewcode.evaluation.verified.cases import CASES, LONG, Case, validate_filena
 from mewcode.evaluation.verified.driver import make_patch
 from mewcode.evaluation.verified.grader import grade
 
+from .accounting import TOKENS, costs
 from .scoring import InfrastructureError, resolve_image
 
 _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\n")
@@ -166,6 +167,7 @@ def replay(path: Path, data: Path):
             or row["accepted"] is not (completed and expected["resolved"])
         ):
             raise ValueError("不可判分或归档记录不一致")
+        cost = costs(row, row["calls"])
         changes = restore(task.base, patch, source=task.source)
         if sorted(changes) != row["changed_files"]:
             raise ValueError("变更路径清单不符")
@@ -177,6 +179,8 @@ def replay(path: Path, data: Path):
                 "stop_reason": row["stop_reason"],
                 "accepted": completed and score["resolved"],
                 "requests": row["requests"],
+                "changed_files": sorted(changes),
+                **cost,
                 **score,
             }
         )
@@ -186,9 +190,17 @@ def replay(path: Path, data: Path):
         "runtime_sha256": manifest["runtime_sha256"],
         "identical": all(r["identical"] for r in details),
         "requests": len(calls),
+        "with_patch": sum(bool(r["changed_files"]) for r in details),
+        "elapsed": (
+            round(sum(r["elapsed"] for r in details), 2)
+            if all(r["elapsed"] is not None for r in details)
+            else None
+        ),
         **{
             key: sum(r[key] for r in details)
             for key in (
+                *TOKENS,
+                "usage_missing",
                 "resolved",
                 "accepted",
                 "fixed",
