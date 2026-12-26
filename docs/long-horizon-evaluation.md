@@ -101,6 +101,30 @@ mewcode-horizon-report "$run/lead" --compare "$run/result-candidate" --html "$ru
 
 运行命令退出码 0 表示全通过，1 表示有未通过任务，2 表示参数或环境不可用。比较命令 0 表示比较成立，和胜负无关。可选的 `--html` 生成离线报告，点击项目可以展开三轮结果和退化清单。页面无需脚本和外部服务。每个批次的 `manifest.json`、`results.json`、各阶段文件、补丁及轨迹都可复查。`mewcode-eval --import <批次目录>` 可将结果导入[评测控制台](evaluation.md)。离线复判会重新跑所有快照，仅对比检查结果，不请求模型。
 
+## 整批复判
+
+解压实验资料后，可以一次校验整组实验，不需要模型密钥。只对可信来源的本地归档操作，确认 Docker 中已有各批次记录的固定镜像。若清单中只有原创题，省略后两个数据目录参数即可。真实仓库的准备方式见下文及[超四小时实例](verified-long.md)。
+
+```powershell
+python -m mewcode.evaluation.horizon.study .\results --output .\replayed --data .\django-data --long-data .\long-data
+```
+
+`results/study.json` 里列出要比较的批次目录。下面展示支持的四类，目录名可替换。`coding` 必须使用当前 H2 评测器，`verified` 根据任务选择相应数据目录。`continuity` 从两组会话文件重复判题和格式匹配。`research` 用归档内容检查引用和评分，不复现上游访问。一个批次可参与不同配对，原创代码快照在同次命令中只复判一次。
+
+```json
+{
+  "schema": 1,
+  "trials": [
+    {"kind":"coding","label":"保留集","before":"original","after":"experiment"},
+    {"kind":"verified","label":"真实仓库","before":"old-repo","after":"new-repo"},
+    {"kind":"continuity","label":"偏好学习","archive":"preferences"},
+    {"kind":"research","label":"检索追问","archive":"web-dialogs"}
+  ]
+}
+```
+
+输出目录必须是新目录。`verification.json` 保存逐批次复判记录和差异，`report.html` 是无脚本、无需联网的对照页面。退出码 0 表示复判一致，1 表示有差异或未判分，2 表示归档或环境有误。复判一致不代表模型完成任务。源码与补丁可以重跑验收，模型内部过程、远端实际成本和墙钟耗时无法从快照还原。
+
 ## 跨会话技能和用户偏好
 
 三轮需求结束时，技能可能才达到采纳门槛。为观察后续使用，另设八次独立的包裹计费修改。首轮设置本项目用表格汇报，第 3 轮临时改为段落，第 5 轮持久改为分点，第 7 轮忘记格式。第 2、4、6 轮不提醒风格，第 8 轮观察撤回后的提示。每次新建对话、保留项目和学习目录。任务简单且指定仅改一行，不参与三轮仓库能力总分。

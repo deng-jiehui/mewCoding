@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from html import escape
 
 _CSS = """
@@ -57,7 +58,10 @@ h3{font-size:16px;margin:15px 0 9px}
 .round div{margin-top:7px}
 .round .muted{display:block;font-size:12px}
 .delta{padding:4px 0 15px;font-size:14px;overflow-wrap:anywhere}
-code,h2,small{overflow-wrap:anywhere}
+code,h2,small,.note,.meta,td,th{overflow-wrap:anywhere}
+.appendix table{table-layout:fixed}
+.appendix th:first-child{width:43%}
+.appendix h2{font-size:20px}
 .note{margin:0 0 12px;padding:9px 13px;border-left:3px solid #b66d32;background:#fff6e8}
 footer{color:var(--muted);font-size:13px;border-top:1px solid var(--border);padding-top:12px}
 @media(max-width:770px){main{padding:23px 16px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
@@ -150,8 +154,10 @@ def _panel(report, idx):
     split = "开发集" if conditions["split"] == "dev" else "保留集"
     missing = report["unavailable"]
     warning = ""
+    if report.get("note"):
+        warning = f'<p class="meta">{escape(report["note"])}</p>'
     if missing:
-        warning = f'<p class="note">环境不可用，已从两组排除 {escape("、".join(missing))}。全批请求 {report["attempts"]["before"]} → {report["attempts"]["after"]}。</p>'
+        warning += f'<p class="note">环境不可用，已从两组排除 {escape("、".join(missing))}。全批请求 {report["attempts"]["before"]} → {report["attempts"]["after"]}。</p>'
     if not report["paired"]:
         return f'<section id="result-{idx}"><h2>{name}</h2>{warning}无可比较任务。</section>'
     cards = "".join(
@@ -215,22 +221,53 @@ def _panel(report, idx):
     </section>"""
 
 
-def render(reports: list[dict]) -> str:
-    if not reports:
+@dataclass(frozen=True)
+class Table:
+    label: str
+    note: str
+    headers: tuple[str, ...]
+    rows: list[tuple]
+
+    def panel(self, idx):
+        heads = "".join(f'<th scope="col">{escape(h)}</th>' for h in self.headers)
+        body = []
+        for title, *values in self.rows:
+            if len(values) + 1 != len(self.headers):
+                raise ValueError("表格列数不一致")
+            data = "".join(f"<td>{escape(str(x))}</td>" for x in values)
+            body.append(f'<tr><th scope="row">{escape(title)}</th>{data}</tr>')
+        return (
+            f'<section class="appendix" id="table-{idx}"><h2>{escape(self.label)}</h2>'
+            f'<p class="meta">{escape(self.note)}</p><div class="sheet"><table>'
+            f"<thead><tr>{heads}</tr></thead><tbody>{''.join(body)}</tbody>"
+            "</table></div></section>"
+        )
+
+
+def render(
+    reports: list[dict], *, tables: list[Table] | None = None, notice: str = ""
+) -> str:
+    if not reports and not tables:
         raise ValueError("无报告可展示")
     links = "".join(
         f'<a href="#result-{i}">{escape(r.get("label") or r["conditions"]["model"])}</a>'
         for i, r in enumerate(reports, 1)
     )
+    links += "".join(
+        f'<a href="#table-{i}">{escape(table.label)}</a>'
+        for i, table in enumerate(tables or [], 1)
+    )
     body = "".join(_panel(r, i) for i, r in enumerate(reports, 1))
+    body += "".join(table.panel(i) for i, table in enumerate(tables or [], 1))
+    warning = f'<p class="note">{escape(notice)}</p>' if notice else ""
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>MewCode · 长任务对照报告</title><style>{_CSS}</style></head>
 <body><main><header><b>MewCode</b><small>代码交付评测　/　离线报告</small></header>
 <h1>长任务对照报告</h1>
-<p class="muted">同模型、同题目、同预算。每轮正常结束且通过当轮全部检查，才算按时交付。</p>
-<nav aria-label="模型">{links}</nav>{body}
+<p class="muted">编程对照使用相同的模型、题目和预算。每轮正常结束且通过当轮全部检查，才算按时交付。</p>
+{warning}<nav aria-label="实验组别">{links}</nav>{body}
 <footer><p>按完整交付、按时交付轮数、最终隐藏通过数和最终通过总数的顺序比较。正常结束时仍可能有未通过的检查。</p>
 <p>令牌按已返回的用量累加。耗时包含模型响应和评分，受网络、排队和缓存影响。行级观察已核对文件、行号与原文，观点仍需复核。</p></footer>
 </main></body></html>"""

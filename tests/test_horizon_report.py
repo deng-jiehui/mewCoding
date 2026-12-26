@@ -326,3 +326,57 @@ async def test_lead_rejects_unmatched_protocol_before_model(tmp_path, field, val
     with pytest.raises(ValueError):
         await lead.run(auto.root, config, tmp_path / "lead", 30)
     assert not (tmp_path / "lead").exists()
+
+
+def test_study_reuses_snapshots_and_never_hides_a_mismatch(tmp_path, monkeypatch):
+    from mewcode.evaluation.horizon import study
+
+    for name in ("base", "candidate", "lead"):
+        batch(tmp_path / name, passed=name != "base")
+    pairs = [
+        {
+            "kind": "coding",
+            "label": label,
+            "before": first,
+            "after": "candidate",
+            "note": "样本 <script>bad()</script>",
+        }
+        for first, label in (("base", "原版"), ("lead", "另组"))
+    ]
+    write(tmp_path / "study.json", {"schema": 1, "trials": pairs})
+    calls = []
+
+    def replay(archive):
+        calls.append(archive.root.name)
+        return {"identical": archive.root.name != "lead", "stages": 3}
+
+    monkeypatch.setattr(study.report, "regrade", replay)
+    monkeypatch.setattr(study, "evaluator_digest", lambda: "b" * 64)
+    path = tmp_path / "output"
+    assert not study.build(tmp_path, path)
+    assert sorted(calls) == ["base", "candidate", "lead"]
+    assert not json.loads((path / "verification.json").read_text("utf8"))["identical"]
+    html = (path / "report.html").read_text("utf8")
+    assert "复判不一致" in html and "<script>" not in html and "&lt;script&gt;" in html
+    with pytest.raises(FileExistsError):
+        study.build(tmp_path, path)
+
+
+@pytest.mark.parametrize("bad", ["..", "base/other", "/tmp", "C:outside", ""])
+def test_study_refuses_ambiguous_batch_directories(tmp_path, bad):
+    from mewcode.evaluation.horizon import study
+
+    data = {"kind": "coding", "before": bad, "after": "candidate", "label": "批次"}
+    write(tmp_path / "study.json", {"schema": 1, "trials": [data]})
+    with pytest.raises(ValueError):
+        study.build(tmp_path, tmp_path / "report")
+
+
+def test_table_appendices_escape_every_field():
+    from mewcode.evaluation.horizon.dashboard import Table, render
+
+    special = '<img src=x onerror="bad">'
+    table = Table(special, "<em>外部说明", ("标题", special), [("数据", special)])
+    html = render([], tables=[table])
+    assert "<img" not in html and "<em>" not in html
+    assert html.count("&lt;img") >= 3 and 'href="#table-1"' in html

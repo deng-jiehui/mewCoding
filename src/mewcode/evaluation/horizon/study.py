@@ -1,0 +1,203 @@
+"""按归档清单批量复判和生成离线报告，不调用模型。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from . import continuity, replay_verified, report, research_trial
+from .dashboard import Table, render
+from .freeze import evaluator_digest
+from .scoring import InfrastructureError
+
+
+def _child(root: Path, name: str) -> Path:
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,119}", name):
+        raise ValueError("需要单层归档名")
+    path = (root / name).resolve(strict=True)
+    if path.parent != root:
+        raise ValueError("归档越界")
+    return path
+
+
+def _verified(label, note, pair):
+    before, after = pair["before"], pair["after"]
+    sides = (before, after)
+    rows = [
+        (title, *(s[k] for s in sides))
+        for title, k in (
+            ("全部测试通过", "resolved"),
+            ("通过且按时交付", "accepted"),
+            ("模型请求", "requests"),
+            ("缺失测试", "missing"),
+        )
+    ]
+    for a, b in zip(before["cases"], after["cases"], strict=True):
+        name = a["case_id"]
+        for title, key, total in (
+            ("目标修复", "fixed", "fail_to_pass"),
+            ("原有行为", "preserved", "pass_to_pass"),
+        ):
+            rows.append(
+                (name + " · " + title, *(f"{s[key]} / {s[total]}" for s in (a, b)))
+            )
+        rows.append((name + " · 终态", a["stop_reason"], b["stop_reason"]))
+        if a.get("timed_out") or b.get("timed_out"):
+            rows.append(
+                (
+                    name + " · 超时",
+                    *("、".join(s.get("timed_out", [])) or "无" for s in (a, b)),
+                )
+            )
+    return Table(
+        label,
+        f"{before['model']}。{note} 以下为本次复判，使用本地镜像和原仓库测试。每题只计一次。",
+        ("指定版本", "对照", "实验"),
+        rows,
+    )
+
+
+def _learning(label, note, replay):
+    sides = [replay[key]["scores"] for key in ("off", "on")]
+    rows = [
+        (name, *(s[key] for s in sides))
+        for name, key in (
+            ("按时交付轮数", "delivered"),
+            ("格式命中", "formats"),
+            ("未重复说明时命中格式", "implicit_format"),
+            ("未重复说明时格式与交付均通过", "implicit_delivered"),
+            ("模型请求", "requests"),
+        )
+    ]
+    rows.append(("最终通过检查", *(f"{s['passed']} / {s['total']}" for s in sides)))
+    for title, field in (
+        ("经验出现轮次", "skill_seen"),
+        ("偏好出现轮次", "preference_seen"),
+    ):
+        rows.append((title, *("、".join(map(str, s[field])) or "无" for s in sides)))
+    return Table(
+        label,
+        f"{note} 每组 8 个独立会话，{sides[0]['formats_total']} 个格式要求，"
+        f"其中 {sides[0]['implicit_total']} 次未重复说明要求。观察到经验不等于执行正确。",
+        ("跨会话", "关闭学习", "开启学习"),
+        rows,
+    )
+
+
+def _web(label, note, result):
+    return Table(
+        label,
+        note + " 两段虚构对话。检索索引和网页固定，模型、服务和数据库实际运行。"
+        "复判使用保存的答案和可见来源，不评估公网覆盖率。",
+        ("检索追问", "结果"),
+        [
+            ("四轮都通过", f"{result['complete']} / {result['dialogs']}"),
+            ("通过轮数", f"{result['passed']} / {result['turns']}"),
+            ("追问通过", f"{result['followups']} / 6"),
+            ("正确说明无法确认", f"{result['unanswered_correct']} / 2"),
+            ("目标材料送达模型", f"{result['retrieved']} / {result['facts']}"),
+            ("事实与来源匹配", f"{result['supported']} / {result['facts']}"),
+            ("同名用户跨租户隔离", f"{result['isolated']} / {result['dialogs']}"),
+            ("模型请求", result["requests"]),
+            ("检索查询", result["queries"]),
+        ],
+    )
+
+
+def build(root: Path, output: Path, *, data=None, long_data=None) -> bool:
+    root = root.resolve(strict=True)
+    manifest = json.loads(_child(root, "study.json").read_text("utf8"))
+    trials = manifest["trials"]
+    if manifest["schema"] != 1 or not trials:
+        raise ValueError("不支持的报告版本或空清单")
+    output.mkdir(exist_ok=False, parents=True)
+    coding, checks, replays = {}, {}, []
+    panels, tables, differences = [], [], []
+
+    def archive(name):
+        if name not in coding:
+            batch = report.read_batch(_child(root, name))
+            if batch.manifest["evaluator_sha256"] != evaluator_digest():
+                raise ValueError("原创任务的评测器与本地版本不符")
+            coding[name] = batch
+        return coding[name]
+
+    for item in trials:
+        kind, label, note = item["kind"], item["label"], item.get("note", "")
+        if not isinstance(label, str) or not isinstance(note, str) or not label.strip():
+            raise ValueError("缺少报告标题")
+        print("复判", label, flush=True)
+        if kind == "coding":
+            a, b = item["before"], item["after"]
+            first, second = archive(a), archive(b)
+            result = report.compare(first, second)
+            for name in (a, b):
+                if name not in checks:
+                    checks[name] = report.regrade(coding[name])
+            ok = all(checks[name]["identical"] for name in (a, b))
+            panels.append({**result, "label": label, "note": note})
+        elif kind == "verified":
+            first = _child(root, item["before"])
+            second = _child(root, item["after"])
+            policy = replay_verified.metadata(first)["policy_version"]
+            source = long_data if policy == "swe-verified-long-local-1" else data
+            if not source:
+                raise ValueError("缺少公开仓库数据目录")
+            result = replay_verified.compare(first, second, source)
+            ok = result["identical"]
+            tables.append(_verified(label, note, result))
+        elif kind == "continuity":
+            result = continuity.replay(_child(root, item["archive"]))
+            ok = all(group["identical"] for group in result.values())
+            tables.append(_learning(label, note, result))
+        elif kind == "research":
+            result = research_trial.replay(_child(root, item["archive"]))
+            ok = True
+            tables.append(_web(label, note, result))
+        else:
+            raise ValueError("未知评测类型")
+        if not ok:
+            differences.append(label)
+        replays.append({"trial": item, "result": result, "identical": ok})
+    notice = ""
+    if differences:
+        notice = (
+            "复判不一致或存在未判分任务，请核对 verification.json。"
+            "原创题展示原始分数，真实仓库展示本次复判。涉及 " + "、".join(differences)
+        )
+    report_json = {"identical": not differences, "snapshots": checks, "trials": replays}
+    (output / "verification.json").write_text(
+        json.dumps(report_json, ensure_ascii=False, indent=2), encoding="utf8"
+    )
+    (output / "report.html").write_text(
+        render(panels, tables=tables, notice=notice), encoding="utf8"
+    )
+    return not differences
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path, help="含 study.json 的受信任本地归档")
+    parser.add_argument("--output", type=Path, required=True, help="新报告目录")
+    parser.add_argument("--data", type=Path, help="Django 数据目录")
+    parser.add_argument("--long-data", type=Path, help="超过四小时的仓库数据目录")
+    args = parser.parse_args()
+    try:
+        ok = build(args.root, args.output, data=args.data, long_data=args.long_data)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        InfrastructureError,
+        subprocess.SubprocessError,
+    ) as exc:
+        parser.error(str(exc))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
