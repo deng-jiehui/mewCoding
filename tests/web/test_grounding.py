@@ -1,0 +1,214 @@
+"""复现公开检索中出现过的答对实体、引错网页和日期错配。"""
+
+import json
+
+import httpx
+import pytest
+
+from mewcode.web.assistant import validate_answer
+from mewcode.web.research import Evidence, Query, Research
+from mewcode.web.sources import Sources
+
+from .test_assistant import reply, run
+
+QUESTION = "FastAPI 是用什么语言开发的？"
+
+
+def doc(
+    title="FastAPI", excerpt="FastAPI is a web framework written in Python.", ident="S1"
+):
+    return Evidence(
+        id=ident,
+        title=title,
+        url="https://docs.example.org/",
+        host="docs.example.org",
+        excerpt=excerpt,
+    )
+
+
+async def test_entity_specific_lookups_avoid_unrelated_wikipedia_and_preserve_question():
+    requests = []
+
+    def receive(request):
+        requests.append(request.url.params["q"])
+        if request.url.host == "api.github.com":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "html_url": "https://github.com/fastapi/fastapi",
+                            "full_name": "fastapi/fastapi",
+                            "description": "FastAPI framework for building APIs with Python.",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "pages": [
+                    {
+                        "key": "网络应用程序",
+                        "title": "网络应用程序",
+                        "excerpt": "是用 Java 开发的本地应用程序，可以使用不同语言开发。",
+                    },
+                    {
+                        "key": "FastAPI",
+                        "title": "FastAPI",
+                        "excerpt": "FastAPI is a framework for Python.",
+                    },
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as h:
+        report = await Research(Sources(h, public=True)).search(
+            Query(queries=[QUESTION], topic="code")
+        )
+    assert requests == ["FastAPI", "FastAPI"]
+    assert report.queries == [QUESTION] and not report.uncovered
+    assert report.sources[0].title == "fastapi/fastapi"
+    assert [s.title for s in report.sources] == ["fastapi/fastapi", "FastAPI"]
+    assert all(row.query == "FastAPI" and row.returned for row in report.attempts)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "FastAPI 是用 Java 开发的。[S1]",
+        "Flask is written in Python [S1].",
+        "故宫始建于1406年。[S1]",
+        "数据显示样本有 180 万人 [S1]。",
+        "首发日期为2025年2月1日 [S1]。",
+        "FastAPI 用 Python 开发。它诞生于意大利的一个秘密实验室。[S1]",
+    ],
+)
+def test_misattributed_entities_dates_amounts_and_uncited_claims_are_rejected(answer):
+    s = doc(excerpt="FastAPI is a Python framework. 首发日期为2025年4月1日。")
+    assert validate_answer(answer, [s]) is None
+
+
+def test_citations_after_punctuation_and_evidence_assigned_per_claim():
+    a, b = doc(), doc("Starlette", "Starlette is an ASGI toolkit.", "S2")
+    assert validate_answer(
+        "FastAPI 是用 Python 开发的。[S1] Starlette 支持 ASGI [S2]。", [a, b]
+    ) == [a, b]
+    assert (
+        validate_answer(
+            "FastAPI 是用 Python 开发的。[S2] Starlette 支持 ASGI [S1]。", [a, b]
+        )
+        is None
+    )
+    assert validate_answer(
+        "故宫于 1420 年落成。[S1]", [doc("故宫", "故宮於1420年落成")]
+    )
+    assert validate_answer("发布于2025年4月1日。[S1]", [doc("报告", "2025-04-01 发布")])
+
+
+async def test_correct_source_id_wrong_page_must_be_repaired():
+    repairs = []
+
+    def respond(request):
+        if request.url.host != "llm.test":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "FastAPI",
+                            "content": "FastAPI 是基于 Python 构建的框架。",
+                            "url": "https://docs.example.org/fastapi",
+                        },
+                        {
+                            "title": "Starlette",
+                            "content": "Starlette 是一个 ASGI 工具包。",
+                            "url": "https://docs.example.org/starlette",
+                        },
+                    ]
+                },
+            )
+        messages = json.loads(request.content)["messages"]
+        if len(messages) == 2:
+            return reply(None, call={"queries": ["FastAPI", "Starlette"]})
+        if messages[-1]["role"] == "tool":
+            return reply("FastAPI 使用 Python [S2]。")
+        repairs.append(messages[-1]["content"])
+        return reply("FastAPI 使用 Python [S1]。")
+
+    result = await run(
+        respond, message="比较 FastAPI 和 Starlette，核实语言", search="required"
+    )
+    assert len(repairs) == 1 and "实体" in repairs[0]
+    assert result.citations[0].id == "S1" and "S2" not in result.answer
+
+
+async def test_wiki_lead_extraction_separates_hosts_and_obeys_budget():
+    visited = []
+
+    def receive(request):
+        visited.append(request.url)
+        assert request.url.host in {"en.wikipedia.org", "zh.wikipedia.org"}
+        if request.url.path.endswith("api.php"):
+            assert (
+                request.url.params["prop"] == "extracts"
+                and request.url.params["explaintext"] == "1"
+            )
+            title = request.url.params["titles"]
+            assert title in {"FastAPI", "故宫"}
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {"title": title, "extract": title + " 这是更完整的介绍"},
+                            {"title": "Elsewhere", "extract": "忽略不相关的页面"},
+                        ]
+                    }
+                },
+            )
+        title = "FastAPI" if request.url.host == "en.wikipedia.org" else "故宫"
+        return httpx.Response(
+            200,
+            json={
+                "pages": [{"key": title, "title": title, "excerpt": title + " 摘要"}]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as h:
+        web = Research(Sources(h, public=True))
+        q = Query(queries=[QUESTION, "故宫"], depth="deep")
+        result = await web.search(q, budget=4)
+        assert result.calls == 4 == len(visited)
+        assert len(result.sources) == 2
+        assert all(
+            s.kind == "passage" and "更完整" in s.excerpt for s in result.sources
+        )
+        assert "忽略不相关" not in result.model_dump_json()
+        limited = await web.search(q, budget=2)
+        assert limited.calls == 2 and all(s.kind == "snippet" for s in limited.sources)
+
+
+async def test_github_programming_language_is_first_party_structured_evidence():
+    def receive(request):
+        if request.url.host == "api.github.com":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "html_url": "https://github.com/fastapi/fastapi",
+                            "full_name": "fastapi/fastapi",
+                            "description": "FastAPI framework",
+                            "language": "Python",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"pages": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as h:
+        report = await Research(Sources(h, public=True)).search(
+            Query(queries=[QUESTION], topic="code")
+        )
+    assert "Python" in report.sources[0].excerpt

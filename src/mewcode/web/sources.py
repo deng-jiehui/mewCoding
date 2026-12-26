@@ -87,6 +87,37 @@ class Sources:
             if isinstance(item, dict) and item.get("url") in urls
         }
 
+    async def introductions(self, host: str, titles: dict[str, str]) -> dict[str, str]:
+        """只查固定百科 API 的纯文本导语，逐项核对原始标题。"""
+        if host not in {"zh.wikipedia.org", "en.wikipedia.org"}:
+            return {}
+        payload = await read_json(
+            self.http,
+            "GET",
+            f"https://{host}/w/api.php",
+            params={
+                "action": "query",
+                "prop": "extracts",
+                "titles": "|".join(titles),
+                "exintro": 1,
+                "explaintext": 1,
+                "exlimit": 3,
+                "exchars": 1400,
+                "formatversion": 2,
+                "format": "json",
+            },
+            headers={"User-Agent": _AGENT},
+        )
+        query = payload.get("query")
+        pages = query.get("pages") if isinstance(query, dict) else None
+        if not isinstance(pages, list):
+            raise InvalidResponse()
+        return {
+            titles[title]: _text(page.get("extract"))
+            for page in pages
+            if isinstance(page, dict) and (title := _text(page.get("title"))) in titles
+        }
+
     def names(self, query: Query) -> list[str]:
         names = [
             n for n in ("tavily", "brave", "searxng", "deepseek") if getattr(self, n)
@@ -204,11 +235,14 @@ class Sources:
                     )
                 continue
             if name == "github":
+                description = _text(item.get("description"))
+                if language := _text(item.get("language")):
+                    description = f"仓库主要语言 {language}。{description}"
                 hits.append(
                     Hit(
                         _text(item.get("html_url")),
                         _text(item.get("full_name")),
-                        _text(item.get("description")),
+                        description,
                         _text(item.get("created_at")),
                     )
                 )
