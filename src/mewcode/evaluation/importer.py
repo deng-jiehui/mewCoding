@@ -118,7 +118,7 @@ def import_batch(store, source: Path) -> dict:
             else "failed"
             if accepted is False
             else "pending_review"
-            if "accepted" in row
+            if "accepted" in row and row.get("acceptance_status") != "unavailable"
             else "unavailable"
         )
         execution_status = row.get("execution_status", "completed")

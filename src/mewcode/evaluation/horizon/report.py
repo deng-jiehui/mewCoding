@@ -1,0 +1,263 @@
+"""核对同模型、同预算的配对结果，或只用冻结源码与 Docker 离线复判。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+from .scoring import InfrastructureError, final_verdict, grade, resolve_image
+from .suite import select
+
+_LOCKED = (
+    "policy_version",
+    "split",
+    "image",
+    "cases",
+    "model",
+    "endpoint_type",
+    "temperature",
+    "max_calls",
+    "stage_calls",
+    "max_tokens",
+    "timeout",
+    "worker_rounds",
+    "evaluator_sha256",
+)
+
+
+@dataclass(frozen=True)
+class Batch:
+    root: Path
+    manifest: dict
+    rows: dict
+
+
+def _load(root: Path, name: str):
+    path = (root / name).resolve(strict=True)
+    if not path.is_relative_to(root):
+        raise ValueError("产物必须位于归档内")
+    return json.loads(path.read_text("utf-8"))
+
+
+def _verify_row(row, manifest, project):
+    name = project.name
+    group = manifest["group"]
+    if (
+        row["group"] != group
+        or row["artifact_path"] != f"{name}-{group}"
+        or row["case_sha256"] != manifest["cases"][name]
+        or row["case_sha256"] != project.fingerprint
+    ):
+        raise ValueError(f"{name} 任务版本或目录与清单不符")
+    stages = row["stages"]
+    if not 1 <= len(stages) <= 3:
+        raise ValueError("交付次数无效")
+    for index, stage in enumerate(stages, 1):
+        if stage["stage"] != index or len(stage["calls"]) > manifest["stage_calls"]:
+            raise ValueError("交付顺序错误或超出单轮预算")
+        if not math.isfinite(stage["elapsed"]) or stage["elapsed"] < 0:
+            raise ValueError("阶段耗时无效")
+        if stage["reason"] == "unavailable":
+            if index != len(stages) or stage["checks"] is not None:
+                raise ValueError("不可用批次不能带入分数")
+            break
+        if len(stages) != 3 and stages[-1]["reason"] != "unavailable":
+            raise ValueError("缺少阶段，不能参加对照")
+        checks = stage["checks"] or []
+        if [(c["name"], c["public"]) for c in checks] != [
+            (c.name, c.public) for c in project.checks(index)
+        ] or any(
+            type(c["passed"]) is not bool or type(c["public"]) is not bool
+            for c in checks
+        ):
+            raise ValueError("验收缺失、重复或类型无效")
+    calls = [c for s in stages for c in s["calls"]]
+    if row["requests"] != len(calls):
+        raise ValueError("请求数与明细不符")
+    if any(
+        type(c.get(k, 0)) is not int or c.get(k, 0) < 0
+        for c in calls
+        for k in ("input_tokens", "output_tokens", "cache_read_input_tokens")
+    ):
+        raise ValueError("用量无效")
+    if any(
+        row.get(k) != v
+        for k, v in final_verdict(stages).items()
+        if k != "acceptance_status"
+    ):
+        raise ValueError("总分与阶段记录不符")
+
+
+def read_batch(path: Path) -> Batch:
+    root = path.resolve(strict=True)
+    manifest = _load(root, "manifest.json")
+    if manifest.get("group") not in {"auto", "solo"} or any(
+        k not in manifest for k in _LOCKED
+    ):
+        raise ValueError("缺少配对所需元数据")
+    tasks = select(manifest["split"], list(manifest["cases"]))
+    rows = _load(root, "results.json")
+    if [r["case_id"] for r in rows] != [p.name for p in tasks]:
+        raise ValueError("批次存在漏题、重复或乱序")
+    for project, row in zip(tasks, rows):
+        _verify_row(row, manifest, project)
+    numbers = [c["number"] for row in rows for s in row["stages"] for c in s["calls"]]
+    if len(numbers) > manifest["max_calls"] or sorted(numbers) != list(
+        range(1, len(numbers) + 1)
+    ):
+        raise ValueError("请求重复、缺失或超出总预算")
+    return Batch(root, manifest, {row["case_id"]: row for row in rows})
+
+
+def _summary(rows):
+    stages = [s for r in rows for s in r["stages"]]
+    calls = [c for s in stages for c in s["calls"]]
+    final = [c for r in rows for c in r["stages"][-1]["checks"]]
+    hidden = [c for c in final if not c["public"]]
+    all_hidden = [c for s in stages for c in s["checks"] if not c["public"]]
+    return {
+        "projects": len(rows),
+        "accepted": sum(r["accepted"] for r in rows),
+        "final_pass": sum(r["checks_passed"] for r in rows),
+        "delivered": sum(r["delivered_stages"] for r in rows),
+        "completed": sum(s["reason"] == "completed" for s in stages),
+        "stages": len(stages),
+        "parallel": sum(s["coordination"]["mode"] == "parallel" for s in stages),
+        "passed": sum(c["passed"] for c in final),
+        "total": len(final),
+        "hidden": sum(c["passed"] for c in hidden),
+        "hidden_total": len(hidden),
+        "stage_hidden": sum(c["passed"] for c in all_hidden),
+        "stage_hidden_total": len(all_hidden),
+        "requests": len(calls),
+        "elapsed": round(sum(s["elapsed"] for s in stages), 2),
+        "usage_missing": sum(
+            "input_tokens" not in c or "output_tokens" not in c for c in calls
+        ),
+        **{
+            k: sum(c.get(k, 0) for c in calls)
+            for k in ("input_tokens", "output_tokens", "cache_read_input_tokens")
+        },
+    }
+
+
+def compare(before: Batch, after: Batch):
+    for name in _LOCKED:
+        if before.manifest[name] != after.manifest[name]:
+            raise ValueError(f"不可比较，{name} 不一致")
+    unavailable = []
+    pairs = []
+    for name, left in before.rows.items():
+        right = after.rows[name]
+        if left["accepted"] is None or right["accepted"] is None:
+            unavailable.append(name)
+            continue
+        a, b = _summary([left]), _summary([right])
+        # 同一任务只在最终快照计一次。阶段统计单列，避免把回归用例算成独立新题。
+        first, last = [
+            {c["name"] for c in row["stages"][-1]["checks"] if c["passed"]}
+            for row in (left, right)
+        ]
+        a_score, b_score = [
+            (r["accepted"], r["delivered"], r["hidden"], r["passed"]) for r in (a, b)
+        ]
+        pairs.append(
+            {
+                "case_id": name,
+                "before": a,
+                "after": b,
+                "change": "win"
+                if b_score > a_score
+                else "loss"
+                if b_score < a_score
+                else "tie",
+                "gained": sorted(last - first),
+                "lost": sorted(first - last),
+                "reasons": [
+                    [s["reason"] for s in row["stages"]] for row in (left, right)
+                ],
+            }
+        )
+    return {
+        "conditions": {k: before.manifest[k] for k in _LOCKED},
+        "variants": {
+            label: {k: batch.manifest[k] for k in ("group", "runtime_sha256")}
+            for label, batch in (("before", before), ("after", after))
+        },
+        "paired": len(pairs),
+        "unavailable": unavailable,
+        "pairs": pairs,
+        "attempts": {
+            label: sum(r["requests"] for r in batch.rows.values())
+            for label, batch in (("before", before), ("after", after))
+        },
+        "before": _summary([before.rows[p["case_id"]] for p in pairs]),
+        "after": _summary([after.rows[p["case_id"]] for p in pairs]),
+    }
+
+
+def regrade(batch: Batch):
+    image = batch.manifest["image"]
+    if resolve_image(image) != image:
+        raise ValueError("复判镜像必须相同")
+    tasks = select(batch.manifest["split"], list(batch.rows))
+    differences = []
+    count = 0
+    skipped = []
+    for task in tasks:
+        row = batch.rows[task.name]
+        for stage in row["stages"]:
+            index = stage["stage"]
+            if stage["checks"] is None:
+                skipped.append([task.name, index])
+                continue
+            files = _load(batch.root, f"{row['artifact_path']}/files-{index}.json")
+            if files.keys() != task.files.keys() or any(
+                not isinstance(v, str) for v in files.values()
+            ):
+                raise ValueError("复判文件与任务清单不符")
+            replay = grade(files, task.checks(index), image)
+            count += 1
+            changed = [
+                a["name"]
+                for a, b in zip(stage["checks"], replay, strict=True)
+                if a["passed"] != b["passed"]
+            ]
+            if changed:
+                differences.append(
+                    {"case_id": task.name, "stage": index, "checks": changed}
+                )
+    return {
+        "identical": not differences and not skipped,
+        "stages": count,
+        "differences": differences,
+        "skipped": skipped,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--compare", type=Path)
+    group.add_argument("--regrade", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        first = read_batch(args.archive)
+        if args.regrade:
+            result = regrade(first)
+            ok = result["identical"]
+        else:
+            result = compare(first, read_batch(args.compare))
+            ok = bool(result["paired"]) and not result["unavailable"]
+    except (OSError, ValueError, KeyError, TypeError, InfrastructureError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

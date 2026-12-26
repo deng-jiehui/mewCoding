@@ -1,0 +1,176 @@
+"""同题同预算对照与历史产物复判契约。"""
+
+import json
+from copy import deepcopy
+
+import pytest
+
+from mewcode.evaluation.horizon.report import compare, read_batch, regrade
+from mewcode.evaluation.horizon.scoring import final_verdict
+from mewcode.evaluation.horizon.suite import select
+
+
+def write(path, data):
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def batch(path, *, passed=False, unavailable=False):
+    path.mkdir()
+    project = select("dev", ["inventory"])[0]
+    manifest = {
+        "model": "fixture",
+        "temperature": 0,
+        "stage_calls": 10,
+        "max_calls": 30,
+        "worker_rounds": 1,
+        "timeout": 90,
+        "max_tokens": 900,
+        "policy_version": "horizon-1",
+        "group": "auto",
+        "split": "dev",
+        "image": "sha256:" + "a" * 64,
+        "runtime_sha256": "0" * 64,
+        "evaluator_sha256": "b" * 64,
+        "endpoint_type": "local",
+        "cases": {project.name: project.fingerprint},
+    }
+    write(path / "manifest.json", manifest)
+    stages = []
+    artifact = path / "inventory-auto"
+    artifact.mkdir()
+    for i in range(1, 4):
+        rows = [
+            {
+                "name": c.name,
+                "passed": bool(passed or c.public or i == 1),
+                "public": c.public,
+            }
+            for c in project.checks(i)
+        ]
+        stages.append(
+            {
+                "stage": i,
+                "reason": "unavailable" if unavailable else "completed",
+                "checks": None if unavailable else rows,
+                "calls": [
+                    {
+                        "kind": "lead",
+                        "number": i,
+                        "status": "ConnectError" if unavailable else "stop",
+                        "input_tokens": 1,
+                        "output_tokens": 2,
+                    }
+                ],
+                "elapsed": 1.25,
+                "changed": ["app.py"],
+                "coordination": {"mode": "parallel", "workers": []},
+            }
+        )
+        write(artifact / f"files-{i}.json", project.files)
+        if unavailable:
+            break
+    write(
+        path / "results.json",
+        [
+            {
+                "case_id": "inventory",
+                "group": "auto",
+                "case_sha256": project.fingerprint,
+                "artifact_path": artifact.name,
+                "requests": len(stages),
+                "stages": stages,
+                **final_verdict(stages),
+            }
+        ],
+    )
+    return read_batch(path)
+
+
+def test_paired_comparison_sums_and_separates_outage(tmp_path):
+    left = batch(tmp_path / "before")
+    right = batch(tmp_path / "after", passed=True)
+    result = compare(left, right)
+    assert result["before"]["accepted"] == 0
+    assert result["after"]["accepted"] == 1
+    assert result["before"]["delivered"] == 1
+    assert result["after"]["delivered"] == 3
+    assert result["after"]["hidden"] == result["after"]["hidden_total"]
+    assert result["before"]["requests"] == 3
+    assert result["after"]["input_tokens"] == 3
+    assert result["after"]["output_tokens"] == 6
+    assert result["after"]["elapsed"] == 3.75
+    assert result["pairs"][0]["gained"] and not result["pairs"][0]["lost"]
+    assert result["pairs"][0]["change"] == "win"
+    outage = batch(tmp_path / "outage", unavailable=True)
+    result = compare(left, outage)
+    assert result["paired"] == 0
+    assert result["before"]["requests"] == result["after"]["requests"] == 0
+    assert result["unavailable"] == ["inventory"]
+    assert result["attempts"] == {"before": 3, "after": 1}
+
+
+def test_comparison_rejects_mismatches(tmp_path):
+    left = batch(tmp_path / "before")
+    for key in (
+        "image",
+        "cases",
+        "model",
+        "timeout",
+        "max_calls",
+        "worker_rounds",
+        "max_tokens",
+        "stage_calls",
+        "temperature",
+        "split",
+        "endpoint_type",
+        "evaluator_sha256",
+        "policy_version",
+    ):
+        right = deepcopy(left)
+        right.manifest[key] = "different"
+        with pytest.raises(ValueError, match=key):
+            compare(left, right)
+    right = deepcopy(left)
+    right.manifest["runtime_sha256"] = "e" * 64
+    assert compare(left, right)["paired"] == 1
+
+
+def test_reject_tampered_or_incomplete_batch(tmp_path):
+    batch(tmp_path / "one", passed=True)
+    path = tmp_path / "one/results.json"
+    rows = json.loads(path.read_text("utf-8"))
+    for key, value in [
+        ("accepted", False),
+        ("case_sha256", "changed"),
+        ("artifact_path", "../parent"),
+        ("requests", 1),
+        ("stages", rows[0]["stages"][:1]),
+    ]:
+        write(path, [{**rows[0], key: value}])
+        with pytest.raises(ValueError):
+            read_batch(path.parent)
+    for items in ([], rows * 2):
+        write(path, items)
+        with pytest.raises(ValueError):
+            read_batch(path.parent)
+
+
+def test_regrade_requires_exact_source_set_and_detects_drift(tmp_path, monkeypatch):
+    archive = batch(tmp_path / "run", passed=True)
+    from mewcode.evaluation.horizon import report
+
+    monkeypatch.setattr(report, "resolve_image", lambda image: image)
+
+    def fail_hidden(files, checks, image):
+        return [
+            {"name": c.name, "public": c.public, "passed": c.public} for c in checks
+        ]
+
+    monkeypatch.setattr(report, "grade", fail_hidden)
+    result = regrade(archive)
+    assert not result["identical"]
+    assert len(result["differences"]) == 3
+    path = tmp_path / "run/inventory-auto/files-1.json"
+    write(path, {"secret.py": "extra"})
+    with pytest.raises(ValueError):
+        regrade(archive)

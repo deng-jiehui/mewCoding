@@ -25,13 +25,14 @@ from mewcode.errors import ProviderError
 from mewcode.evolution.adaptation import LearningTurn, LocalLearning
 from mewcode.permission.engine import PermissionEngine, Verdict
 from mewcode.permission.rules import Rule
-from mewcode.providers.base import Done
+from mewcode.providers.base import Done, normalize_system
 from mewcode.providers.openai import OpenAIProvider
 from mewcode.subagent.coordination import Collaboration
 from mewcode.sysprompt import build_system
 from mewcode.tools import Tool, ToolContext, ToolResult, default_registry
 from mewcode.turn import TurnState
 
+from .freeze import endpoint_type, evaluator_digest, runtime_digest
 from .scoring import (
     InfrastructureError,
     calibrate,
@@ -107,7 +108,10 @@ class Metered(OpenAIProvider):
     async def stream(self, messages, *, system=None, tools=None):
         self.limits.reserve()
         names = {t.name for t in tools or []}
-        kind = "lead" if "write_file" in names else "reader" if names else "planner"
+        reader = names or any(
+            "只读调查" in block.text for block in normalize_system(system)
+        )
+        kind = "lead" if "write_file" in names else "reader" if reader else "planner"
         call = {"kind": kind, "number": self.limits.used, "status": "interrupted"}
         self.calls.append(call)
         started = time.monotonic()
@@ -423,10 +427,7 @@ def configuration(args, group):
         raise ValueError("必须显式指定模型配置")
     src = load_config(args.config)
     loc = urlsplit(src.base_url)
-    local = loc.hostname in {"127.0.0.1", "::1", "localhost"} and loc.scheme in {
-        "http",
-        "https",
-    }
+    local = endpoint_type(src.base_url) == "local"
     if (
         src.protocol != "openai"
         or not loc.hostname
@@ -475,6 +476,8 @@ async def run(args):
     out.mkdir(parents=True, exist_ok=False)
     manifest = {
         "policy_version": POLICY,
+        "evaluator_sha256": evaluator_digest(),
+        "runtime_sha256": runtime_digest(),
         "split": args.split,
         "image": image,
         "cases": {p.name: p.fingerprint for p in projects},
@@ -492,6 +495,7 @@ async def run(args):
         {
             "group": args.group,
             "model": cfg.model,
+            "endpoint_type": endpoint_type(cfg.base_url),
             "max_calls": args.max_calls,
             "stage_calls": args.stage_calls,
             "timeout": args.timeout,

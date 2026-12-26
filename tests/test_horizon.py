@@ -185,3 +185,93 @@ def test_no_later_repair_can_hide_a_missed_delivery():
     assert (
         final_verdict([{"reason": "unavailable", "checks": None}])["accepted"] is None
     )
+
+
+def test_unavailable_batch_is_not_waiting_for_human_review(tmp_path):
+    from mewcode.evaluation.horizon.scoring import final_verdict
+    from mewcode.evaluation.service import EvaluationService
+
+    status = final_verdict([{"reason": "unavailable", "checks": None}])
+    row = {"case_id": "offline", "group": "auto", **status}
+    (tmp_path / "results.json").write_text(json.dumps([row]), "utf-8")
+    service = EvaluationService(tmp_path / "state")
+    batch = service.import_batch(tmp_path)
+    run = service.batch(batch["batch_id"])["runs"][0]
+    assert run["assessment"]["status"] == "unavailable"
+    assert run["assessment"]["solved"] is None
+
+
+def test_repeatable_process_isolation_and_invalid_output():
+    import os
+
+    from mewcode.evaluation.horizon.scoring import grade, resolve_image
+
+    if not (image := os.environ.get("MEW_TEST_HORIZON_IMAGE")):
+        pytest.skip("需要显式指定已下载的 Python 3.12 Docker 镜像")
+    fixture = """
+from pathlib import Path
+import sys
+def execute(data):
+    if data:
+        print('NaN')
+        sys.exit(0)
+    marker = Path("scratch")
+    first = not marker.exists()
+    marker.touch()
+    return first
+"""
+    checks = (Check("a", {}, True), Check("b", {}, True), Check("c", {"x": 2}, 1))
+    rows = grade({"app.py": fixture}, checks, resolve_image(image))
+    assert [r["passed"] for r in rows] == [True, True, False]
+    assert "detail" not in rows[-1]
+
+
+def test_solver_file_limit_is_not_a_docker_outage():
+    from mewcode.evaluation.horizon.scoring import grade
+
+    rows = grade({"app.py": "x" * 100001}, demo().legacy, "no-image-needed")
+    assert not rows[0]["passed"]
+    assert "100000" in rows[0]["detail"]
+
+
+def test_freeze_only_runtime_and_keep_current_evaluator(tmp_path):
+    import io
+    import zipfile
+
+    from mewcode.evaluation.horizon.freeze import materialize, runtime_digest
+
+    def bundle(name):
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, "w") as archive:
+            archive.writestr("src/mewcode/evaluation/horizon/suite.py", "old")
+            archive.writestr("src/mewcode/__init__.py", "old")
+            archive.writestr(name, "agent")
+        return raw.getvalue()
+
+    target = tmp_path / "clean"
+    materialize(bundle("src/mewcode/agent/loop.py"), target)
+    dest = target / "mewcode"
+    assert (dest / "__init__.py").read_text() == "old"
+    assert (dest / "agent/loop.py").read_text() == "agent"
+    suite = dest / "evaluation/horizon/suite.py"
+    assert "class Project" in suite.read_text("utf-8")
+    digest = runtime_digest(dest)
+    suite.write_text("modified")
+    assert runtime_digest(dest) == digest
+    (dest / "agent/loop.py").write_text("new")
+    assert runtime_digest(dest) != digest
+    with pytest.raises(FileExistsError):
+        materialize(bundle("src/mewcode/agent/loop.py"), target)
+    for i, name in enumerate(
+        ("../oops", "src/mewcode/../oops", "src/other/key.py", "src/mewcode/C:/a.py")
+    ):
+        with pytest.raises(ValueError):
+            materialize(bundle(name), tmp_path / str(i))
+    assert not (tmp_path / "oops").exists()
+
+
+def test_local_and_remote_are_distinct_even_with_identical_model_name():
+    from mewcode.evaluation.horizon.freeze import endpoint_type
+
+    assert endpoint_type("https://test.example/v1") == "remote"
+    assert endpoint_type("http://[::1]:9000/v1") == "local"

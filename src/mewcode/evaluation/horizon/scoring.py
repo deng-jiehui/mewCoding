@@ -72,6 +72,8 @@ def final_verdict(stages):
         and s["checks"]
         and all(c["passed"] for c in s["checks"])
     )
+    if summary["accepted"] is None:
+        summary["acceptance_status"] = "unavailable"
     summary["delivered_stages"] = delivered
     if summary["accepted"] is not None:
         summary["accepted"] = summary["accepted"] and delivered == 3
@@ -80,33 +82,39 @@ def final_verdict(stages):
 
 # 所有用例均在新解释器执行。文件系统和输出大小有限制，判分不读取程序打印的“成功”声明。
 _WORKER = """
-import json, sys
-sys.path.insert(0, "/work")
+import json, os, sys
+sys.path.insert(0, os.getcwd())
 from app import execute
 value=execute(json.load(sys.stdin))
 print(json.dumps(value, ensure_ascii=True, allow_nan=False))
 """
 _BOOT = """
-import json, os, sys, subprocess, tempfile
+import json, sys, subprocess, tempfile
 payload=json.load(sys.stdin)
-for name, data in payload["files"].items():
-    with open("/work/"+name,"x",encoding="utf-8") as f:
-        f.write(data)
 results=[]
 for item in payload["inputs"]:
     try:
-        with tempfile.TemporaryFile(dir="/work") as out, tempfile.TemporaryFile(dir="/work") as err:
-            ret=subprocess.run([sys.executable, "-IB", "-c", WORKER], input=json.dumps(item).encode(), stdout=out, stderr=err, timeout=1.5, check=False)
+        with tempfile.TemporaryDirectory(dir="/work") as project, \
+             tempfile.TemporaryFile(dir="/work") as out, tempfile.TemporaryFile(dir="/work") as err:
+            for name, data in payload["files"].items():
+                with open(project+"/"+name,"x",encoding="utf-8") as f:
+                    f.write(data)
+            ret=subprocess.run([sys.executable, "-IB", "-c", WORKER], cwd=project, input=json.dumps(item).encode(), stdout=out, stderr=err, timeout=1.5, check=False)
             out.seek(0)
             err.seek(0)
             if ret.returncode!=0:
                 result={"error":err.read(4096).decode("utf-8","replace")[-320:] or "运行失败"}
             else:
-                result={"value":json.loads(out.read(65536))}
+                data=out.read(65537)
+                if len(data)>65536:
+                    raise ValueError
+                value=json.loads(data)
+                json.dumps(value, allow_nan=False, ensure_ascii=False).encode()
+                result={"value":value}
     except subprocess.TimeoutExpired:
         result={"error":"单例超时"}
     except (ValueError,RecursionError):
-        result={"error":"未返回唯一的 JSON 结果"}
+        result={"error":"未返回唯一的有限 JSON 结果或超过 64 KiB"}
     results.append(result)
 print(json.dumps(results, allow_nan=False))
 """
@@ -134,6 +142,8 @@ def resolve_image(image: str) -> str:
 
 
 def grade(files, checks, image: str):
+    if any(len(v.encode()) > 100_000 for v in files.values()):
+        return score(checks, [{"error": "单个源文件超过 100000 字节"}] * len(checks))
     payload = grader_input(files, checks)
     name = "mew-grade-" + uuid4().hex
     command = [

@@ -39,6 +39,8 @@ mewcode = "mewcode.cli:main"
 mewcode-learn = "mewcode.evolution.adaptation:main"
 mewcode-web = "mewcode.web.api:main"
 mewcode-eval = "mewcode.evaluation.web:main"
+mewcode-horizon = "mewcode.evaluation.horizon.runner:main"
+mewcode-horizon-report = "mewcode.evaluation.horizon.report:main"
 mewcode-regression = "mewcode.evaluation.regression:main"
 
 [tool.hatch.version]
