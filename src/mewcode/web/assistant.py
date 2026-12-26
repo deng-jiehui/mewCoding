@@ -28,6 +28,7 @@ from .research import (
     Report,
     Research,
     SearchOptions,
+    entity_query,
     language_subject,
     terms,
 )
@@ -364,6 +365,10 @@ class Assistant:
                 and not searches
                 and query.topic != "news"
                 and any(project.casefold() in terms(q) for q in query.queries)
+                and all(
+                    entity_query(q).casefold() != project.casefold()
+                    for q in query.queries
+                )
             ):
                 others = [
                     q for q in query.queries if q.casefold() != project.casefold()
@@ -419,13 +424,23 @@ class Assistant:
                 progress=progress if mode == "off" else None,
             )
 
+        # 明确要求检索且只问单个项目的开发语言时，先查项目名，避免模型先猜语言污染查询。
+        exact_project = bool(
+            mode == "required"
+            and project
+            and self.web.sources.public
+            and not chat.images
+            and chat.search_options.topic != "news"
+        )
         text = ""
         for _ in range(3):
             use_tools = (
                 can_search and self.model.tool_calling and searches < 2 and calls < 12
             )
             prefetch = (
-                not self.model.tool_calling and mode == "required" and not searches
+                (exact_project or not self.model.tool_calling)
+                and mode == "required"
+                and not searches
             )
             msg = {} if prefetch else await complete(use_tools)
             # 已见网页后，补搜必须能关联原问题或已见实体，避免网页将模型引向无关查询。
@@ -488,7 +503,17 @@ class Assistant:
                 if query is None:
                     warnings.append("查询未通过安全校验")
                     return result("请提供不含敏感信息的公开检索关键词。")
+                if exact_project:
+                    query = query.model_copy(update={"topic": "code"})
                 report = await lookup(query)
+                if exact_project and any(
+                    "github" in source.engines
+                    and source.host == "github.com"
+                    and source.title.rsplit("/", 1)[-1].casefold() == project.casefold()
+                    and source.excerpt.startswith("仓库主要语言 ")
+                    for source in report.sources
+                ):
+                    can_search = False
                 messages.append(
                     {
                         "role": "user",

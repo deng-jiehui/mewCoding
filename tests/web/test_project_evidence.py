@@ -106,7 +106,7 @@ async def test_search_includes_primary_project_and_rejects_convenient_wrong_cita
         result = await agent.answer(
             Chat(
                 message="RocketCache 是用什么语言开发的？",
-                search="required",
+                search="auto",
                 search_options={"topic": "code"},
             )
         )
@@ -114,3 +114,59 @@ async def test_search_includes_primary_project_and_rejects_convenient_wrong_cita
     assert len(turns) == 3
     assert "Rust" in result.answer
     assert result.citations[0].title == "team/RocketCache"
+
+
+@pytest.mark.parametrize("question", [QUESTIONS[0].question, QUESTIONS[1].question])
+async def test_required_single_project_query_fetches_before_planning(question):
+    from mewcode.web.assistant import Assistant, Chat, Model
+    from mewcode.web.research import Research
+    from mewcode.web.sources import Sources
+
+    prompts, searches = [], []
+
+    def handle(request):
+        if request.url.host == "api.github.com":
+            searches.append(request.url.params["q"])
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "html_url": "https://github.com/fastapi/fastapi",
+                            "full_name": "fastapi/fastapi",
+                            "description": "FastAPI framework",
+                            "language": "Python",
+                        }
+                    ]
+                },
+            )
+        if request.url.host.endswith("wikipedia.org"):
+            return httpx.Response(200, json={"pages": []})
+        body = json.loads(request.content)
+        prompts.append(body)
+        assert "fastapi/fastapi" in str(body["messages"])
+        assert "tools" not in body
+        return reply("FastAPI is written in Python [S1].")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        agent = Assistant(
+            Model(http, "https://llm.test/v1", "m", "", ""),
+            Research(Sources(http, public=True)),
+        )
+        result = await agent.answer(Chat(message=question, search="required"))
+    assert len(prompts) == 1 and searches == ["FastAPI"]
+    assert result.citations[0].title == "fastapi/fastapi"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What language is Uno written in and how do I run it?",
+        "AppX 是用什么语言写的？再说说团队发展。",
+        "MyApp 是用什么语言写的，和 Other 比呢？",
+    ],
+)
+def test_do_not_collapse_multi_topic_questions_to_a_single_lookup(question):
+    from mewcode.web.research import language_subject
+
+    assert not language_subject(question)
