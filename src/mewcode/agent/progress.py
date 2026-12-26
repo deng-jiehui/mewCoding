@@ -26,6 +26,7 @@ class TurnProgress:
     recent: list[set[tuple[str, bytes]]] = field(default_factory=list)
     repeated: set[str] = field(default_factory=set)
     read_rounds: int = 0
+    failed: set[str] = field(default_factory=set)
 
     def view(self, messages: list[Message], note: str) -> list[Message]:
         # 只投影在原消息上。被压缩或撤回的消息不能重新带回过期代码。
@@ -41,6 +42,9 @@ class TurnProgress:
 
     def observe(self, calls, results):
         self.repeated.clear()
+        self.failed = {
+            c.name for c in calls if c.id in results and results[c.id].is_error
+        }
         if any(c.name not in _READS for c in calls):
             self.recent.clear()
             self.read_rounds = 0
@@ -58,7 +62,7 @@ class TurnProgress:
         self.recent = [*self.recent[-2:], batch]
         self.read_rounds += 1
 
-    def hint(self, editing: bool) -> str:
+    def hint(self, editing: bool, remaining: int | None = None) -> str:
         lines = []
         if self.repeated:
             lines.append(
@@ -66,7 +70,25 @@ class TurnProgress:
                 + "、".join(sorted(self.repeated))
                 + "，请利用已有结果或改用其他方法。"
             )
-        if editing and self.read_rounds >= 2:
+        if editing and "edit_file" in self.failed:
+            lines.append(
+                "编辑失败。先看工具错误，原文不匹配时请对照最新文件，选短而唯一的片段保留缩进。"
+                "权限拒绝时不要尝试绕过。"
+            )
+        if editing and "run_command" in self.failed:
+            lines.append(
+                "命令失败。依据实际输出定位原因，优先修复再验证，不能宣称已通过。"
+            )
+        if editing and remaining is not None and remaining <= 3:
+            lines.append(
+                f"含当前回复剩余 {remaining} 次主任务请求。"
+                + (
+                    "请简述已完成的修改、实际验证结果和待办，不再重复查找。"
+                    if remaining <= 1
+                    else "优先完成关键改动和验证，留一次回复交付结果，避免长篇复述计划。"
+                )
+            )
+        if editing and self.read_rounds >= 2 and (remaining is None or remaining > 1):
             lines.append(
                 "当前仍在调查。如果用户要求实现且已有充分依据，请直接调用编辑工具完成改动，"
                 "同步更新调用方与返回值，再按要求验证。若仍有缺口，只补查缺少的事实。"

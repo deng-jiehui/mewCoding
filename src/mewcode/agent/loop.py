@@ -7,10 +7,11 @@ stream → 收集调用 → 分批执行 → 结果回灌 → 再 stream，
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, AsyncIterator
+from typing import TYPE_CHECKING
 
 from mewcode.agent.collector import StreamCollector
 from mewcode.agent.events import (
@@ -30,17 +31,17 @@ from mewcode.agent.progress import TurnProgress, with_note
 from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
 from mewcode.providers.base import (
+    TRUNCATED_STOP_REASONS,
     Message,
     Provider,
     SystemBlock,
     ToolResultBlock,
     ToolSpec,
-    TRUNCATED_STOP_REASONS,
 )
+from mewcode.runtime import RunContext
 from mewcode.sysprompt.reminders import ReminderPolicy
 from mewcode.tools.base import ToolContext, ToolResult
 from mewcode.tools.registry import ToolRegistry
-from mewcode.runtime import RunContext
 from mewcode.turn import TurnState
 
 if TYPE_CHECKING:
@@ -71,7 +72,7 @@ class AgentLoop:
         max_iterations: int = 30,
         unknown_tool_limit: int = 2,
         reminder: ReminderPolicy | None = None,
-        compactor: "Compactor | None" = None,
+        compactor: Compactor | None = None,
         verification_commands: tuple[str, ...] = (),
         verification_trusted: bool = True,
         collaboration: Collaboration | None = None,
@@ -93,7 +94,7 @@ class AgentLoop:
         self,
         conv: Conversation,
         *,
-        system: "str | list[SystemBlock]",
+        system: str | list[SystemBlock],
         tools: list[ToolSpec],
     ) -> AsyncIterator[AgentEvent]:
         if self._ctx.turn is None and not self._ctx.subagent_kind:
@@ -170,8 +171,16 @@ class AgentLoop:
                 msgs = progress.view(msgs, self._team.feedback)
                 self._team.feedback = ""
                 round_tools = [t for t in tools if t.name not in progress.repeated]
-                editing = any(t.name in {"edit_file", "write_file"} for t in round_tools)
-                rtext = "\n\n".join(filter(None, (rtext, progress.hint(editing))))
+                editing = (
+                    self._team.work_mode == "edit"
+                    and not self._ctx.allow_read_only
+                    and any(t.name in {"edit_file", "write_file"} for t in round_tools)
+                )
+                remaining = self.max_iterations - n + 1
+                if (capacity := self._team.remaining_requests()) is not None:
+                    remaining = min(remaining, capacity)
+                hint = progress.hint(editing, remaining)
+                rtext = "\n\n".join(filter(None, (rtext, hint)))
             if rtext:
                 msgs = _with_reminder(msgs, rtext)
 
@@ -267,9 +276,11 @@ class AgentLoop:
                             elif check.status == "skipped" and reason == "completed":
                                 reason = "verification_skipped"
                 if hold:
+                    capacity = self._team.remaining_requests()
                     if (
                         reason == "verification_failed" and self._team.options.repair_once
                         and not self._team.repairing and n + 2 <= self.max_iterations
+                        and (capacity is None or capacity >= 2)
                     ):
                         self._team.verification_feedback()
                         yield CoordinationOut("验证未通过，反馈给主智能体修复一次")

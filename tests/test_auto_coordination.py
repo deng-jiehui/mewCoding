@@ -593,3 +593,168 @@ async def test_duplicate_search_cannot_move_investigation_after_each_result(tmp_
     assert "search_code" not in prompts[2][1]
     assert "search_code" in prompts[3][1]
     assert "tool_evidence" not in str(conv.messages)
+
+
+class CountedProbe(Probe):
+    def __init__(self, budget):
+        super().__init__()
+        self.remaining_requests = budget
+
+    async def stream(self, messages, *, system=None, tools=None):
+        self.remaining_requests -= 1
+        if system == "lead":
+            self.prompts.append(str(messages[-1].content))
+            if len(self.prompts) == 1:
+                yield ToolCallDone(
+                    "main",
+                    "edit_file",
+                    {"path": "x.py", "old_string": "first", "new_string": "second"},
+                )
+            else:
+                yield TextDelta("汇总")
+        else:
+            yield TextDelta('{"findings":[]}')
+        yield Done("stop", None)
+
+
+async def test_reserve_lead_turn_and_validation_over_additional_readers(tmp_path):
+    (tmp_path / "x.py").write_text("first")
+    (tmp_path / "y.py").write_text("two")
+    model = CountedProbe(2)
+    state, _, _ = await drive(
+        tmp_path, model, text="实现 x.py 和 y.py 的改动", max_rounds=1
+    )
+    assert model.remaining_requests == 0
+    assert state.coordination.mode == "solo" and "预算" in state.coordination.reason
+    assert not state.coordination.workers and len(model.prompts) == 2
+
+
+async def test_budget_sufficient_for_readers_but_not_extra_review(tmp_path):
+    (tmp_path / "x.py").write_text("first")
+    (tmp_path / "y.py").write_text("two")
+    model = CountedProbe(5)
+    state, _, conv = await drive(
+        tmp_path, model, text="实现 x.py 和 y.py 的改动", max_rounds=1
+    )
+    assert [w.role for w in state.coordination.workers] == ["research-1", "research-2"]
+    assert model.remaining_requests == 1
+    assert "完整读取" in model.prompts[0]
+    assert "剩余 2" in model.prompts[1]
+    assert "剩余 2" not in str(conv.messages)
+
+
+@pytest.mark.parametrize(
+    "tail", ["x" * 1300, "\n" * 100, "\napi_key='hidden-test-value'"]
+)
+async def test_excerpt_is_not_a_full_file_when_cropped_or_filtered(tmp_path, tail):
+    (tmp_path / "x.py").write_text("first" + tail)
+    (tmp_path / "y.py").write_text("two")
+    model = Probe()
+    await drive(tmp_path, model, text="实现 x.py 和 y.py 的改动", max_rounds=1)
+    assert "完整读取" not in model.prompts[0]
+    assert "部分内容" in model.prompts[0]
+    assert "hidden-test-value" not in str(model.prompts)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "审查 x.py 和 y.py 的改动",
+        "检查 x.py 和 y.py 的实现，不要修改代码",
+        "Review changes to x.py and y.py",
+    ],
+)
+async def test_read_only_intent_never_receives_editing_nudge(tmp_path, text):
+    (tmp_path / "x.py").write_text("first")
+    (tmp_path / "y.py").write_text("two")
+    model = Probe()
+    await drive(tmp_path, model, text=text, max_rounds=1)
+    assert "直接调用编辑工具" not in str(model.prompts)
+    assert "统一修改相关文件" not in str(model.prompts)
+    assert "仅输出调查结果" in str(model.prompts)
+
+
+def test_failed_edit_and_failed_check_have_different_next_actions():
+    from mewcode.agent.progress import TurnProgress
+    from mewcode.providers.base import ToolUseBlock
+    from mewcode.tools import ToolResult
+
+    progress = TurnProgress()
+    error = ToolResult("hidden-test-value", is_error=True, exit_code=1)
+    progress.observe([ToolUseBlock("e", "edit_file", {})], {"e": error})
+    assert "原文" in progress.hint(True)
+    progress.observe([ToolUseBlock("t", "run_command", {})], {"t": error})
+    assert "命令失败" in progress.hint(True)
+    assert "hidden-test-value" not in progress.hint(True)
+    progress.observe(
+        [ToolUseBlock("t", "run_command", {})], {"t": ToolResult("ok", exit_code=0)}
+    )
+    assert "命令失败" not in progress.hint(True)
+    assert not progress.hint(False)
+
+
+@pytest.mark.parametrize(
+    "request_text,mode",
+    [
+        ("实现只读模式和相关测试", "edit"),
+        ("修复重试逻辑，失败时不得修改原数据", "edit"),
+        ("新增调度器，不要修改配置文件", "edit"),
+        ("实现列表排序。请先不要改动任何代码。", "review"),
+        ("帮我审查最近的修改，只读", "review"),
+        ("Review this proposed fix to session handling", "review"),
+        ("Implement a read-only view over the store", "edit"),
+        ("Review migration and then implement the fix", "edit"),
+        ("How would you implement the new API?", "neutral"),
+    ],
+)
+def test_intent_distinguishes_task_constraints_from_editor_instructions(
+    request_text, mode
+):
+    from mewcode.subagent.coordination import _work_mode
+
+    assert _work_mode(request_text) == mode
+
+
+def test_last_request_does_not_ask_for_more_tools():
+    from mewcode.agent.progress import TurnProgress
+
+    progress = TurnProgress(read_rounds=3)
+    assert "直接调用" not in progress.hint(True, 1)
+
+
+async def test_no_repair_is_promised_without_enough_calls_for_delivery(
+    tmp_path, monkeypatch
+):
+    from mewcode.agent.events import VerificationOut
+    from mewcode.subagent.coordination import Collaboration
+
+    (tmp_path / "x.py").write_text("first")
+    (tmp_path / "y.py").write_text("two")
+    model = CountedProbe(5)
+    prompt = "实现 x.py 和 y.py 的改动"
+    cfg = config()
+    context = ToolContext(tmp_path)
+    conv = Conversation()
+    conv.add("user", prompt)
+    registry = default_registry()
+    loop = AgentLoop(
+        model,
+        registry,
+        context,
+        collaboration=Collaboration(cfg, prompt),
+        verification_commands=("test",),
+    )
+
+    async def failed(workspace):
+        yield VerificationOut("test", "failed", 1, "failed", str(workspace))
+
+    monkeypatch.setattr(loop, "_verify", failed)
+    try:
+        result = [
+            e async for e in loop.run(conv, system="lead", tools=registry.specs())
+        ]
+    finally:
+        await context.session.aclose()
+    assert result[-1].reason == "verification_failed"
+    assert len(model.prompts) == 2
+    assert model.remaining_requests == 1
