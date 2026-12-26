@@ -129,3 +129,62 @@ async def test_second_set_is_disjoint_and_not_interchangeable():
     record["schema"] = "general-sites-1"
     with pytest.raises(ValueError):
         sites.regrade(record)
+
+
+def test_study_regrades_only_matched_site_responses(tmp_path):
+    import hashlib
+    from copy import deepcopy
+
+    from mewcode.evaluation.horizon import overview, sites, study
+
+    rows = [
+        {"indices": group, "sources": [], "calls": len(group), "warnings": 1}
+        for group in sites.plan()
+    ]
+    pairs = [[f"{i:064x}", "b" * 64] for i in range(12)] * 2
+    before = {
+        "name": "before",
+        "runtime": "a" * 64,
+        "commit": "1234567",
+        "pairs": pairs,
+        "response_pairs_sha256": hashlib.sha256(json.dumps(pairs).encode()).hexdigest(),
+        "score": sites.score(rows),
+    }
+    rows = deepcopy(rows)
+    rows[0]["sources"] = [{"host": sites.CASES[0][1], "matched": [1]}]
+    after = {**before, "name": "after", "score": sites.score(rows)}
+    bundle = {"schema": "sites-study-1", "comparisons": [before, after]}
+    trial = {
+        "kind": "sites",
+        "archive": "sites.json",
+        "label": "站点复核",
+        "left": "before",
+        "right": "after",
+    }
+    (tmp_path / "study.json").write_text(
+        json.dumps({"schema": 1, "trials": [trial]}), encoding="utf8"
+    )
+    (tmp_path / "sites.json").write_text(json.dumps(bundle), encoding="utf8")
+    assert study.build(tmp_path, tmp_path / "report")
+    page = (tmp_path / "report/report.html").read_text("utf8")
+    evidence = json.loads((tmp_path / "report/verification.json").read_text("utf8"))
+    _, summary = overview.index(evidence["trials"])
+    assert "0/12 → 1/12" in summary and "目标站点" in summary
+    assert "16/16" in page and "MRR@6" in page
+    for field, replacement in [
+        ("name", "before"),
+        ("runtime", "short"),
+        ("score", sites.score(rows, split="holdout")),
+        ("response_pairs_sha256", "d" * 64),
+    ]:
+        broken = deepcopy(bundle)
+        broken["comparisons"][1][field] = replacement
+        with pytest.raises(ValueError):
+            sites.compare(broken, "before", "after")
+    altered = [[req, "c" * 64] for req, _ in pairs]
+    after["pairs"] = altered
+    after["response_pairs_sha256"] = hashlib.sha256(
+        json.dumps(altered).encode()
+    ).hexdigest()
+    with pytest.raises(ValueError, match="响应"):
+        sites.compare(bundle, "before", "after")

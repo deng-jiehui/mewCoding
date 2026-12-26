@@ -16,6 +16,7 @@ from . import (
     report,
     research_trial,
     retention,
+    sites,
 )
 from .dashboard import Table, render
 from .freeze import evaluator_digest
@@ -195,6 +196,33 @@ def _retention(label, note, result):
     )
 
 
+def _sites(label, note, result):
+    rows = []
+    for key, side in (("before", "对照"), ("after", "实验")):
+        record = result[key]
+        score = record["score"]
+        for name, mode in (("singles", "单问"), ("groups", "三问")):
+            part = score[name]
+            rows.append(
+                (
+                    f"{side} {record['commit']} · {mode}",
+                    f"{part['first']}/{part['total']}",
+                    f"{part['top3']}/{part['total']}",
+                    f"{part['top6']}/{part['total']}",
+                    f"{part['mrr']:.3f}",
+                    f"{part['complete']}/{len(part['ranks'])}",
+                    f"{score['warnings']}/{len(score['rows'])}",
+                )
+            )
+    return Table(
+        label,
+        f"{note} 全部查询使用相同的上游响应回放。告警列按有告警的请求计，"
+        "涵盖该版本单问和三问合计的 16 次后端请求。",
+        ("版本与方式", "首位", "前三", "前六", "MRR@6", "完整组", "告警"),
+        rows,
+    )
+
+
 def _web(label, note, result):
     return Table(
         label,
@@ -334,6 +362,11 @@ def build(
             result = frames.replay(_child(root, item["archive"]), frames_data)
             ok = True
             tables.append(_frames(label, note, result))
+        elif kind == "sites":
+            record = json.loads(_child(root, item["archive"]).read_text("utf8"))
+            result = sites.compare(record, item["left"], item["right"])
+            ok = True
+            tables.append(_sites(label, note, result))
         elif kind == "research":
             result = research_trial.replay(_child(root, item["archive"]))
             ok = True

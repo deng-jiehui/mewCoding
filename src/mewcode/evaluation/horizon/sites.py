@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -132,6 +133,63 @@ def regrade(record: dict):
     if score(record.get("rows"), split=split) != record:
         raise ValueError("复判与原始站点记录不一致")
     return record
+
+
+def _arm(entry: dict):
+    result = regrade(entry["score"])
+    pairs = entry["pairs"]
+    calls = result["calls"]
+    if (
+        calls not in (24, 48)
+        or not isinstance(pairs, list)
+        or len(pairs) != calls
+        or not re.fullmatch(r"[a-f0-9]{64}", entry["runtime"])
+        or not re.fullmatch(r"[a-f0-9]{7,40}", entry["commit"])
+        or any(
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or not all(re.fullmatch(r"[a-f0-9]{64}", part) for part in pair)
+            for pair in pairs
+        )
+        or hashlib.sha256(json.dumps(pairs).encode()).hexdigest()
+        != entry["response_pairs_sha256"]
+    ):
+        raise ValueError("站点检索摘要不符")
+    half = calls // 2
+    ordered = sorted(pairs)
+    if (
+        ordered[::2] != ordered[1::2]
+        or len(dict(pairs)) != half
+        or any(
+            row["calls"] != len(row["indices"]) * (calls // 24)
+            for row in result["rows"]
+        )
+    ):
+        raise ValueError("组合查询与独立查询的上游响应不一致")
+    return {
+        key: entry[key]
+        for key in ("score", "runtime", "commit", "response_pairs_sha256")
+    }
+
+
+def compare(bundle: dict, left: str, right: str):
+    """只有同一题集、同一批上游响应才允许比较。摘要用于发现归档误配。"""
+    try:
+        if bundle["schema"] != "sites-study-1" or left == right:
+            raise ValueError("站点检索对照无效")
+        items = bundle["comparisons"]
+        by_name = {item["name"]: item for item in items}
+        if len(items) != len(by_name):
+            raise ValueError("站点检索记录重名")
+        before, after = (_arm(by_name[name]) for name in (left, right))
+        if (
+            before["score"]["suite"] != after["score"]["suite"]
+            or before["response_pairs_sha256"] != after["response_pairs_sha256"]
+        ):
+            raise ValueError("站点检索题集或响应不同")
+    except (TypeError, KeyError, AttributeError) as exc:
+        raise ValueError("无效站点对照记录") from exc
+    return {"before": before, "after": after}
 
 
 async def run(client, *, split="dev"):
