@@ -306,3 +306,58 @@ async def test_plain_line_edit_can_still_stage_incomplete_syntax(tmp_path):
     )
     assert not result.is_error and "语法" in result.content
     assert (tmp_path / "job.py").read_bytes().endswith(b"def partial(\n")
+
+
+@pytest.mark.parametrize(
+    ("task", "one_line"),
+    [
+        ("修改 job.py 的参数，只改一行。", True),
+        ("修复 job.py 的返回值，仅修改第 5 行", True),
+        ("Update job.py. Change only one line and keep the rest.", True),
+        ("Edit job.py, just change line 5.", True),
+        ("修改 job.py，需要补充一行注释", False),
+        ("改写 job.py，不要只改一行。", False),
+        ("修改 job.py，实现每次只读一行的新接口", False),
+        ("修改 job.py。对每个异常仅输出一行。", False),
+        ("Update job.py so it can read one line at a time.", False),
+    ],
+)
+async def test_local_edit_scope_respects_an_explicit_one_line_change(
+    tmp_path, task, one_line
+):
+    from mewcode.agent.progress import TurnProgress
+
+    ctx, default = await focus(tmp_path)
+    assert "target" in default.parameters["properties"]
+    cfg = Config(
+        "openai",
+        "local",
+        "http://localhost:8000/v1",
+        "local",
+        collaboration=CollaborationConfig(mode="lead"),
+    )
+    provider = OpenAIProvider(cfg)
+    registry = default_registry()
+    loop = AgentLoop(
+        provider,
+        registry,
+        ctx,
+        max_iterations=4,
+        collaboration=Collaboration(cfg, task),
+    )
+    try:
+        actions = loop._action_tools(registry.specs(), TurnProgress(), True, 3)
+        spec = actions.focused
+        if one_line:
+            assert spec.parameters["required"] == [
+                "path",
+                "start_line",
+                "end_line",
+                "new_string",
+            ]
+            assert "同一行" in spec.description
+        else:
+            assert spec.parameters == default.parameters
+    finally:
+        await provider._client.aclose()
+        await ctx.session.aclose()

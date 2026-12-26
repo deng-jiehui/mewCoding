@@ -161,9 +161,9 @@ class EditFileTool(Tool):
     )
     params_model = EditFileParams
 
-    def action_spec(self, ctx: ToolContext) -> ToolSpec:
+    def action_spec(self, ctx: ToolContext, *, prefer_lines: bool = False) -> ToolSpec:
         """本地结构化选择每轮只暴露一种定位格式，实际写入仍走同一校验与授权。"""
-        if selected := definition_edit(ctx):
+        if not prefer_lines and (selected := definition_edit(ctx)):
             return selected
         turn = ctx.turn.id if ctx.turn else ""
         by_line = any(span.turn_id == turn for span in ctx.read_spans.values())
@@ -178,6 +178,8 @@ class EditFileTool(Tool):
                 },
             )
             how = "按本轮最近一次 read_file 的行号替换整行，包含首末行。"
+            if prefer_lines:
+                how += "用户限定一行，start_line 与 end_line 选同一行，new_string 只写该行。"
         else:
             props["old_string"] = {"type": "string", "description": "唯一匹配的原文"}
             how = "先读取文件，给出唯一匹配的 old_string。"

@@ -63,6 +63,26 @@ _INSPECTION = re.compile(
 )
 
 
+def requested_line_edit(prompt: str) -> bool:
+    """用户限定一行时优先提供行号，避免用一行内容替换整个函数或配置块。"""
+    for clause in re.split(r"[。！？.!?\n,，;；]", prompt):
+        if re.search(
+            r"不要|禁止|无需|不必|不应|别|不能|\b(?:not|never|avoid)\b", clause, re.I
+        ):
+            continue
+        if re.search(
+            r"(?:只(?:需|能)?|仅(?:需|能)?|限于)\s*(?:修改|改动?|更改|替换|更新)"
+            r"\s*(?:第\s*\d+|一|1)\s*行"
+            r"|\b(?:(?:only|just)\s+(?:edit|change|update|replace)"
+            r"|(?:edit|change|update|replace)\s+(?:only|just))"
+            r"\s+(?:(?:one|1|a single)\s+line|line\s+\d+)\b",
+            clause,
+            re.I,
+        ):
+            return True
+    return False
+
+
 def requested_baseline(prompt: str, commands: tuple[str, ...]) -> bool:
     """只识别用户单独要求的简单检查。既不抽取命令执行，也不回显配置。"""
     if len(commands) != 1 or len(prompt) > 8000:

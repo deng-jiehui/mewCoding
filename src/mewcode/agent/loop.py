@@ -32,6 +32,7 @@ from mewcode.agent.progress import (
     claims_change,
     claims_tests_passed,
     requested_baseline,
+    requested_line_edit,
     with_note,
 )
 from mewcode.conversation import Conversation
@@ -183,7 +184,9 @@ class AgentLoop:
         editor = self._reg.get("edit_file")
         focused = None
         if type(editor) is EditFileTool and editor.spec() in tools:
-            focused = editor.action_spec(self._ctx)
+            focused = editor.action_spec(
+                self._ctx, prefer_lines=requested_line_edit(self._team.prompt)
+            )
         # 行号必填与要求模型做出明确选择是两件事。编辑失败后仍可主动说明障碍。
         return ActionTools(tools, focused=focused, require_choice=choose)
 
