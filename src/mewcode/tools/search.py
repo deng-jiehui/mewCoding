@@ -12,11 +12,20 @@ from mewcode.tools.base import Tool, ToolContext, ToolResult
 
 # 默认排除目录/模式（spec NFR-4）
 EXCLUDE_DIRS = {
-    ".git", ".mewcode", "node_modules", ".venv", "venv", "__pycache__",
-    "dist", "build", ".pytest_cache", ".mypy_cache", ".idea",
+    ".git",
+    ".mewcode",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "dist",
+    "build",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".idea",
 }
-_MAX_RESULTS = 500       # find_files 返回条数上限
-_MAX_HITS = 2000         # search_code 命中条数上限
+_MAX_RESULTS = 500  # find_files 返回条数上限
+_MAX_HITS = 2000  # search_code 命中条数上限
 _MAX_FILE_BYTES = 1024 * 1024  # search_code 跳过超大文件
 
 
@@ -36,7 +45,8 @@ def _excluded(path: Path, root: Path) -> bool:
 
 def _within_search_root(path: Path, root: Path) -> bool:
     try:
-        return path.resolve().is_relative_to(root)
+        target = path.resolve()
+        return target.is_relative_to(root) and not _excluded(target, root)
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -79,8 +89,11 @@ class FindFilesTool(Tool):
             return ToolResult(f"目录不存在: {root}", is_error=True)
         resolved_root = root.resolve()
         matches = sorted(
-            p for p in root.glob(pattern)
-            if p.is_file() and not _excluded(p, root) and _within_search_root(p, resolved_root)
+            p
+            for p in root.glob(pattern)
+            if p.is_file()
+            and not _excluded(p, root)
+            and _within_search_root(p, resolved_root)
         )
         if not matches:
             return ToolResult(f"无匹配文件（pattern={pattern}）")
@@ -91,25 +104,92 @@ class FindFilesTool(Tool):
         return ToolResult(out)
 
 
+_PAGE = 40
+_PAGE_BYTES = 8192
+_PREVIEW = 420
+_DEFINITION = re.compile(
+    r"^\s*(?:(?:async|export|declare|default|public|private|static|abstract|pub)\s+)*"
+    r"(?:def|class|function|func|fn|interface|type|struct|enum|const|let|var)\s+(\w+)"
+)
+
+
+def _preview(line: str, match: re.Match[str]) -> str:
+    if len(line) <= _PREVIEW:
+        return line
+    start = min(max(0, match.start() - _PREVIEW // 3), len(line) - _PREVIEW)
+    end = start + _PREVIEW
+    return (
+        ("…" if start else "")
+        + line[start:end]
+        + ("…" if end < len(line) else "")
+        + " [单行已截短]"
+    )
+
+
+def _page(hits: list[tuple[bool, int, str]], offset: int, limit: int) -> ToolResult:
+    # 排序只取决于搜索范围和命中集，翻页时改变 limit 也不会重复或漏看。
+    capped = len(hits) > _MAX_HITS
+    count = min(len(hits), _MAX_HITS)
+    size = (
+        f"超过 {count} 条，仅收集前 {count} 条，请缩小范围"
+        if capped
+        else f"共 {count} 条"
+    )
+    if offset > count:
+        return ToolResult(f"offset 超出范围（{size}）", is_error=True)
+    hits = hits[:count]
+    if count > _PAGE:
+        # 优先返回匹配符号本身的定义。同类命中按各文件的次序交替出现。
+        hits.sort(key=lambda hit: (not hit[0], hit[1]))
+    lines = []
+    used = 0
+    for _, _, text in hits[offset - 1 : offset - 1 + limit]:
+        used += len(text.encode("utf-8", errors="replace")) + 1
+        if lines and used > _PAGE_BYTES:
+            break
+        lines.append(text)
+    next_offset = offset + len(lines)
+    if next_offset <= count:
+        lines.append(
+            f"… [{size}，继续用 offset={next_offset}，或用 path/include 缩小范围]"
+        )
+    elif capped:
+        lines.append(f"… [{size}]")
+    return ToolResult("\n".join(lines))
+
+
 class SearchCodeParams(BaseModel):
     pattern: str = Field(description="正则表达式")
-    path: str | None = Field(default=None, description="单个文件或搜索根目录，默认启动目录")
-    include: str | None = Field(default=None, description="文件名 glob 过滤，如 *.py")
+    path: str | None = Field(
+        default=None, description="单个文件或搜索根目录，默认启动目录"
+    )
+    include: str | None = Field(
+        default=None, description="文件名或根目录相对路径 glob，如 *.py、src/*.py"
+    )
+    offset: int = Field(default=1, ge=1, description="起始命中序号，从 1 开始")
+    limit: int = Field(
+        default=_PAGE, ge=1, le=_MAX_HITS, description="最多返回的命中数"
+    )
 
 
 class SearchCodeTool(Tool):
     name = "search_code"
     description = (
         "按正则表达式搜索代码内容，返回 file:line: 内容 格式。"
-        "可用 include 过滤文件名（glob）。默认排除 .git/node_modules/.venv 等。"
+        "匹配多时优先显示定义和不同文件，按提示翻页。默认排除 .git/node_modules/.venv 等。"
         "搜索代码内容首选本工具，不要用 run_command 执行 grep/findstr。"
     )
     params_model = SearchCodeParams
     read_only = True
 
     async def run(
-        self, ctx: ToolContext, pattern: str, path: str | None = None,
+        self,
+        ctx: ToolContext,
+        pattern: str,
+        path: str | None = None,
         include: str | None = None,
+        offset: int = 1,
+        limit: int = _PAGE,
     ) -> ToolResult:
         try:
             rx = re.compile(pattern)
@@ -119,7 +199,7 @@ class SearchCodeTool(Tool):
         # 显式指定文件时沿用目录搜索的过滤和大小限制，先检查解析后的真实目标。
         if root.is_file():
             workspace = ctx.cwd.resolve()
-            if not _within_search_root(root, workspace) or _excluded(root.resolve(), workspace):
+            if not _within_search_root(root, workspace):
                 return ToolResult("文件位于搜索范围外或已被排除", is_error=True)
             candidates = [root]
             root = ctx.cwd
@@ -129,26 +209,43 @@ class SearchCodeTool(Tool):
             return ToolResult(f"文件或目录不存在: {root}", is_error=True)
 
         resolved_root = root.resolve()
-        hits: list[str] = []
+        hits: list[tuple[bool, int, str]] = []
+        glob = (include or "").replace("\\", "/")
         for p in candidates:
-            if len(hits) >= _MAX_HITS:  # 提前封顶
+            if len(hits) > _MAX_HITS:
                 break
-            if not p.is_file() or _excluded(p, root) or not _within_search_root(p, resolved_root):
+            if (
+                not p.is_file()
+                or _excluded(p, root)
+                or not _within_search_root(p, resolved_root)
+            ):
                 continue
-            if include and not fnmatch.fnmatch(p.name, include):
-                continue
-            if p.stat().st_size > _MAX_FILE_BYTES or _is_binary(p):
+            name = _rel(p, root).replace("\\", "/") if "/" in glob else p.name
+            if glob and not fnmatch.fnmatch(name, glob):
                 continue
             try:
+                if p.stat().st_size > _MAX_FILE_BYTES or _is_binary(p):
+                    continue
                 lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
             rel = _rel(p, ctx.cwd)
+            ranks = {True: 0, False: 0}
             for i, line in enumerate(lines, 1):
-                if rx.search(line):
-                    hits.append(f"{rel}:{i}: {line}")
-                    if len(hits) >= _MAX_HITS:
-                        break
+                match = rx.search(line)
+                if match is None:
+                    continue
+                declaration = _DEFINITION.match(line)
+                is_def = bool(
+                    declaration
+                    and match.start() < declaration.end(1)
+                    and match.end() > declaration.start(1)
+                )
+                text = f"{rel}:{i}: {_preview(line, match)}"
+                hits.append((is_def, ranks[is_def], text))
+                ranks[is_def] += 1
+                if len(hits) > _MAX_HITS:
+                    break
         if not hits:
             return ToolResult(f"无匹配（pattern={pattern!r}）")
-        return ToolResult("\n".join(hits))
+        return _page(hits, offset, limit)

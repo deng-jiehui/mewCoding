@@ -77,3 +77,72 @@ async def test_search_file_refuses_excluded_and_outside_paths(ctx):
         result = await SearchCodeTool().run(ctx, pattern=".", path=path)
         assert "secret" not in result.content and "foo()" not in result.content
         assert result.is_error or "无匹配" in result.content
+
+
+async def test_search_broad_query_keeps_definition_and_file_diversity(ctx):
+    # 字母靠前的同个大文件不能淹没项目定义或其他调用点。
+    (ctx.cwd / "a.py").write_text("work(x)\n" * 140, encoding="utf-8")
+    (ctx.cwd / "b.py").write_text("def helper(x=work):\n    pass\n")
+    (ctx.cwd / "y.py").write_text("work(other)\n")
+    (ctx.cwd / "z.py").write_text("async def work(x):\n    pass\n")
+    reply = await SearchCodeTool().run(ctx, "work")
+    lines = reply.content.splitlines()
+    assert lines[0] == "z.py:1: async def work(x):"
+    assert "y.py:1: work(other)" in lines[:5]
+    assert "143" in lines[-1] and "offset=41" in lines[-1]
+    assert len(lines) == 41
+
+
+async def test_search_page_stable_and_scope_can_be_narrowed(ctx):
+    from mewcode.tools import default_registry
+
+    (ctx.cwd / "a.py").write_text("foo()\n" * 75)
+    tool = SearchCodeTool()
+    a = await tool.run(ctx, "foo", limit=12)
+    b = await tool.run(ctx, "foo", offset=13, limit=15)
+    whole = await tool.run(ctx, "foo", limit=100)
+    rows = whole.content.splitlines()
+    assert len(rows) == 77
+    assert a.content.splitlines()[:-1] == rows[:12]
+    assert b.content.splitlines()[:-1] == rows[12:27]
+    scoped = await tool.run(ctx, "foo", include="src/*.py")
+    assert "def foo" in scoped.content and len(scoped.content.splitlines()) == 1
+    empty = await tool.run(ctx, "foo", offset=78)
+    assert "77" in empty.content and "超出" in empty.content
+    registry = default_registry()
+    for params in ({"offset": 0}, {"limit": -1}, {"limit": 2001}):
+        result = await registry.execute(
+            ctx, "search_code", {"pattern": "foo", **params}
+        )
+        assert result.is_error
+
+
+async def test_search_long_line_keeps_the_match_and_next_page(ctx):
+    path = ctx.cwd / "bundle.js"
+    path.write_text(
+        ("天" * 12000 + "Needle()" + "海" * 2000 + "\n") * 20, encoding="utf-8"
+    )
+    reply = await SearchCodeTool().run(ctx, "Needle")
+    assert "Needle()" in reply.content and "单行" in reply.content
+    assert "offset=" in reply.content
+    assert len(reply.content.encode()) < 9000
+
+
+async def test_search_hit_cap_is_announced(ctx):
+    path = ctx.cwd / "many.txt"
+    path.write_text("x\n" * 2001)
+    result = await SearchCodeTool().run(ctx, "^x$", offset=1999, path="many.txt")
+    assert result.content.startswith("many.txt:1999:")
+    assert "超过 2000" in result.content and "缩小" in result.content
+    assert "offset=2001" not in result.content
+
+
+async def test_search_cannot_follow_file_alias_to_excluded_folder(ctx):
+    try:
+        (ctx.cwd / "here.py").symlink_to(ctx.cwd / ".git" / "c.py")
+    except OSError:
+        pytest.skip("系统不允许创建符号链接")
+    result = await SearchCodeTool().run(ctx, "secret")
+    assert "here.py" not in result.content
+    found = await FindFilesTool().run(ctx, "*.py")
+    assert "here.py" not in found.content
