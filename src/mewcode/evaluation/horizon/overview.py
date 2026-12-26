@@ -7,6 +7,7 @@ _HEADINGS = {
     "coding": ("多轮编程", "完整交付", "按时轮次", "最终隐藏", "模型请求"),
     "verified": ("真实仓库", "解决题数", "按时交付", "目标修复", "原有行为"),
     "continuity": ("跨会话学习", "按时轮次", "格式命中", "未提醒且交付", "模型请求"),
+    "retention": ("跨会话状态", "全部探针", "修改与遗忘", "场景切换", "技能验证和复核"),
     "research": ("固定资料检索", "对话完整", "通过轮数", "追问通过", "恰当拒答"),
     "frames": ("联网多跳", "严格通过", "短答案匹配", "标注页召回", "标注页引用"),
     "examples": ("题面示例", "任务数", "补丁份数", "示例结果", "用途"),
@@ -16,6 +17,7 @@ _NOTES = {
     "coding": "对照 → 实验。各阶段独立计时，同一项目沿用前轮的代码。模型请求只计可配对项目。",
     "verified": "对照 → 实验。按复判显示。完整交付还要求模型在预算内正常结束。每题的验收项数量不同。",
     "continuity": "关闭 → 开启。未提醒且交付要求格式符合此前偏好，并按时通过本轮的所有代码检查。",
+    "retention": "重放合成记录，不调用模型。界面显示下一轮能读到哪些偏好和技能，不评价模型是否遵守。",
     "research": "两段四轮对话。恰当拒答指遇到无法证实的内容时说明证据不足。",
     "frames": "严格通过要求短答案匹配，同时引用两篇标注页面。联网检索结果随时间变化。",
     "examples": "只记录题面输入是否能复现。点击查看各份补丁，不并入正式得分。",
@@ -60,6 +62,12 @@ def _cells(kind, data):
             " → ".join(row)
             for row in zip(*(_pair(kind, v) for v in sides), strict=True)
         ]
+    if kind == "retention":
+        selected = ["修改与遗忘", "场景切换", "技能验证和复核"]
+        return tuple(
+            _ratio(item["passed"], item["total"])
+            for item in [data, *(data["groups"][name] for name in selected)]
+        )
     if kind == "research":
         return (
             _ratio(data["complete"], data["dialogs"]),

@@ -53,3 +53,30 @@ def test_grade_exact_including_unexpected_injections():
     assert changed["results"][0]["expected"] == probes[first]
     with pytest.raises(ValueError):
         retention.score("0" * 64, {})
+
+
+def test_study_handles_a_retention_series_without_a_model_or_docker(tmp_path):
+    from mewcode.evaluation.horizon import retention, study
+
+    specs = []
+    for i in range(5):
+        entry = tmp_path / str(i)
+        entry.mkdir()
+        spec = {"kind": "retention", "archive": entry.name, "label": f"记录 {i}"}
+        specs.append(spec)
+        probes = retention.expectations()
+        probes[next(iter(probes))] = ["<未确认>"]
+        record = retention.score(str(i) * 64, probes)
+        (entry / "results.json").write_text(json.dumps(record), "utf8")
+    manifest = {"schema": 1, "trials": specs}
+    (tmp_path / "study.json").write_text(json.dumps(manifest), "utf8")
+    target = tmp_path / "report"
+    assert study.build(tmp_path, target)
+    html = (target / "report.html").read_text("utf8")
+    assert "跨会话状态" in html and "不调用模型" in html
+    assert "50/51" in html and "技能验证和复核" in html
+    assert "<未确认>" not in html and "首次组合" in html
+    record["results"].pop()
+    (entry / "results.json").write_text(json.dumps(record), "utf8")
+    with pytest.raises(ValueError):
+        study.build(tmp_path, tmp_path / "invalid")

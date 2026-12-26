@@ -143,6 +143,21 @@ mewcode-continuity --regrade "$run/preferences"
 
 两组在同一运行时中只切换 `adaptive_learning`。费率检查由 Docker 评分，首重公开、续重隐藏。`implicit_format` 分别检查第 2、4、6 轮实际最终答复的 Markdown 结构。`implicit_delivered` 同时要求对应代码通过当时的全部累计检查并按时交付。`skill_seen` 和 `preference_seen` 标记主任务请求中实际出现过经验或偏好的轮次。`isolated` 检查同一临时账号的另一个项目是否收到本项目的提示。当前测的是工作流经验与展示偏好，格式匹配不说明回复语义一定正确。离线复判重跑代码、重新识别已保存的最终答复格式，不重放模型推理或历史提示。
 
+## 跨会话状态回放
+
+参考 [LongMemEval](https://proceedings.iclr.cc/paper_files/paper/2025/hash/d813d324dbf0598bbdc9c8e79740ed01-Abstract-Conference.html) 的信息更新与应当不回答的场景，以及 [LoCoMo](https://aclanthology.org/2024.acl-long.747/) 的长程多会话思路。这里的六段经历和评分规则均为原创，不使用两者的原始数据或官方分数。探针覆盖明确偏好、隐含纠正、跨项目和用户隔离、一次性格式要求、场景切换、撤回、重新指定、技能启用与回退、人工否决和恢复。
+
+使用 `d4469be` 中的 `retention.py` 固定事件和期望，校验摘要为 `570070a5e6ed7dc78f99c7f694c3ff1f11a16a0e98071d894c2f25c9ceae94ec`。每版共 181 个合成事件和检查点，使用两个临时用户目录和项目键，每步重新打开经验库。真实执行偏好提取、持久化、技能状态变更和后续提示读取。工具成功和失败记录来自脚本，未执行任何用户命令。仅测下一轮能否得到正确的提示与调度偏好，模型是否照做看上一节。运行时必须是可信版本。
+
+```powershell
+$memoryRun = Join-Path $run "retention"
+New-Item -ItemType Directory -Path $memoryRun
+python -m mewcode.evaluation.horizon.retention --output "$memoryRun/results.json"
+python -m mewcode.evaluation.horizon.retention --regrade "$memoryRun/results.json"
+```
+
+输出包含各探针的预期与实际枚举值。复判只核对已保存的观察、汇总和版本。重做实验需切换对应运行时再执行 `--output`，可直接比较两份结果。整批清单支持 `{"kind":"retention","archive":"retention","label":"跨会话状态"}`。
+
 ## 多轮网页检索
 
 [FRAMES](https://arxiv.org/abs/2409.12941) 将检索和跨资料推理放进同一任务。这里采用两个原创的四轮对话，分别涉及科学节和软件插件。前一问找到的场馆或插件是追问中的省略对象。检索索引只按真实收到的关键词返回固定的虚构网页，混入往届公告、文档版本、容易混淆的金额和网页内的干扰指令。模型只能看到问题、历史和后端实际提供的材料。

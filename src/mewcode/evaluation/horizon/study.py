@@ -15,6 +15,7 @@ from . import (
     replay_verified,
     report,
     research_trial,
+    retention,
 )
 from .dashboard import Table, render
 from .freeze import evaluator_digest
@@ -170,6 +171,30 @@ def _learning(label, note, replay):
     )
 
 
+def _retention(label, note, result):
+    rows = []
+    for group, counts in result["groups"].items():
+        problems = [
+            row["id"].partition("/")[2]
+            for row in result["results"]
+            if row["id"].startswith(group + "/") and not row["passed"]
+        ]
+        rows.append(
+            (
+                group,
+                f"{counts['passed']} / {counts['total']}",
+                "、".join(problems) or "无",
+            )
+        )
+    return Table(
+        label,
+        f"{note} {result['events']} 个合成事件，{result['total']} 个探针。"
+        "仅记录状态和提示是否符合预期，不调用模型或执行命令。",
+        ("跨会话状态", "命中", "未通过的探针"),
+        rows,
+    )
+
+
 def _web(label, note, result):
     return Table(
         label,
@@ -297,6 +322,12 @@ def build(
             result = continuity.replay(_child(root, item["archive"]))
             ok = all(group["identical"] for group in result.values())
             tables.append(_learning(label, note, result))
+        elif kind == "retention":
+            archive_dir = _child(root, item["archive"])
+            record = json.loads(_child(archive_dir, "results.json").read_text("utf8"))
+            result = retention.regrade(record)
+            ok = True
+            tables.append(_retention(label, note, result))
         elif kind == "frames":
             if not frames_data:
                 raise ValueError("缺少 FRAMES test.tsv 路径")
