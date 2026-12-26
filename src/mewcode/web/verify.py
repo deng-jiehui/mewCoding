@@ -127,7 +127,11 @@ def check(client: httpx.Client, *, questions=False, vision=False) -> bool:
             },
         )
         recognized = (
-            bool(re.fullmatch(r"(?:blue|蓝色?)[.。!！]?", data["answer"].strip(), re.IGNORECASE))
+            bool(
+                re.fullmatch(
+                    r"(?:blue|蓝色?)[.。!！]?", data["answer"].strip(), re.IGNORECASE
+                )
+            )
             and not data["conversation_id"]
         )
         print("蓝色样本识别", "通过" if recognized else "待核查")

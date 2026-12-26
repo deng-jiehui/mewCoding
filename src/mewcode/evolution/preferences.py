@@ -120,7 +120,9 @@ def _matches(text: str) -> dict[str, str]:
             for comment in _PATTERNS["comments"].values():
                 source = re.sub(comment, "", source, flags=re.IGNORECASE)
         found = [
-            v for v, pat in choices.items() if re.search(pat, source, re.IGNORECASE)
+            v
+            for v, pat in choices.items()
+            if re.search(pat, source, re.IGNORECASE | re.ASCII)
         ]
         if len(found) == 1:
             result[key] = found[0]

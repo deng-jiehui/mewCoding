@@ -46,8 +46,8 @@ from mewcode.turn import TurnState
 
 if TYPE_CHECKING:
     from mewcode.compaction import Compactor
-    from mewcode.subagent.coordination import Collaboration
     from mewcode.evolution.adaptation import LearningTurn
+    from mewcode.subagent.coordination import Collaboration
 
 # 执行被取消时补进历史的中断结果（保证悬空 tool_use 都有 tool_result）
 _INTERRUPTED = "（执行被用户中断）"
@@ -82,8 +82,8 @@ class AgentLoop:
         compactor: "Compactor | None" = None,
         verification_commands: tuple[str, ...] = (),
         verification_trusted: bool = True,
-        collaboration: "Collaboration | None" = None,
-        learning: "LearningTurn | None" = None,
+        collaboration: Collaboration | None = None,
+        learning: LearningTurn | None = None,
     ) -> None:
         self._provider = provider
         self._reg = registry

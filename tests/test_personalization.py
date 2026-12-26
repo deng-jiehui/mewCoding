@@ -100,3 +100,9 @@ async def test_learned_solo_preference_changes_real_decision_and_is_overridable(
         "单独执行"
         not in json.loads(store.control("show"))["用户偏好"].get("general", {}).values()
     )
+
+
+def test_chinese_sentences_need_no_whitespace_around_tool_names():
+    p = Preferences()
+    p.observe("以后用pytest来写测试，包管理用pnpm，代码用PEP 8规范", "task")
+    assert {"pytest", "pnpm", "PEP 8"} <= set(p.values("test"))

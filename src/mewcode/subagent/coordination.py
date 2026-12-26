@@ -74,6 +74,8 @@ class Decision:
     tasks: tuple[str, ...] = ()
     block: bool = False
     reconsider: bool = False
+    explicit: bool = False
+    preload: bool = False
 
 
 def route(text: str) -> Decision:
@@ -83,7 +85,14 @@ def route(text: str) -> Decision:
     ):
         return Decision("solo", "要求单独或分步执行", block=True)
     if _REQUEST.search(text):
-        return Decision("parallel", "显式分工", _GENERIC)
+        files = tuple(dict.fromkeys(_FILES.findall(text)))
+        return Decision(
+            "parallel",
+            "显式分工",
+            files if len(files) >= 2 else _GENERIC,
+            explicit=True,
+            preload=len(files) >= 2,
+        )
     if re.search(
         r"(?:成功|完成|通过|确认)后才|根据上一步|依赖上一步|only (?:then|after)|"
         r"只(?:需要?)?(?:解释|说明|讲解)|不执行操作|without changing code",
@@ -97,7 +106,7 @@ def route(text: str) -> Decision:
         return Decision("solo", "无需额外调查")
     files = tuple(dict.fromkeys(_FILES.findall(text)))
     if len(files) >= 2:
-        return Decision("parallel", "独立文件", files)
+        return Decision("parallel", "独立文件", files, preload=True)
     parts = tuple(
         k for k, pattern in _DOMAINS.items() if re.search(pattern, text, re.IGNORECASE)
     )
@@ -134,7 +143,7 @@ class _Readers(ToolRegistry):
         result = await super().execute(ctx, name, arguments)
         if result.is_error or not result.content or result.content.startswith("无匹配"):
             return result
-        path = arguments.get("path", "")[:240]
+        path = (arguments.get("path") or "")[:240]
         lines = result.content.splitlines()
         if name == "read_file":
             if path not in self.paths:
@@ -274,7 +283,7 @@ class Collaboration:
             and (ctx.allowed_tools is None or t.name in ctx.allowed_tools)
         }
         decision = self.decision
-        if prefer_solo and decision.tasks != _GENERIC:
+        if prefer_solo and not decision.explicit:
             decision = Decision("solo", "遵循单独执行偏好", block=True)
         self.report.block_delegation = decision.block
         if self.options.mode == "off" or not self.names or ctx.subagent_kind:
@@ -312,7 +321,7 @@ class Collaboration:
         self.reconsider = False
         decision = route("检查以下计划：" + "，".join(steps))
         # 模型写出的计划不能把“请委派”变成用户显式请求。
-        if decision.mode != "parallel" or decision.tasks == _GENERIC:
+        if decision.mode != "parallel" or decision.explicit:
             return False
         self._assign(decision.tasks, "计划中发现多个调查方向")
         return self.report.mode == "parallel"
@@ -359,7 +368,7 @@ class Collaboration:
         paths = []
         if role == "review":
             paths = self._changed_paths()
-        elif self.decision.reason == "独立文件":
+        elif self.decision.preload:
             paths = [p for p in focus.split("、") if p in self.decision.tasks]
         count = await readers.seed(handle.ctx, paths)
         if readers.snippets:

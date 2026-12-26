@@ -69,7 +69,9 @@ def _events(text: str) -> dict[str, set[str]]:
         if len(years) != 1:
             continue
         actions = [
-            key for key, pattern in _EVENTS.items() if re.search(pattern, part, re.IGNORECASE)
+            key
+            for key, pattern in _EVENTS.items()
+            if re.search(pattern, part, re.IGNORECASE)
         ]
         if len(actions) == 1:
             records.setdefault(actions[0], set()).update(years)
@@ -132,7 +134,9 @@ def issue(text: str, evidence: list[Evidence]) -> str:
             if event in event_dates and not years <= event_dates[event]:
                 return "年份与原文中的事件不对应，请区分起始、完成、发布和生效日期"
         if re.search(
-            r"该文|文章|页面|网页|报道|来源|资料|article|page|source", claim, re.IGNORECASE
+            r"该文|文章|页面|网页|报道|来源|资料|article|page|source",
+            claim,
+            re.IGNORECASE,
         ):
             source += " " + " ".join(s.published or "" for s in samples)
         if _numbers(claim) - _numbers(source):

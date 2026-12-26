@@ -455,3 +455,26 @@ async def test_single_file_worker_cannot_assert_cross_file_conclusions_without_m
     assert "猜测两个模块一致" not in probe.prompts[0]
     assert probe.prompts[0].count("实际提供模式 B") == 1
     assert [w.verified_findings for w in state.coordination.workers] == [0, 1]
+
+
+async def test_explicit_collaboration_still_preserves_file_targets(tmp_path):
+    for name in ("model.py", "view.py"):
+        (tmp_path / name).write_text("safe = True")
+    state, _, _ = await drive(
+        tmp_path, Guesser(), text="请使用多智能体审查 model.py 和 view.py"
+    )
+    assert [w.evidence for w in state.coordination.workers] == [
+        ["model.py"],
+        ["view.py"],
+    ]
+
+
+async def test_null_search_root_is_valid_for_auto_worker(tmp_path):
+    from mewcode.subagent.coordination import _Readers
+
+    (tmp_path / "x.py").write_text("ok")
+    readers = _Readers(default_registry(), {"find_files"})
+    answer = await readers.execute(
+        ToolContext(tmp_path), "find_files", {"path": None, "pattern": "*.py"}
+    )
+    assert not answer.is_error and "x.py" in readers.snippets[0]["excerpt"]
