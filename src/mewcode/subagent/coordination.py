@@ -253,6 +253,21 @@ class _Readers(ToolRegistry):
                 }
             )
 
+    def lines(self):
+        """只认工具给出的源码行，忽略文件列表、命中数量和定位提示。"""
+        for item in self.snippets:
+            for row in item["excerpt"].splitlines():
+                if item["tool"] == "read_file":
+                    match = re.fullmatch(r"([1-9]\d{0,8})│(.+)", row)
+                    if match:
+                        yield item["path"].replace("\\", "/"), int(match[1]), match[2]
+                elif item["tool"] == "search_code":
+                    match = re.fullmatch(r"([^:\n]{1,240}):([1-9]\d{0,8}): (.+)", row)
+                    if match:
+                        path = match[1].replace("\\", "/")
+                        if not path.startswith("/") and ".." not in path.split("/"):
+                            yield path, int(match[2]), match[3]
+
     def verified(self, text: str) -> list[dict]:
         """只接收能回指本次工具实际读到的同文件、同行原文的观察。"""
         try:
@@ -278,23 +293,24 @@ class _Readers(ToolRegistry):
                 or private(note)
             ):
                 continue
-            for snippet in self.snippets:
-                if snippet["tool"] != "read_file" or snippet["path"] != path:
-                    continue
-                prefix = f"{line}│"
-                if any(
-                    row.startswith(prefix) and quote in row[len(prefix) :]
-                    for row in snippet["excerpt"].splitlines()
-                ):
-                    found.append(
-                        {
-                            "path": path,
-                            "line": line,
-                            "quote": quote,
-                            "observation": note,
-                        }
-                    )
-                    break
+            path = path.replace("\\", "/")
+            if any(
+                s["path"] == path and s["line"] == line and s["quote"] == quote
+                for s in found
+            ):
+                continue
+            if any(
+                source == path and number == line and quote in body
+                for source, number, body in self.lines()
+            ):
+                found.append(
+                    {
+                        "path": path,
+                        "line": line,
+                        "quote": quote,
+                        "observation": note,
+                    }
+                )
         return found
 
     async def seed(self, ctx, paths: list[str], supplied=None) -> int:
@@ -555,6 +571,17 @@ class Collaboration:
             handle.ctx, paths, None if role == "review" else self.inputs
         )
         seeded = bool(readers.snippets)
+        # 无预读的调查先用至多 N-1 轮查代码。最后一轮有行证据才收束，否则继续补查。
+        first = None
+        spent = 0
+        if not seeded and handle.max_iterations > 1:
+            handle.max_iterations -= 1
+            first = await run_once(handle)
+            if first.status == "max_iterations":
+                spent = first.usage["input"] + first.usage["output"]
+                first = None
+                handle.max_iterations = 1
+                seeded = next(readers.lines(), None) is not None
         if seeded:
             # 已预读文件且只剩一轮时，再查工具就没有机会提交证据。
             if handle.max_iterations == 1:
@@ -584,7 +611,7 @@ class Collaboration:
                 + '\n只返回 JSON {"findings":[{"path":"文件相对路径","line":1,"quote":"该行准确原文",'
                 '"observation":"此文件内可确认的事实"}]}。跨文件的结论由主任务统一判断。',
             )
-        result = await run_once(handle)
+        result = first if first is not None else await run_once(handle)
         status = result.status
         if status == "completed" and not readers.snippets:
             status = "no_evidence"
@@ -593,7 +620,7 @@ class Collaboration:
             status=status,
             evidence=readers.paths,
             tool_count=handle.tool_count + count,
-            tokens=result.usage["input"] + result.usage["output"],
+            tokens=spent + result.usage["input"] + result.usage["output"],
         )
         output = result.output[-1600:] if status == "completed" else ""
         if count or seeded:

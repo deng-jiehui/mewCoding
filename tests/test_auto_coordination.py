@@ -873,3 +873,102 @@ async def test_lead_mode_retains_progress_and_prevents_delegation(tmp_path):
     assert collab.tracks_progress
     assert not collab.reconsider
     await ctx.session.aclose()
+
+
+@pytest.mark.parametrize("source", ["read_file", "search_code", "find_files", "miss"])
+async def test_last_round_reports_only_when_source_evidence_exists(tmp_path, source):
+    (tmp_path / "task.py").write_text(
+        "def process(item):\n    return item\n", encoding="utf-8"
+    )
+    closing = source in {"read_file", "search_code"}
+
+    class FinalRound:
+        def __init__(self):
+            self.attempts = []
+            self.conclusions = []
+            self.lead = ""
+
+        async def stream(self, messages, *, system=None, tools=None):
+            if system == "lead":
+                self.lead = str(messages)
+                yield TextDelta("工作结束")
+            elif not tools:
+                self.conclusions.append(str(messages))
+                yield TextDelta(
+                    json.dumps(
+                        {
+                            "findings": [
+                                {
+                                    "path": "task.py",
+                                    "line": 1,
+                                    "quote": "def process(item):",
+                                    "observation": "有可核验入口",
+                                },
+                                {
+                                    "path": "missing.py",
+                                    "line": 1,
+                                    "quote": "process",
+                                    "observation": "不存在的发现",
+                                },
+                            ]
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                self.attempts.append(str(messages))
+                method, args = {
+                    "read_file": ("read_file", {"path": "task.py"}),
+                    "search_code": ("search_code", {"pattern": "process"}),
+                    "find_files": ("find_files", {"pattern": "*.py"}),
+                    "miss": ("search_code", {"pattern": "absent"}),
+                }[source]
+                yield ToolCallDone("read", method, args)
+            yield Done("stop", {"input_tokens": 5, "output_tokens": 7})
+
+    model = FinalRound()
+    state, _, conv = await drive(tmp_path, model, workers=2, max_rounds=2)
+    assert len(model.attempts) + len(model.conclusions) == 4
+    assert len(model.conclusions) == (2 if closing else 0)
+    assert len(state.coordination.workers) == 2
+    for worker in state.coordination.workers:
+        assert worker.tokens == 24
+        assert worker.tool_count == (1 if closing else 2)
+        assert worker.verified_findings == int(closing)
+        assert worker.status == ("completed" if closing else "max_iterations")
+    assert ("有可核验入口" in model.lead) == closing
+    assert "不存在的发现" not in model.lead
+    assert "有可核验入口" not in str(conv.messages)
+    assert all("def process" in m and "findings" in m for m in model.conclusions)
+
+
+def test_search_quotes_need_a_literal_location_and_cannot_borrow_the_next_line():
+    from mewcode.subagent.coordination import _Readers
+    from mewcode.tools import ToolResult
+
+    readers = _Readers(default_registry(), {"search_code"})
+    readers.record(
+        "search_code",
+        {"pattern": "thing"},
+        ToolResult(
+            "src\\api.py:28: def thing():\nsrc\\api.py:29:     return 10\n"
+            "无匹配（pattern=other）\n同名声明提示（非正则命中）：src/other.py:31"
+        ),
+    )
+    found = readers.verified(
+        json.dumps(
+            {
+                "findings": [
+                    {"path": path, "line": line, "quote": quote, "observation": "说明"}
+                    for path, line, quote in (
+                        ("src/api.py", 28, "thing()"),
+                        ("src/api.py", 28, "return 10"),
+                        ("src/api.py", 29, "thing"),
+                        ("src/other.py", 31, "thing"),
+                        ("src/api.py", 28, "thing()"),
+                    )
+                ]
+            }
+        )
+    )
+    assert len(found) == 1 and found[0]["path"] == "src/api.py"
