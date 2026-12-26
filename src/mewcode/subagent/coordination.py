@@ -99,6 +99,11 @@ def _targets(text: str) -> tuple[str, ...]:
     return tuple(paths)
 
 
+_WAIT = re.compile(
+    r"等我确认|逐步等我|我(?:批准|确认)后(?:再|才)|"
+    r"\b(?:wait for my approval|after I approve|once I confirm)\b",
+    re.IGNORECASE,
+)
 _GENERIC = ("入口、依赖及最小改动边界", "失败路径、反例及回归测试")
 _PLANNER = (
     "你是代码任务调度器。判断是否存在两个以上能独立阅读代码、互不依赖的调查方向。"
@@ -121,9 +126,7 @@ class Decision:
 
 def route(text: str) -> Decision:
     """短任务不增加推理请求，复杂度不明时由同一模型评估可分解性。"""
-    if _NO_TEAM.search(text) or re.search(
-        r"等我确认|逐步等我|严格串行|wait for my approval", text, re.IGNORECASE
-    ):
+    if _NO_TEAM.search(text) or _WAIT.search(text) or "严格串行" in text:
         return Decision("solo", "要求单独或分步执行", block=True)
     if _REQUEST.search(text):
         files = _targets(text)
@@ -174,17 +177,23 @@ def _work_mode(text: str) -> str:
         r"(?:不要|不必|不允许|不|不用|无需|禁止|不得|别|暂不)(?:直接|实际|动手|进行)?"
         r"(?:修改|改动|更改|改|写入|写|编辑|实现|动)(?:任何|项目|实际|源)*"
         r"(?:代码|源码|文件|工作区|操作)?(?=[，。；、！,;!\s]|$)"
+        r"|(?:不要|不必|先不|禁止|别|暂不|不得)(?:直接|实际)?"
+        r"(?:修改|改动|更改|写入|编辑)(?:任何|项目|实际|源)*(?:代码|源码|文件|工作区)"
         r"|(?:^|[，。；、\s])只读(?=[，。；、\s]|$)|仅(?:分析|审查|检查)"
         r"|\b(?:without (?:editing|modifying)|(?:do not|don't|never) (?:edit|modify|change))\b",
         text,
         re.IGNORECASE,
     ):
         return "review"
+    if _WAIT.search(text):
+        return "review"
     head = text[:240].strip()
     if re.match(r"(?:how\b|what\b|why\b|如何|怎么|为什么)", head, re.IGNORECASE):
         return "neutral"
     if re.search(
-        r"(?:请|帮我|需要|同时|并|再|然后|^)(?:实际|直接)?"
+        r"(?:请你?|帮我|需要|同时|并|再|然后|^)"
+        r"(?:在(?:(?!解释|分析|如何|审查|怎样|说明|方案|是否|为何|怎么)"
+        r"[^，。？！；\n,;!?]){1,48}?)?(?:实际|直接)?"
         r"(?:实现|重构|修复|改造|修改|调整|开发|新增|接入|升级|迁移|更新)"
         r"|(?:^|\b(?:please|and|then|to also|can you|could you)\s+)"
         r"(?:implement|refactor|fix|modify|migrate|update|build|edit)\b",
@@ -354,6 +363,15 @@ class Collaboration:
             # 调度失败不影响主请求。取消由外层循环处理。
             return ()
         return ()
+
+    @property
+    def tracks_progress(self) -> bool:
+        """单点编码也会反复查找或耗尽预算，无需为了提醒额外启动调查。"""
+        return bool(self.tasks) or (
+            self.options.mode != "off"
+            and self.work_mode == "edit"
+            and not self.ctx.allow_read_only
+        )
 
     async def plan(
         self,

@@ -705,6 +705,17 @@ def test_failed_edit_and_failed_check_have_different_next_actions():
         ("Implement a read-only view over the store", "edit"),
         ("Review migration and then implement the fix", "edit"),
         ("How would you implement the new API?", "neutral"),
+        ("请在当前仓库中实际修复导入异常，保留原有行为。", "edit"),
+        ("帮我在 src/jobs/ 下新增一个任务分配器", "edit"),
+        ("请你在这个项目里直接实现持久化", "edit"),
+        ("请在介绍里解释怎样修复这个问题", "neutral"),
+        ("请在新分支先不要修改代码", "review"),
+        ("请在项目中不要更改任何文件", "review"),
+        ("请你在这个项目里先给方案，等我确认后再实现", "review"),
+        ("请在文档中说明如何实现搜索", "neutral"),
+        ("请在仓库中分析修复方案，等我确认后实施", "review"),
+        ("只需要解释为什么要修复。", "neutral"),
+        ("Please implement a fix after I approve the plan", "review"),
     ],
 )
 def test_intent_distinguishes_task_constraints_from_editor_instructions(
@@ -823,3 +834,24 @@ def test_exit_status_and_last_delivery_take_priority_over_tool_advice():
     assert "调用编辑工具" in progress.hint(True, 2)
     assert "调用编辑工具" not in progress.hint(True, 1)
     assert "调用编辑工具" not in progress.hint(False, 2)
+
+
+@pytest.mark.parametrize(
+    "prompt,options,reminded",
+    [
+        ("请在项目中修复缓存键", {}, True),
+        ("修复重试逻辑", {}, True),
+        ("请在项目中调查缓存键", {}, False),
+        ("修复重试逻辑", {"mode": "off"}, False),
+    ],
+)
+async def test_solo_edits_get_budget_guidance_without_dispatch(
+    tmp_path, prompt, options, reminded
+):
+    (tmp_path / "x.py").write_text("first")
+    model = CountedProbe(2)
+    state, _, conv = await drive(tmp_path, model, text=prompt, **options)
+    assert not state.coordination.workers
+    assert len(model.prompts) == 2
+    assert ("剩余 1" in model.prompts[-1]) == reminded
+    assert "剩余 1" not in str(conv.messages)

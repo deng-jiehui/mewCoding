@@ -167,7 +167,7 @@ class AgentLoop:
                 await self._learning.refresh()
                 rtext = "\n\n".join(filter(None, (rtext, self._learning.feedback)))
             round_tools = tools
-            if self._team and self._team.tasks:
+            if self._team and self._team.tracks_progress:
                 msgs = progress.view(msgs, self._team.feedback)
                 self._team.feedback = ""
                 round_tools = [t for t in tools if t.name not in progress.repeated]
@@ -218,7 +218,7 @@ class AgentLoop:
                         )
                         for ce in cevs:
                             yield ce
-                        if self._team and self._team.tasks:
+                        if self._team and self._team.tracks_progress:
                             msgs = progress.view(msgs, "")
                         if rtext:
                             msgs = _with_reminder(msgs, rtext)
@@ -340,7 +340,7 @@ class AgentLoop:
                 for c in collector.calls
             ]
             conv.add_tool_results(blocks)
-            if self._team and self._team.tasks:
+            if self._team and self._team.tracks_progress:
                 progress.observe(collector.calls, results)
             if interrupted:
                 yield AgentDone("cancelled")
