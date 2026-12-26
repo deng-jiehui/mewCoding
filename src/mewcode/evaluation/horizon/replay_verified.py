@@ -106,6 +106,8 @@ def metadata(root):
     manifest = json.loads(_read(root, "manifest.json"))
     pins = {
         "swe-verified-django-local-1": CASES,
+        "swe-verified-django-local-2": CASES,
+        "swe-verified-django-remote-2": CASES,
         "swe-verified-long-local-1": LONG,
         "swe-verified-django-remote-1": CASES,
         "swe-verified-long-remote-1": LONG,
@@ -183,10 +185,16 @@ def replay(path: Path, data: Path):
         if sorted(changes) != row["changed_files"]:
             raise ValueError("变更路径清单不符")
         score = grade(task, changes, image)
+        differences = {
+            key: {"recorded": expected.get(key), "replayed": score.get(key)}
+            for key in sorted(set(expected) | set(score))
+            if key not in expected or key not in score or expected[key] != score[key]
+        }
         details.append(
             {
                 "case_id": name,
                 "identical": expected == score,
+                "differences": differences,
                 "stop_reason": row["stop_reason"],
                 "accepted": completed and score["resolved"],
                 "requests": row["requests"],

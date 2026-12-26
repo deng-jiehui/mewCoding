@@ -280,3 +280,46 @@ def test_replay_rejects_invalid_evidence_counts(tmp_path, monkeypatch, count):
     (folder / "results.json").write_text(json.dumps([row]), encoding="utf8")
     with pytest.raises(ValueError):
         replay(folder, tmp_path)
+
+
+def test_mismatch_keeps_the_first_record_and_the_recomputed_score(
+    tmp_path, monkeypatch
+):
+    from mewcode.evaluation.horizon.replay_verified import replay
+
+    folder, row = make_run(tmp_path, monkeypatch)
+    row["score"].update(missing=1, preserved=0)
+    (folder / "results.json").write_text(json.dumps([row]), encoding="utf-8")
+    result = replay(folder, tmp_path)
+    assert not result["identical"]
+    item = result["cases"][0]
+    from mewcode.evaluation.horizon.study import _verified
+
+    assert item["missing"] == 0 and item["preserved"] == 1
+    other = {**result, "cases": [{**item, "identical": True, "differences": {}}]}
+    table = _verified("试验", "", {"before": result, "after": other})
+    assert (
+        row["case_id"] + " · 首判 → 复判",
+        "缺失 1 → 0，保留 0 → 1",
+        "一致",
+    ) in table.rows
+    assert item["differences"] == {
+        "missing": {"recorded": 1, "replayed": 0},
+        "preserved": {"recorded": 0, "replayed": 1},
+    }
+
+
+def test_django_second_policy_is_replayable_but_never_compared_to_the_first(
+    tmp_path, monkeypatch
+):
+    from mewcode.evaluation.horizon.replay_verified import compare, replay
+
+    a, _ = make_run(tmp_path / "first", monkeypatch)
+    b, _ = make_run(tmp_path / "second", monkeypatch)
+    meta = b / "manifest.json"
+    fields = json.loads(meta.read_bytes())
+    fields["policy_version"] = "swe-verified-django-local-2"
+    meta.write_text(json.dumps(fields), encoding="utf-8")
+    assert replay(b, tmp_path)["identical"]
+    with pytest.raises(ValueError, match="不同"):
+        compare(a, b, tmp_path)

@@ -37,7 +37,7 @@ from mewcode.tools import Tool, ToolContext, ToolResult, default_registry
 from mewcode.turn import TurnState
 
 from .cases import ALL_CASES, CASES, LONG, Case, LongPin, validate_filename
-from .grader import grade
+from .grader import grade, public_methods
 
 
 def permissions(root: Path, names: set[str], *, source="django"):
@@ -123,7 +123,9 @@ def collect_changes(task: Case, root: Path, names: set[str]):
 
 class PublicTests(Tool):
     name = "run_command"
-    description = "唯一命令为 check。在隔离环境运行相关模块原有的 Django 测试。"
+    description = (
+        "唯一命令为 check。只运行须保留的原仓库回归，通过不代表已实现目标行为。"
+    )
     params_model = CheckArgs
     sandbox_path_param = None
 
@@ -133,6 +135,7 @@ class PublicTests(Tool):
             self.description = (
                 "唯一命令为 check。在隔离环境运行原有回归，不能更改测试文件。"
             )
+        self.methods = None
         self.cache = {}
         self.failed = False
 
@@ -143,12 +146,21 @@ class PublicTests(Tool):
         key = hashlib.sha256(make_patch(self.task.base, edits).encode()).hexdigest()
         if key not in self.cache:
             try:
+                if self.methods is None and not isinstance(self.task.pin, LongPin):
+                    self.methods = await asyncio.to_thread(
+                        public_methods, self.task, self.image
+                    )
                 self.cache[key] = await asyncio.to_thread(
-                    grade, self.task, edits, self.image, visible=True
+                    grade,
+                    self.task,
+                    edits,
+                    self.image,
+                    visible=True,
+                    methods=self.methods,
                 )
             except InfrastructureError:
                 self.failed = True
-                return ToolResult("容器不可用", is_error=True)
+                return ToolResult("回归列表或容器不可用", is_error=True)
         result = self.cache[key]
         return ToolResult(
             result["log"],
@@ -340,7 +352,7 @@ async def run(options):
     manifest = {
         "policy_version": "swe-verified-long-local-1"
         if long
-        else "swe-verified-django-local-1",
+        else "swe-verified-django-local-2",
         "cases": {n: asdict(ALL_CASES[n]) for n in names},
         "runtime_sha256": runtime_digest(),
         "image": image,
@@ -385,10 +397,26 @@ async def run(options):
         task = Case.load(options.data, name)
         if options.action == "calibrate":
             base, attempts = calibrate_base(task, image)
-            reference = grade(task, task.overlay("patch"), image)
-            public = grade(task, {}, image, visible=True)["ok"]
+            solution = task.overlay("patch")
+            reference = grade(task, solution, image)
+            extra = {}
+            if long:
+                public = grade(task, {}, image, visible=True)["ok"]
+            else:
+                methods = public_methods(task, image)
+                public = grade(task, {}, image, visible=True, methods=methods)["ok"]
+                extra = {
+                    "public_reference": grade(
+                        task, solution, image, visible=True, methods=methods
+                    )["ok"],
+                    "public_method_count": len(methods),
+                    "public_methods_sha256": hashlib.sha256(
+                        encode(list(methods)).encode()
+                    ).hexdigest(),
+                }
             if (
                 not public
+                or not extra.get("public_reference", True)
                 or base["fixed"]
                 or base["missing"]
                 or base["preserved"] != len(task.keep)
@@ -401,6 +429,7 @@ async def run(options):
                     "base": base,
                     "reference": reference,
                     "public": public,
+                    **extra,
                     **({"timeout_attempts": attempts} if attempts else {}),
                 }
             )

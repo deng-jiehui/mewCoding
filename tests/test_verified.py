@@ -206,7 +206,11 @@ async def test_real_loop_uses_visible_workspace_and_no_solution_in_request(
 
     checks = []
 
-    def grade(case, changed, image, *, visible=False):
+    methods = ("fixture.tests.Public.test_check",)
+    monkeypatch.setattr(driver, "public_methods", lambda task, image: methods)
+
+    def grade(case, changed, image, *, visible=False, **kwargs):
+        assert kwargs.get("methods") == (methods if visible else None)
         assert changed == {"django/db/entry.py": b"new\n"}
         checks.append(visible)
         return {"ok": True, "log": "checked"} if visible else {"resolved": False}

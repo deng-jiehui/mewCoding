@@ -30,6 +30,26 @@ def _child(root: Path, name: str) -> Path:
     return path
 
 
+def _changes(row):
+    titles = {
+        "missing": "缺失",
+        "preserved": "保留",
+        "fixed": "修复",
+        "resolved": "全部通过",
+        "exit_code": "退出码",
+        "timed_out": "超时",
+        "failed_tests": "未通过",
+        "invalid_tests": "无效",
+    }
+    return (
+        "，".join(
+            f"{titles.get(key, key)} {values['recorded']} → {values['replayed']}"
+            for key, values in row.get("differences", {}).items()
+        )
+        or "一致"
+    )
+
+
 def _verified(label, note, pair):
     before, after = pair["before"], pair["after"]
     sides = (before, after)
@@ -79,6 +99,8 @@ def _verified(label, note, pair):
                 (name + " · " + title, *(f"{s[key]} / {s[total]}" for s in (a, b)))
             )
         rows.append((name + " · 终态", a["stop_reason"], b["stop_reason"]))
+        if a.get("differences") or b.get("differences"):
+            rows.append((name + " · 首判 → 复判", _changes(a), _changes(b)))
         rows.append(
             (name + " · 修改文件数", *(len(s["changed_files"]) for s in (a, b)))
         )
