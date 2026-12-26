@@ -21,6 +21,7 @@ def observe(state, name, result):
         ("edit_file", ToolResult("请先用 read_file 直接读取完整的目标行", True)),
         ("edit_file", ToolResult("文件已变化，拒绝覆盖。", True)),
         ("edit_file", ToolResult("定义预检未写入，第 2 行存在缩进问题。", True)),
+        ("write_file", ToolResult("文件预检未写入，第 2 行括号未闭合。", True)),
     ],
 )
 def test_reading_the_file_after_a_fixable_failure_still_prompts_for_action(

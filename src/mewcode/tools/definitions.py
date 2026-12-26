@@ -92,8 +92,16 @@ def guard_python(source: str, *, original: bytes | None = None) -> None:
         _preview(source)
         return
     except SyntaxError as error:
-        line = error.lineno or 1
+        location = f"第 {error.lineno or 1} 行"
+        if error.offset and error.offset > 0:
+            location += f"第 {error.offset} 列"
         kind = "缩进" if isinstance(error, IndentationError) else "语法"
+        detail = "检查函数头末尾的冒号、换行和函数体缩进，括号应成对闭合。"
+        # 解析器的原始报错可能包含源码或标识符，只返回固定类别和数字。
+        for opener, name in [("(", "圆括号"), ("[", "方括号"), ("{", "花括号")]:
+            if error.msg == f"'{opener}' was never closed":
+                detail = f"该处左{name}未闭合。核对后续行对应的右{name}，可把复杂表达式拆成局部变量。"
+                break
     if original is None:
         label = "定义"
         hint = "原定义未变，可重选同一 target。"
@@ -103,11 +111,11 @@ def guard_python(source: str, *, original: bytes | None = None) -> None:
                 return
         except (SyntaxError, UnicodeDecodeError):
             return
-        label = "行编辑"
-        hint = "原文未变，可重用已读范围。请核对是否误删外层定义或改变了已有缩进。"
+        label = "文件"
+        hint = "原文件未变。先修正上述问题，或按已读取的范围局部修改。"
     raise ValueError(
-        f"{label}预检未写入，当前 Python 在替换后第 {line} 行发现{kind}问题。"
-        f"{hint}检查函数头末尾的冒号、换行和函数体缩进，括号应成对闭合。"
+        f"{label}预检未写入，当前 Python 在替换后{location}发现{kind}问题。"
+        f"{detail}{hint}"
     )
 
 

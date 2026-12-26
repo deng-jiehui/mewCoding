@@ -325,7 +325,7 @@ class TurnProgress:
         if any(c.name not in _READS for c in calls):
             # 补读文件不会解决已发生的验收或定位错误，拒绝执行则不继续催促。
             self.pending_fix = self.command_failed or any(
-                c.name == "edit_file"
+                c.name in {"edit_file", "write_file"}
                 and (result := results.get(c.id))
                 and result.is_error
                 and result.content.startswith(
@@ -336,7 +336,7 @@ class TurnProgress:
                         "未找到原文",
                         "同批读取结果",
                         "定义预检未写入",
-                        "行编辑预检未写入",
+                        "文件预检未写入",
                     )
                 )
                 for c in calls

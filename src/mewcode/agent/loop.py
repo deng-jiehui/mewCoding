@@ -342,11 +342,11 @@ class AgentLoop:
             if by_definition:
                 collector.calls = [round_tools.focused.expand(c) for c in collector.calls]
                 syntax_guard = "definition"
-            elif (
-                isinstance(round_tools, ActionTools) and round_tools.focused
-                and self._verification_commands and self._verification_trusted
+            if (
+                editing and self._verification_commands and self._verification_trusted
+                and getattr(self._provider, "local_actions", False) is True
             ):
-                syntax_guard = "lines"
+                syntax_guard = "verified"
 
             if self._compactor and collector.usage:
                 # 锚点按"发送时 conv 条数"计（reminder 视图与 conv 同长）
@@ -654,7 +654,7 @@ class AgentLoop:
             else:
                 c = calls[i]
                 yield ToolCallStart(c.id, c.name, c.input)
-                ctx = edit_ctx if c.name == "edit_file" else self._ctx
+                ctx = edit_ctx if c.name in {"edit_file", "write_file"} else self._ctx
                 r = await self._reg.execute(ctx, c.name, c.input or {})
                 yield ToolCallEnd(c.id, c.name, r)
                 i += 1

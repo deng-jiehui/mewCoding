@@ -24,6 +24,12 @@ def _is_binary(data: bytes) -> bool:
 def _write_text(
     ctx: ToolContext, file: WorkspaceFile, content: str, before: bytes | None
 ) -> None:
+    if (
+        ctx.syntax_guard == "verified"
+        and before is not None
+        and file.path.suffix.lower() == ".py"
+    ):
+        guard_python(content, original=before)
     after = content.encode("utf-8")
     file.stream.seek(0)
     file.stream.write(after)
@@ -248,8 +254,6 @@ class EditFileTool(Tool):
                         for _, first, last in span.definitions
                     ):
                         guard_python(updated)
-                    elif ctx.syntax_guard == "lines" and file.path.suffix == ".py":
-                        guard_python(updated, original=before)
                 if before == updated.encode("utf-8"):
                     return ToolResult("替换前后内容相同，无变化。", is_error=True)
                 _write_text(ctx, file, updated, before)

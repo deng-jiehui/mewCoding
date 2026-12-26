@@ -66,8 +66,8 @@ class ToolContext:
     read_spans: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
     # 批次里的读取回执要到下一次请求才可见。仅在混合读取和编辑时保存原凭据。
     visible_reads: dict[Path, ReadSpan] | None = field(default=None, repr=False)
-    # 只在本机结构化编辑时选择预检方式，普通分步编辑不受限。
-    syntax_guard: Literal["definition", "lines"] | None = None
+    # 仅在本机定义替换或可信验收的修改任务中预检，普通分步编辑不受限。
+    syntax_guard: Literal["definition", "verified"] | None = None
 
 
 class Tool(ABC):

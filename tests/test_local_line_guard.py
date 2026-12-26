@@ -28,6 +28,7 @@ async def run_edit(
     source=ORIGINAL,
     path="entry.py",
     repair=False,
+    method="lines",
 ):
     file = tmp_path / path
     file.write_bytes(source.encode())
@@ -52,11 +53,34 @@ async def run_edit(
 
         async def stream(self, messages, *, system, tools):
             self.step += 1
-            if self.step == 1:
+            if self.step == 1 and method == "overwrite_first":
+                yield ToolCallDone(
+                    "direct",
+                    "write_file",
+                    {"path": path, "content": "if (private_marker"},
+                )
+            elif self.step == 2 and method in {"exact", "overwrite"}:
+                if method == "overwrite":
+                    yield ToolCallDone(
+                        "overwrite",
+                        "write_file",
+                        {"path": path, "content": "if (private_marker"},
+                    )
+                else:
+                    yield ToolCallDone(
+                        "exact",
+                        "edit_file",
+                        {
+                            "path": path,
+                            "old_string": "current = 1",
+                            "new_string": "current = (private_marker",
+                        },
+                    )
+            elif self.step == 1:
                 yield ToolCallDone(
                     "open", "read_file", {"path": path, "offset": 2, "limit": 2}
                 )
-            elif self.step == 2 or (self.step == 3 and repair):
+            elif (self.step == 2 and method == "lines") or (self.step == 3 and repair):
                 if self.step == 3:
                     assert file.read_bytes() == source.encode()
                 yield ToolCallDone(
@@ -95,7 +119,7 @@ async def run_edit(
         [
             ev.result
             for ev in events
-            if isinstance(ev, ToolCallEnd) and ev.name == "edit_file"
+            if isinstance(ev, ToolCallEnd) and ev.name in {"edit_file", "write_file"}
         ],
     )
 
@@ -130,3 +154,40 @@ async def test_leave_partial_edit_workflows_and_broken_inputs_available(
     _, result, (change,) = await run_edit(tmp_path, **options)
     assert not change.is_error
     assert b"current = 2" in result
+
+
+@pytest.mark.parametrize("method", ["overwrite", "overwrite_first", "exact"])
+async def test_valid_python_stays_usable_across_replacement_methods(tmp_path, method):
+    turn, data, (bad,) = await run_edit(tmp_path, method=method)
+    assert data == ORIGINAL.encode() and not turn.changes and not turn.verification
+    assert bad.is_error and "预检未写入" in bad.content
+    assert "private_marker" not in bad.content and "Register" not in bad.content
+    assert (
+        "第 4 列" in bad.content
+        if method.startswith("overwrite")
+        else "第 3 行" in bad.content
+    )
+    assert "圆括号" in bad.content and "闭合" in bad.content
+
+
+async def test_rejected_overwrite_still_allows_editing_known_lines(tmp_path):
+    turn, data, (bad, good) = await run_edit(tmp_path, method="overwrite", repair=True)
+    assert bad.is_error and not good.is_error and len(turn.changes) == 1
+    assert data == ORIGINAL.replace("current = 1", "current = 2").encode()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"local": False},
+        {"trusted": False},
+        {"check": False},
+        {"path": "entry.txt"},
+        {"source": "if ("},
+    ],
+)
+async def test_do_not_apply_overwrite_guard_outside_local_verified_edits(
+    tmp_path, options
+):
+    _, data, (change,) = await run_edit(tmp_path, method="overwrite", **options)
+    assert not change.is_error and b"private_marker" in data
