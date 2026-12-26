@@ -42,10 +42,17 @@ _ACTION = re.compile(
     r"compare|update|change|modify|check|analyze)(?![a-z])",
     re.IGNORECASE,
 )
+# 仅识别位于请求开头的查证动作，避免将日志中的 stack trace 等词当成任务。
+_INSPECTION = re.compile(
+    r"^\s*(?:(?:请你?|麻烦你?)?(?:帮我)?(?:核查|复核|定位|追查|追踪|核实|审阅)"
+    r"|(?:(?:could|can|would) you\s+)?(?:please\s+)?"
+    r"(?:inspect|trace|examine|diagnose|investigate|review|check|compare|audit|look into)\b)",
+    re.IGNORECASE,
+)
 _DOMAINS = {
     "前端交互": r"前端|页面|组件|frontend|front.end|\bui\b|react|vue",
     "服务端契约": r"后端|接口|服务端|backend|back.end|api\b|路由",
-    "数据一致性": r"数据库|存储|缓存|sql|database|redis|schema",
+    "数据一致性": r"数据库|存储|缓存|sql|database|redis|schema|\b(?:cache[sd]?|caching|storage)\b",
     "身份与权限": r"鉴权|授权|权限|安全|authentication|authorization|security",
     "并发与生命周期": r"并发|异步|取消|死锁|concurrency|deadlock|asyncio",
     "发布与运维": r"部署|容器|流水线|docker|deployment|ci/cd",
@@ -145,9 +152,12 @@ def route(text: str) -> Decision:
         )
     if re.search(
         r"(?:成功|完成|通过|确认)后才|根据上一步|依赖上一步|only (?:then|after)|"
-        r"只(?:需要?)?(?:解释|说明|讲解)|不执行操作|without changing code",
+        r"只(?:需要?)?(?:解释|说明|讲解)|不执行操作",
         text,
         re.IGNORECASE,
+    ) or (
+        re.search(r"\bwithout changing code\b", text, re.IGNORECASE)
+        and not _INSPECTION.match(text)
     ):
         return Decision("solo", "串行依赖或讲解", block=True)
     if requested_line_edit(text):
@@ -155,7 +165,7 @@ def route(text: str) -> Decision:
         if len(files) == 1:
             return Decision("solo", "指定文件的单行修改", files, preload=True)
         return Decision("solo", "单行修改，位置待确认")
-    if not _ACTION.search(text) or re.search(
+    if not (_ACTION.search(text) or _INSPECTION.match(text)) or re.search(
         r"错别字|拼写|typo\b", text, re.IGNORECASE
     ):
         return Decision("solo", "无需额外调查")
@@ -191,7 +201,7 @@ def _work_mode(text: str) -> str:
         r"|(?:不要|不必|先不|禁止|别|暂不|不得)(?:直接|实际)?"
         r"(?:修改|改动|更改|写入|编辑)(?:任何|项目|实际|源)*(?:代码|源码|文件|工作区)"
         r"|(?:^|[，。；、\s])只读(?=[，。；、\s]|$)|仅(?:分析|审查|检查)"
-        r"|\b(?:without (?:editing|modifying)|(?:do not|don't|never) (?:edit|modify|change))\b",
+        r"|\b(?:without (?:editing|modifying|changing)|(?:do not|don't|never) (?:edit|modify|change))\b",
         text,
         re.IGNORECASE,
     ):
@@ -212,7 +222,9 @@ def _work_mode(text: str) -> str:
         re.IGNORECASE,
     ):
         return "edit"
-    if re.search(r"审查|评审|审阅|\b(?:review|audit)\b", head, re.IGNORECASE):
+    if _INSPECTION.match(head) or re.search(
+        r"审查|评审|审阅|\b(?:review|audit)\b", head, re.IGNORECASE
+    ):
         return "review"
     return "neutral"
 

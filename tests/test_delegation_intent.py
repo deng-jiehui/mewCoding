@@ -157,3 +157,38 @@ def test_explicit_opt_out_after_a_multi_file_task_is_enforced(prohibition):
 def test_optional_collaboration_does_not_cancel_solo_preference(prompt):
     intent = route(prompt)
     assert not intent.explicit and intent.mode == "parallel"
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Audit API authorization and React components without changing code.",
+        "Please trace a cache eviction and an independent UI crash.",
+        "Inspect the UI and backend for incompatible request types.",
+        "帮我核查页面的错误显示，以及鉴权失败以后的处理。",
+        "请定位数据库连接释放和部署脚本失败的原因。",
+    ],
+)
+def test_read_only_investigations_can_have_separate_workstreams(prompt):
+    from mewcode.subagent.coordination import _work_mode
+
+    choice = route(prompt)
+    assert choice.mode == "parallel" and not choice.explicit
+    assert _work_mode(prompt) == "review"
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Explain how to trace a cache eviction and a frontend error.",
+        "Do not read files. Inspect the UI and API behavior.",
+        "核查接口和缓存，但等我确认之后再开始。",
+        "Trace the API and the frontend. Do not delegate.",
+        "逐步等我确认，再追查接口或页面问题。",
+        "Stack trace from UI and API",
+        "Without changing code, how can the frontend and API tests be run?",
+        "请解释什么是数据库慢查询定位和接口请求追踪。",
+    ],
+)
+def test_read_only_does_not_waive_limits_or_turn_an_example_into_work(prompt):
+    assert route(prompt).mode == "solo"
