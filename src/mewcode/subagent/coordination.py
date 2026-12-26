@@ -7,7 +7,7 @@ import json
 import re
 from contextlib import aclosing
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from mewcode.config import Config
 from mewcode.conversation import Conversation
@@ -43,7 +43,9 @@ _REQUEST = re.compile(
 )
 _ACTION = re.compile(
     r"改造|重构|迁移|排查|修复|实现|设计|开发|审查|审核|评审|优化|分析|检查|集成|新增|"
-    r"升级|接入|诊断|调查|review|audit|refactor|debug|implement|migrate|investigate|fix|build",
+    r"升级|接入|诊断|调查|修改|更新|调整|对照|对比|比较|"
+    r"(?<![a-z])(?:review|audit|refactor|debug|implement|migrate|investigate|fix|build|"
+    r"compare|update|change|modify|check|analyze)(?![a-z])",
     re.IGNORECASE,
 )
 _DOMAINS = {
@@ -55,9 +57,47 @@ _DOMAINS = {
     "发布与运维": r"部署|容器|流水线|docker|deployment|ci/cd",
     "回归与兼容性": r"测试|回归|兼容|tests?\b|regression",
 }
-_FILES = re.compile(
-    r"[\w./-]+\.(?:py|tsx?|jsx?|go|rs|java|vue|cpp|cs|sql|rb|php)\b", re.IGNORECASE
+_PATH_TOKEN = re.compile(r"""([`"'])([^\n`"']{1,360})\1|[\w./\\+-]+""")
+_FILE_END = re.compile(
+    r"\.(?:pyi?|tsx?|[mc]?jsx?|go|rs|java|kt|swift|dart|vue|svelte|c|cc|cpp|h|hpp|cs|"
+    r"sql|rb|php|html|s?css|json|ya?ml|toml)(?![a-z0-9_/\\+-]|\.[a-z0-9_])",
+    re.IGNORECASE,
 )
+_PATH_PREFIX = re.compile(
+    r"^(?:请|麻烦|帮我|请帮我)?(?:使用多智能体|并行)?"
+    r"(?:审查|审核|排查|修复|检查|分析|对比|修改|查看|对照|重构|优化|评审|迁移|升级|更新|调整|比较)"
+)
+
+
+def _targets(text: str) -> tuple[str, ...]:
+    """中文动作或连接词可紧邻路径。引号中的文件名保留原文，统一相对路径的分隔符。"""
+    paths = {}
+    for token in _PATH_TOKEN.finditer(text):
+        quoted = token[2] is not None
+        value = token[2] if quoted else token[0]
+        start = 0
+        for end in _FILE_END.finditer(value):
+            name = value[start : end.end()]
+            if quoted:
+                if end.end() != len(value):
+                    break
+            elif start:
+                name = re.sub(r"^(?:和|与|以及|及|还有|并检查)", "", name)
+            else:
+                name = _PATH_PREFIX.sub("", name, count=1)
+            start = end.end()
+            path = PurePosixPath(name.replace("\\", "/"))
+            if (
+                len(name) > 360
+                or ":" in name
+                or path.is_absolute()
+                or any(part.startswith(".") for part in path.parts)
+            ):
+                continue
+            paths[path.as_posix()] = None
+    return tuple(paths)
+
+
 _GENERIC = ("入口、依赖及最小改动边界", "失败路径、反例及回归测试")
 _PLANNER = (
     "你是代码任务调度器。判断是否存在两个以上能独立阅读代码、互不依赖的调查方向。"
@@ -85,7 +125,7 @@ def route(text: str) -> Decision:
     ):
         return Decision("solo", "要求单独或分步执行", block=True)
     if _REQUEST.search(text):
-        files = tuple(dict.fromkeys(_FILES.findall(text)))
+        files = _targets(text)
         return Decision(
             "parallel",
             "显式分工",
@@ -104,7 +144,7 @@ def route(text: str) -> Decision:
         r"错别字|拼写|typo\b|仅改一行", text, re.IGNORECASE
     ):
         return Decision("solo", "无需额外调查")
-    files = tuple(dict.fromkeys(_FILES.findall(text)))
+    files = _targets(text)
     if len(files) >= 2:
         return Decision("parallel", "独立文件", files, preload=True)
     parts = tuple(

@@ -478,3 +478,45 @@ async def test_null_search_root_is_valid_for_auto_worker(tmp_path):
         ToolContext(tmp_path), "find_files", {"path": None, "pattern": "*.py"}
     )
     assert not answer.is_error and "x.py" in readers.snippets[0]["excerpt"]
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        ("修复src/client.py和src/api.py的差异", ("src/client.py", "src/api.py")),
+        (r"请检查前端\client.tsx与服务\api.go", ("前端/client.tsx", "服务/api.go")),
+        ("检查用户.py与支付.py", ("用户.py", "支付.py")),
+        (
+            '审查"前端目录/接口 定义.ts"和"服务端/接口 定义.kt"',
+            ("前端目录/接口 定义.ts", "服务端/接口 定义.kt"),
+        ),
+        ("请使用多智能体排查app.toml及config.yaml", ("app.toml", "config.yaml")),
+        ("Review ./a.py, a.py and lib/b.cpp", ("a.py", "lib/b.cpp")),
+        ("Review review.py and build.rs", ("review.py", "build.rs")),
+        ("修改前端/main.ts和后端/main.go", ("前端/main.ts", "后端/main.go")),
+        ("Compare server.ts with router.ts", ("server.ts", "router.ts")),
+        ("Update backend.toml and config.yml", ("backend.toml", "config.yml")),
+        ("检查 文件名.py 和 和平.py", ("文件名.py", "和平.py")),
+    ],
+)
+def test_multilingual_task_file_extraction(prompt, expected):
+    from mewcode.subagent.coordination import route
+
+    plan = route(prompt)
+    assert plan.preload and plan.tasks == expected
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        r"请检查 ..\a.py 和 C:\project\b.py",
+        "检查 https://example.org/a.py 和 /tmp/b.py",
+        "检查 .git/a.py 和 b.py",
+        "检查 a.py.bak 和 b.py",
+        r"检查 src\a.py 和 src/a.py",
+    ],
+)
+def test_do_not_guess_preloads_for_nonlocal_or_duplicate_targets(prompt):
+    from mewcode.subagent.coordination import route
+
+    assert not route(prompt).preload
