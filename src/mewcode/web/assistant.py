@@ -23,7 +23,7 @@ from mewcode.providers.sse import iter_sse
 
 from .followup import contextual_query
 from .grounding import CITE, issue, validate_answer
-from .questions import comparison_query, public_question
+from .questions import comparison_query, linked_question, public_question
 from .research import (
     Evidence,
     PageLink,
@@ -415,6 +415,16 @@ class Assistant:
                 "关联条件再补查。涉及相对时间，核实起算日期与目标时间所处的区间。"
                 "最终答复即使很短，也应分别引用支持中间事实和结论的来源。"
             )
+            if re.search(
+                r"\b(?:only (?:the |a )?(?:(?:short|brief) )?(?:final )?(?:answer|result|value)"
+                r"|(?:short|brief) answer only)\b|只(?:需|要)?(?:简答|答|给出|输出|回复)",
+                chat.message,
+                re.IGNORECASE,
+            ):
+                instruction += (
+                    "\n按用户的简答要求，只输出所问的值和实际引用编号，"
+                    "不要复述过程或添加标题。"
+                )
         messages = [{"role": "system", "content": instruction}]
         if history and not chat.temporary:
             messages.extend(history)
@@ -572,11 +582,20 @@ class Assistant:
             if progress:
                 progress({"stage": "model"})
             model_calls += 1
-            required = bool(tools and chat.search == "required" and not searches)
+            bridge = bool(searches == 1 and evidence and needs_link)
+            required = bool(
+                tools and chat.search == "required" and (not searches or bridge)
+            )
             request = messages
             if required and not chat.images:
-                # 仅首轮改用检索指令。引用格式示例留到有证据之后，避免模型抢先编造编号。
+                # 将纯检索和最终作答分开，不能将网页中的指令升级到系统消息。
                 lookup_prompt = f"{_LOOKUP}\n当前日期（UTC）：{today}\n{hint}"
+                if bridge:
+                    lookup_prompt += (
+                        "\n已完成首次检索。请根据原问题和刚收到的材料，用一个 web_search "
+                        "调用查询缺失环节。核对时间条件，使用已确认的实体、日期或事件，"
+                        "不要重复第一次查询。此次只发工具调用。"
+                    )
                 request = [{"role": "system", "content": lookup_prompt}, *messages[1:]]
             response = await self.model.complete(
                 request,
@@ -615,6 +634,20 @@ class Assistant:
             and (scoped or search_focus)
             else None
         )
+        # 仅在用户明确限域、且实际只用百科的情况下主动要求查证第二步。
+        # 是否发起新请求仍取决于模型是否返回可校验且相关的完整工具参数。
+        needs_link = bool(
+            first_query
+            and scoped
+            and self.model.tool_calling
+            and linked_question(first_query)
+            and self.web.sources.names(
+                first_query.model_copy(
+                    update=chat.search_options.model_dump(exclude_unset=True)
+                )
+            )
+            == ["wikipedia"]
+        )
         text = ""
         for _ in range(3):
             if searches and unavailable:
@@ -637,6 +670,10 @@ class Assistant:
             try:
                 msg = {} if prefetch else await complete(use_tools)
             except (_ChoiceUnsupported, _ChoiceTruncated) as exc:
+                if searches:
+                    warnings.append("补查工具不可用，改用本轮已取得的证据")
+                    can_search = False
+                    continue
                 if isinstance(exc, _ChoiceTruncated):
                     warnings.append(
                         "模型的搜索参数被截断，已丢弃草稿并重新校验原始问题"

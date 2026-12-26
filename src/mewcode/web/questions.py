@@ -152,3 +152,20 @@ def comparison_query(query: Query) -> Query:
         )
     except ValidationError:
         return query
+
+
+def linked_question(query: Query) -> bool:
+    """问题明确要求从已知实体推出另一个对象或时间时，首批材料可能只够回答前半步。"""
+    if query.freshness or len(query.queries) != 1:
+        return False
+    text = query.queries[0]
+    return bool(
+        re.search(
+            r"\b(?:same (?:day|date|year|season|time|period|city|country) as"
+            r"|(?:years?|months?|days?) (?:before|after)"
+            r"|(?:year|season|period) (?:that|when|in which))\b"
+            r"|同一(?:年|月|天|届|时期|赛季)|[年天]之?[前后].{0,18}(?:谁|哪|何)",
+            text,
+            re.IGNORECASE,
+        )
+    )
