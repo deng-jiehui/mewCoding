@@ -7,6 +7,7 @@ import os
 from pydantic import BaseModel, Field, model_validator
 
 from mewcode.tools.base import Tool, ToolContext, ToolResult
+from mewcode.tools.diagnostics import feedback
 from mewcode.tools.registry import truncate
 from mewcode.tools.spans import ReadSpan, edit_exact, lf, newline
 from mewcode.tools.workspace_io import WorkspaceFile, open_workspace_file
@@ -110,6 +111,7 @@ class WriteFileTool(Tool):
                 ctx.read_spans.pop(file.path, None)
                 return ToolResult(
                     f"已写入 {file.path}（{len(content.encode('utf-8'))} 字节）"
+                    + feedback(file.path, content, before, content)
                 )
         except (OSError, ValueError, RuntimeError) as error:
             return ToolResult(str(error), is_error=True)
@@ -197,7 +199,10 @@ class EditFileTool(Tool):
                     return ToolResult("替换前后内容相同，无变化。", is_error=True)
                 _write_text(ctx, file, updated, before)
                 ctx.read_spans.pop(file.path, None)
-                return ToolResult(f"已更新 {file.path}")
+                return ToolResult(
+                    f"已更新 {file.path}"
+                    + feedback(file.path, updated, before, new_string)
+                )
         except FileNotFoundError:
             return ToolResult(f"文件不存在: {path}", is_error=True)
         except (OSError, ValueError, RuntimeError) as error:
