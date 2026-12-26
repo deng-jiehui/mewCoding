@@ -636,6 +636,11 @@ class AgentLoop:
         """
         n, i = len(calls), 0
         edit_ctx = self._ctx
+        read_ctx = (
+            replace(self._ctx, compact_reads=True)
+            if syntax_guard == "verified"
+            else self._ctx
+        )
         if syntax_guard or {"read_file", "edit_file"} <= {c.name for c in calls}:
             edit_ctx = replace(
                 self._ctx,
@@ -653,7 +658,13 @@ class AgentLoop:
                     yield ToolCallStart(c.id, c.name, c.input)
                 async with asyncio.TaskGroup() as group:
                     jobs = [
-                        group.create_task(self._reg.execute(self._ctx, c.name, c.input or {}))
+                        group.create_task(
+                            self._reg.execute(
+                                read_ctx if c.name == "read_file" else self._ctx,
+                                c.name,
+                                c.input or {},
+                            )
+                        )
                         for c in seg
                     ]
                 for c, job in zip(seg, jobs):

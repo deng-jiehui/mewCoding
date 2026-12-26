@@ -94,7 +94,7 @@ class ReadFileTool(Tool):
                     f"offset 超出范围（文件共 {len(lines)} 行）", is_error=True
                 )
             return ToolResult(f"{p}（空文件）")
-        output, shown = page(p, lines, start, limit)
+        output, shown = page(p, lines, start, limit, compact=ctx.compact_reads)
         if shown and truncate(output) == output:
             if len(ctx.read_spans) >= 128:
                 ctx.read_spans.pop(next(iter(ctx.read_spans)))

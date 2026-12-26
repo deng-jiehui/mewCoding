@@ -68,6 +68,8 @@ class ToolContext:
     visible_reads: dict[Path, ReadSpan] | None = field(default=None, repr=False)
     # 仅在本机定义替换或可信验收的修改任务中预检，普通分步编辑不受限。
     syntax_guard: Literal["definition", "verified"] | None = None
+    # 主任务本机推理时约束大页回执，不更改读取范围与行号规则。
+    compact_reads: bool = False
 
 
 class Tool(ABC):

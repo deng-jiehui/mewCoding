@@ -369,12 +369,19 @@ class TurnProgress:
             self.recent.clear()
             self.read_rounds = 0
             return
-        # 只有参数和实际输出均相同才算重复。写操作、结果改变均允许重新检查。
+        # 同一文件同一起点的相同回执，单纯调大页长没有增加信息。写入后重新计数。
         batch = set()
         for call in calls:
             if output := results.get(call.id):
+                args = call.input
+                if (
+                    call.name == "read_file"
+                    and isinstance(args, dict)
+                    and not output.is_error
+                ):
+                    args = {k: v for k, v in args.items() if k != "limit"}
                 data = json.dumps(
-                    [call.input, output.is_error, output.content], sort_keys=True
+                    [args, output.is_error, output.content], sort_keys=True
                 )
                 batch.add((call.name, hashlib.sha256(data.encode()).digest()))
         if batch and any(batch <= previous for previous in self.recent):

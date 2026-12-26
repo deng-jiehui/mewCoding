@@ -43,10 +43,17 @@ def _outline(lines: list[str], end: int) -> str:
 
 
 def page(
-    path: Path, lines: list[str], start: int, limit: int | None
+    path: Path,
+    lines: list[str],
+    start: int,
+    limit: int | None,
+    *,
+    compact: bool = False,
 ) -> tuple[str, int]:
     """返回显示内容和完整交付的行数。单行过长只能展示片段，不能据此编辑。"""
     size = DEFAULT_BYTES if limit is None else MAX_BYTES
+    if compact and limit is not None and limit > 1:
+        size = min(size, DEFAULT_BYTES * 2)
     requested = len(lines) if limit is None else min(len(lines), start + limit)
     stop = min(requested, start + (_DEFAULT_LINES if limit is None else MAX_LINES - 2))
     name = str(path)
@@ -63,7 +70,10 @@ def page(
                 break
             preview = data[:space].decode("utf-8", errors="ignore")
             note = "单行已截断，不能按行编辑"
-            if limit is None and len(data) + len(heading.encode()) + 257 <= MAX_BYTES:
+            if (
+                size < MAX_BYTES
+                and len(data) + len(heading.encode()) + 257 <= MAX_BYTES
+            ):
                 note += f"，可用 offset={i + 1}, limit=1 读取整行"
             if i + 1 < len(lines):
                 note += f"，下一行 offset={i + 2}"
@@ -76,7 +86,10 @@ def page(
         header = f"{heading}显示 {start + 1}-{last}）"
         result = "\n".join([header, *rows])
         if last < requested:
-            result += f"\n… [按完整行分页，输出已截断，继续读取 offset={last + 1}]"
+            extra = "增大 limit 不能扩展本页，" if compact and limit else ""
+            result += (
+                f"\n… [按完整行分页，输出已截断，{extra}继续读取 offset={last + 1}]"
+            )
         return result + index
 
     # 有空间时附简要定位信息。小文件和显式范围读取不额外提供其他内容。
