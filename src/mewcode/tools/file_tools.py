@@ -6,6 +6,7 @@ import os
 
 from pydantic import BaseModel, Field, model_validator
 
+from mewcode.providers.base import ToolSpec
 from mewcode.tools.base import Tool, ToolContext, ToolResult
 from mewcode.tools.diagnostics import feedback
 from mewcode.tools.registry import truncate
@@ -156,6 +157,36 @@ class EditFileTool(Tool):
         "按行编辑要求文件自最近一次直接读取后未变化。"
     )
     params_model = EditFileParams
+
+    def action_spec(self, ctx: ToolContext) -> ToolSpec:
+        """本地结构化选择每轮只暴露一种定位格式，实际写入仍走同一校验与授权。"""
+        turn = ctx.turn.id if ctx.turn else ""
+        by_line = any(span.turn_id == turn for span in ctx.read_spans.values())
+        props = {"path": {"type": "string", "description": "目标文件路径"}}
+        if by_line:
+            props.update(
+                start_line={"type": "integer", "minimum": 1, "description": "首行号"},
+                end_line={
+                    "type": "integer", "minimum": 1, "description": "末行号，包含该行"
+                },
+            )
+            how = "按本轮最近一次 read_file 的行号替换整行，包含首末行。"
+        else:
+            props["old_string"] = {"type": "string", "description": "唯一匹配的原文"}
+            how = "先读取文件，给出唯一匹配的 old_string。"
+        props["new_string"] = {
+            "type": "string", "description": "替换内容保留缩进，不带行号前缀"
+        }
+        return ToolSpec(
+            self.name,
+            how + "仅修改必要范围。文件有变化时需重新读取。",
+            {
+                "type": "object",
+                "properties": props,
+                "required": list(props),
+                "additionalProperties": False,
+            },
+        )
 
     async def run(
         self,

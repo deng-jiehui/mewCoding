@@ -42,6 +42,7 @@ from mewcode.providers.base import (
 from mewcode.runtime import RunContext
 from mewcode.sysprompt.reminders import ReminderPolicy
 from mewcode.tools.base import ToolContext, ToolResult
+from mewcode.tools.file_tools import EditFileTool
 from mewcode.tools.registry import ToolRegistry
 from mewcode.turn import TurnState
 
@@ -185,7 +186,14 @@ class AgentLoop:
                     editing, remaining,
                     repairing=self._team.repairing and not self._team.repaired,
                 ):
-                    round_tools = ActionTools(round_tools)
+                    editor = self._reg.get("edit_file")
+                    round_tools = ActionTools(
+                        round_tools,
+                        focused=(
+                            editor.action_spec(self._ctx)
+                            if isinstance(editor, EditFileTool) else None
+                        ),
+                    )
                 hint = progress.hint(editing, remaining)
                 rtext = "\n\n".join(filter(None, (rtext, hint)))
             if rtext:

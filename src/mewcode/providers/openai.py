@@ -146,7 +146,7 @@ class OpenAIProvider(Provider):
                 and isinstance(tools, ActionTools)
                 and all(t.name != _REPLY.name for t in tools)
             ):
-                tools = [*tools, _REPLY]
+                tools = [*tools.choices(), _REPLY]
                 body["tool_choice"] = "required"
             body["tools"] = [
                 {

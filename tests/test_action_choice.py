@@ -204,8 +204,62 @@ async def test_action_choice_through_real_loop_and_read_only_guard(
             await ctx.session.aclose()
     assert len(requests) == 3
     assert ("tool_choice" in requests[-1]) == expected
+
+    def edit_schema(item):
+        return next(
+            tool["function"]["parameters"]
+            for tool in item["tools"]
+            if tool["function"]["name"] == "edit_file"
+        )
+
+    basic = edit_schema(requests[0])
+    assert set(basic["required"]) == {"path", "new_string"}
+    assert "old_string" in basic["properties"]
+    if expected:
+        current = edit_schema(requests[-1])
+        assert current["required"] == ["path", "start_line", "end_line", "new_string"]
+        assert current["properties"]["start_line"]["minimum"] == 1
+        assert "old_string" not in current["properties"]
+    else:
+        assert edit_schema(requests[-1]) == basic
     assert (tmp_path / "sample.py").read_text() == "before"
     assert "respond_to_user" not in str(conv.messages)
     assert [event.text for event in events if isinstance(event, TextOut)] == [
         "需要更多信息" if expected else "结束"
     ]
+
+
+def test_edit_choice_never_guesses_missing_old_text_or_reuses_another_turn(tmp_path):
+    from mewcode.tools import ToolContext, default_registry
+    from mewcode.tools.spans import ReadSpan
+    from mewcode.turn import TurnState
+
+    ctx = ToolContext(tmp_path, turn=TurnState())
+    editor = default_registry().get("edit_file")
+
+    def required():
+        parameters = editor.action_spec(ctx).parameters
+        assert parameters.get("additionalProperties") is False
+        return parameters["required"]
+
+    assert required() == ["path", "old_string", "new_string"]
+    ctx.read_spans[tmp_path / "example"] = ReadSpan.record("other", b"a\n", 1, 1)
+    assert required() == ["path", "old_string", "new_string"]
+    ctx.read_spans[tmp_path / "example"] = ReadSpan.record(ctx.turn.id, b"a\n", 1, 1)
+    assert required() == ["path", "start_line", "end_line", "new_string"]
+    assert "old_string" in editor.spec().parameters["properties"]
+
+
+async def test_choice_does_not_convert_incomplete_edit_to_full_write(tmp_path):
+    from mewcode.tools import ToolContext, default_registry
+
+    ctx = ToolContext(tmp_path)
+    target = tmp_path / "module.py"
+    target.write_text("original")
+    reg = default_registry()
+    await reg.execute(ctx, "read_file", {"path": "module.py"})
+    result = await reg.execute(
+        ctx, "edit_file", {"path": "module.py", "new_string": "replacement"}
+    )
+    assert result.is_error and target.read_text() == "original"
+    await ctx.session.aclose()
