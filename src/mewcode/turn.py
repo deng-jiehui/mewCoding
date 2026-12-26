@@ -50,6 +50,10 @@ class FileChange(WorkspacePath):
     before: str | None
     after: str
 
+    def contains_line(self, number: int) -> bool:
+        """复核定位不能超过本轮已跟踪的变更后范围。"""
+        return 1 <= number <= len((_decode(self.after) or b"").splitlines())
+
     def review_offsets(self) -> tuple[int, ...]:
         """仅计算变更后的定位行。复核内容仍需通过有权限的工具重新读取。"""
         before = (_decode(self.before) or b"").decode("utf-8", "replace").splitlines()

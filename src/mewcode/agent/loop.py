@@ -471,7 +471,10 @@ class AgentLoop:
                     ):
                         if self._team.needs_review(checkpoint=True, failed=True):
                             yield CoordinationOut("验收失败，独立复核实际修改")
-                            await self._team.review()
+                            await self._team.review(failure_log="\n".join(
+                                item.output[-16000:] for item in turn.verification
+                                if item.status == "failed" and item.workspace == str(self._ctx.cwd)
+                            )[-16000:])
                             yield CoordinationOut(self._team.summary())
                         self._team.verification_feedback()
                         if await self._refresh_for_repair(progress, conv.messages[-1]):
@@ -573,7 +576,17 @@ class AgentLoop:
                 )
             ):
                 yield CoordinationOut("独立复核本批文件变更")
-                await self._team.review()
+                failure_log = ""
+                last = collector.calls[-1]
+                outcome = results.get(last.id)
+                if (
+                    self._verification_trusted and progress.command_failed
+                    and last.name == "run_command" and isinstance(last.input, dict)
+                    and last.input.get("command") in self._verification_commands
+                    and outcome and outcome.executed and outcome.exit_code not in (None, 0)
+                ):
+                    failure_log = outcome.content
+                await self._team.review(failure_log=failure_log)
                 yield CoordinationOut(self._team.summary())
 
             # ---- 未知工具连击防线 ----

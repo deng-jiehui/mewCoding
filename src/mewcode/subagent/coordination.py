@@ -28,7 +28,7 @@ from mewcode.subagent.dependencies import connected_unit, small_modules
 from mewcode.subagent.model import AgentRole
 from mewcode.subagent.runner import RunnerDeps, launch_role, run_once
 from mewcode.tools import ToolContext, ToolRegistry, ToolResult
-from mewcode.tools.diagnostics import failure_hint
+from mewcode.tools.diagnostics import failure_hint, trace_locations
 from mewcode.tools.file_tools import ReadFileTool
 from mewcode.turn import CoordinationReport, WorkerReport
 
@@ -412,6 +412,7 @@ class Collaboration:
         self.reconsider = False
         self.feedback = ""
         self.reviewed = False
+        self.review_lines: dict[str, int] = {}
         self.repairing = False
         self.repaired = False
         self.tasks = ()
@@ -712,13 +713,20 @@ class Collaboration:
         paths = []
         offsets = {}
         if role == "review":
-            paths = self._changed_paths()
+            paths = sorted(
+                self._changed_paths(), key=lambda path: path not in self.review_lines
+            )
             offsets = {
                 change.path: change.review_offsets()
                 for change in ctx.turn.changes
                 if change.workspace == str(ctx.cwd.resolve())
                 and change.path in paths[:3]
             }
+            for path, line in self.review_lines.items():
+                if path in offsets and not any(
+                    start <= line < start + 8 for start in offsets[path][:1]
+                ):
+                    offsets[path] = (max(1, line - 3), *offsets[path])
         elif self.decision.preload:
             paths = [p for p in focus.split("、") if p in self.decision.tasks]
         count = await readers.seed(
@@ -985,18 +993,34 @@ class Collaboration:
             if c.workspace == str(self.ctx.cwd.resolve())
         ]
 
-    async def review(self):
+    async def review(self, *, failure_log: str = ""):
         self.reviewed = True
         if self.deferred_review:
             self.report.mode = "review"
             self.report.reason = "短模块变更检查失败，追加一次独立复核"
         paths = self._changed_paths()
-        await self._collect(
-            {
-                "review": "独立复核当前批次修改，查找回归与未满足的契约："
-                + json.dumps(paths[:12], ensure_ascii=False)[:1000]
-            }
-        )
+        focus = "独立复核当前批次修改，查找回归与未满足的契约："
+        focus += json.dumps(paths[:12], ensure_ascii=False)[:1000]
+        if failure_log:
+            # 不把日志、绝对路径、输入数据或异常内容转交复核者。
+            locations = trace_locations(failure_log, paths)
+            for change in self.ctx.turn.changes:
+                line = locations.get(change.path)
+                if (
+                    line
+                    and change.workspace == str(self.ctx.cwd.resolve())
+                    and change.contains_line(line)
+                ):
+                    self.review_lines[change.path] = line
+            focus += "\n已配置的检查未通过，下列线索仍需查证。" + failure_hint(
+                failure_log
+            )
+            if self.review_lines:
+                refs = [f"{path}:{line}" for path, line in self.review_lines.items()]
+                focus += "优先核对失败位置和调用方：" + json.dumps(
+                    refs, ensure_ascii=False
+                )
+        await self._collect({"review": focus})
 
     def summary(self) -> str:
         return " · ".join(

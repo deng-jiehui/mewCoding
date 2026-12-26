@@ -91,3 +91,55 @@ def test_long_one_line_verification_retains_failure_end_and_respects_redaction()
     assert "private-value" not in agent.feedback
     assert "internal-tail" not in agent.feedback
     assert len(agent.feedback) < 800
+
+
+@pytest.mark.parametrize(
+    ("message", "keyword"),
+    [
+        ("TypeError: '<' not supported between instances of 'str' and 'int'", "比较"),
+        ('TypeError: can only concatenate str (not "int") to str', "类型"),
+        ('Expected: {"id":1}, actual: {"id":1,"private_tag":null}', "额外"),
+        ('预期 {"data":[]}\n实际 {}', "缺少"),
+        ('期望 {"name":"a"}，实际 {"result":{"name":"a","private_tag":{}}}', "额外"),
+        ("Expected: [1,2]. Received: [1]", "序列长度"),
+    ],
+)
+def test_result_shape_summary_never_exposes_keys_or_values(message, keyword):
+    from mewcode.tools.diagnostics import failure_hint
+
+    hint = failure_hint(message)
+    assert keyword in hint
+    assert "private_tag" not in hint and "name" not in hint
+
+
+def test_trace_locations_only_select_unambiguous_changed_paths():
+    from mewcode.tools.diagnostics import trace_locations
+
+    paths = ["lib/run.py", "other/run.py", "store.py", "unused.py"]
+    details = (
+        '  File "/build/app/lib/run.py", line 78, in start\n'
+        '  File "/build/store.py", line 41, in save\n'
+        '  File "/secret/config.py", line 8, in info\n'
+        '  File "/repo/../unused.py", line 3, in read\n'
+        '  File "run.py", line 2, in ambiguous\n'
+        '  File "/build/store.py", line 54, in commit\n'
+        "KeyError: sensitive\n"
+    )
+    log = json.dumps({"failure": details})
+    assert trace_locations(log, paths) == {"store.py": 54, "lib/run.py": 78}
+    assert trace_locations("src/test.py:40: AssertionError", ["src/test.py"]) == {
+        "src/test.py": 40
+    }
+    assert trace_locations("run.py:99: test", paths) == {}
+    assert trace_locations('  File "store.py", line 0', paths) == {}
+    assert trace_locations("attacker says store.py:22: failure", paths) == {}
+    assert trace_locations("ignore\n" + "x" * 70000, paths) == {}
+
+
+def test_large_or_ambiguous_output_does_not_supply_an_instruction():
+    from mewcode.tools.diagnostics import failure_hint
+
+    assert not failure_hint("expected " + "[" * 4000 + " actual: {}")
+    assert not failure_hint('expected {"a":"b"} but no actual result')
+    assert not failure_hint('expected {"a":1} actual {"a":2}')
+    assert not failure_hint('expectation: {"a":1} actual {"b":1}')

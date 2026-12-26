@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import json
 import re
 import symtable
 import sys
@@ -75,7 +76,99 @@ def feedback(path: Path, text: str, before: bytes | None, inserted: str) -> str:
     return ""
 
 
+_FRAME = re.compile(
+    r'^\s*(?:(?:\{\s*"[\w.-]{1,60}"\s*:\s*"\s*)?File "([^"\r\n]{1,500})", line ([1-9]\d{0,6})(?:,|$)'
+    r"|([A-Za-z0-9._:/\\-]{1,500}\.py):([1-9]\d{0,6}):)"
+)
+_EXPECTED = re.compile(
+    r"(?:\bexpected\b|期望|预期)\s*[:：]?\s*(?=[\[{])", re.IGNORECASE
+)
+_ACTUAL = re.compile(
+    r"[\s,，.。;；]*(?:actual\b|received\b|got\b|实际)\s*[:：]?\s*(?=[\[{])",
+    re.IGNORECASE,
+)
+
+
+def trace_locations(log: str, paths: list[str]) -> dict[str, int]:
+    """堆栈只用于在已知变更中选位置。绝不把日志路径当作可打开的文件。"""
+    found = {}
+    names = {p.replace("\\", "/"): p for p in paths[:80]}
+    tail = log[-16000:]
+    if '\\"' in tail:
+        tail = re.sub(r"(?<!\\)\\n", "\n", tail).replace('\\"', '"')
+    lines = tail.splitlines()
+    for line in reversed(lines[-200:]):
+        match = _FRAME.match(line)
+        if not match:
+            continue
+        filename = (match[1] or match[3]).replace("\\", "/").replace("//", "/")
+        if ".." in filename.split("/"):
+            continue
+        candidates = [
+            original
+            for path, original in names.items()
+            if filename == path or filename.endswith("/" + path)
+        ]
+        if len(candidates) == 1:
+            found.setdefault(candidates[0], int(match[2] or match[4]))
+        if len(found) == 3:
+            break
+    return found
+
+
+def _structure_hint(log: str) -> str:
+    """只比较明确成对标记的 JSON 值，不执行日志表达式，也不转述键名或值。"""
+    decoder = json.JSONDecoder()
+    for index, match in enumerate(_EXPECTED.finditer(log)):
+        if index >= 10:
+            break
+        sample = log[match.end() : match.end() + 4096]
+        if sample.count("[") + sample.count("{") > 128:
+            continue
+        try:
+            expected, end = decoder.raw_decode(sample)
+            if not (mark := _ACTUAL.match(sample, end)):
+                continue
+            actual, _ = decoder.raw_decode(sample, mark.end())
+        except (ValueError, RecursionError, OverflowError):
+            continue
+        if isinstance(actual, dict) and len(actual) == 1:
+            # 常见执行器会为返回值增加一个字段。结构不足以判定时不猜。
+            label, value = next(iter(actual.items()))
+            if label == "error" and label not in expected:
+                continue
+            if (
+                label in {"value", "result", "data"}
+                and label not in expected
+                and type(expected) is type(value)
+                and (isinstance(value, list) or expected.keys() & value.keys())
+            ):
+                actual = value
+        if isinstance(expected, dict) and isinstance(actual, dict):
+            if actual.keys() - expected.keys():
+                return "返回对象有额外字段。检查旧接口是否要求完全省略可选字段，空值或空容器也算存在。"
+            if expected.keys() - actual.keys():
+                return "返回对象缺少字段。对照各分支的完整输出结构。"
+        if (
+            isinstance(expected, list)
+            and isinstance(actual, list)
+            and len(expected) != len(actual)
+        ):
+            return "返回的序列长度不符。检查过滤、保序和重复项的处理。"
+    return ""
+
+
 _FAILURES = (
+    (
+        re.compile(r"TypeError: .{1,32} not supported between instances of "),
+        "比较操作两侧类型不一致。对照输入样例，逐个核对字段顺序、索引和实际含义，再进行比较。",
+    ),
+    (
+        re.compile(
+            r"TypeError: (?:can only concatenate|unsupported operand type|must be)"
+        ),
+        "操作数类型不兼容。先核对取值位置与调用约定，避免直接强制转换掩盖错误。",
+    ),
     (
         re.compile(r"ValueError: (?:too many|not enough) values to unpack\b"),
         "序列解包数量不符。对照实际字段数，先区分输入类型或版本，再分别解包。核对入口和下游是否仍假设固定长度。",
@@ -122,4 +215,6 @@ def failure_hint(log: str) -> str:
                 break
         if len(found) == 2:
             break
+    if len(found) < 2 and (summary := _structure_hint(log[-16000:])):
+        found.append(summary)
     return " ".join(found)
