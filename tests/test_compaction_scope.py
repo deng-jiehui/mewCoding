@@ -238,3 +238,58 @@ async def test_digest_stream_must_end_normally(tmp_path):
     await drive(tmp_path, model, dialogue())
     assert "未生成摘要" in str(model.main)
     assert "网络中断前" not in str(model.main)
+
+
+@pytest.mark.parametrize("hide", ["summary", "offload", "keep"])
+async def test_line_edit_needs_the_direct_read_to_remain_visible(tmp_path, hide):
+    class Pressure:
+        def observe_usage(self, usage, count):
+            pass
+
+        async def before_request(self, conv, provider, **kwargs):
+            msgs = conv.messages
+            if len(msgs) >= 5 and hide == "summary":
+                msgs = [msgs[0], *msgs[3:]]
+            if len(msgs) >= 5 and hide == "offload":
+                msgs[2] = Message("user", [ToolResultBlock("a", "[工具结果已存盘]")])
+            return msgs, []
+
+    class Writer:
+        def __init__(self):
+            self.step = 0
+
+        async def stream(self, messages, *, system, tools):
+            self.step += 1
+            if self.step < 3:
+                key = "a" if self.step == 1 else "b"
+                yield ToolCallDone(key, "read_file", {"path": key + ".py"})
+            elif self.step == 3:
+                for key in "ab":
+                    yield ToolCallDone(
+                        "write-" + key,
+                        "edit_file",
+                        {
+                            "path": key + ".py",
+                            "start_line": 1,
+                            "end_line": 1,
+                            "new_string": "value = 2",
+                        },
+                    )
+            yield Done("stop", {})
+
+    a = tmp_path / "a.py"
+    b = tmp_path / "b.py"
+    for p in (a, b):
+        p.write_text("value = 1\n", encoding="utf-8")
+    ctx = ToolContext(tmp_path)
+    conv = Conversation()
+    conv.add("user", "请修改两个文件")
+    tools = default_registry()
+    loop = AgentLoop(Writer(), tools, ctx, compactor=Pressure())
+    try:
+        async for _ in loop.run(conv, system="system", tools=tools.specs()):
+            pass
+    finally:
+        await ctx.session.aclose()
+    assert (a.read_text() == "value = 2\n") == (hide == "keep")
+    assert b.read_text() == "value = 2\n"

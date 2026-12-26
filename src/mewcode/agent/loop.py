@@ -183,6 +183,7 @@ class AgentLoop:
             msgs = conv.messages
             if self._compactor:
                 msgs, cevs = await self._context_view(conv, tools)
+                progress.revoke_hidden(self._ctx, msgs)
                 for ce in cevs:
                     yield ce
             rtext = (
@@ -255,6 +256,7 @@ class AgentLoop:
                             "retry", "上下文超限，强制压缩后重试"
                         )
                         msgs, cevs = await self._context_view(conv, tools, manual=True)
+                        progress.revoke_hidden(self._ctx, msgs)
                         for ce in cevs:
                             yield ce
                         if self._team and self._team.tracks_progress:
@@ -378,6 +380,9 @@ class AgentLoop:
 
             # ---- 工具执行（分批：只读并发段 / 非只读串行）----
             results: dict[str, ToolResult] = {}
+            before_reads = None
+            if self._compactor and any(c.name == "read_file" for c in collector.calls):
+                before_reads = self._ctx.read_spans.copy()
             interrupted = False
             targets = {
                 call.id: str(self._ctx.cwd / call.input["path"])
@@ -422,6 +427,8 @@ class AgentLoop:
                 for c in collector.calls
             ]
             conv.add_tool_results(blocks)
+            if before_reads is not None:
+                progress.bind_reads(self._ctx, before_reads, conv.messages[-1])
             if self._team and self._team.tracks_progress:
                 progress.observe(collector.calls, results)
             if interrupted:

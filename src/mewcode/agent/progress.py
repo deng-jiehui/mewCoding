@@ -95,6 +95,30 @@ class TurnProgress:
     _spans: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
     _preloaded: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
 
+    _read_batches: dict[Path, tuple[ReadSpan, Message]] = field(
+        default_factory=dict, repr=False
+    )
+
+    def bind_reads(
+        self, ctx: ToolContext, before: dict[Path, ReadSpan], batch: Message
+    ):
+        """把本批次新取得的行号绑定到实际回执，不按可能重复的工具 ID 关联。"""
+        for path, span in ctx.read_spans.items():
+            if span is not before.get(path):
+                self._read_batches[path] = (span, batch)
+
+    def revoke_hidden(self, ctx: ToolContext, messages: list[Message]):
+        if not self._read_batches:
+            return
+        visible = {id(m) for m in messages}
+        for path, (span, batch) in list(self._read_batches.items()):
+            if ctx.read_spans.get(path) is not span:
+                del self._read_batches[path]
+            elif id(batch) not in visible:
+                # 原回执被移除或被存盘预览替换，不再依据该批次行号修改。
+                ctx.read_spans.pop(path)
+                del self._read_batches[path]
+
     def attach_reads(self, anchor: Message, snippets: list[dict], ctx: ToolContext):
         """投影主任务已执行的工具批次，避免把短文件复制到对话和长期记忆中。"""
         turn_id = ctx.turn.id
