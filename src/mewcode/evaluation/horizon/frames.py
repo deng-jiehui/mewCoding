@@ -30,7 +30,11 @@ from .suite import encode
 
 REVISION = "01448f9500f3a1d19d442c74b5c0f18b63bc7abc"
 DIGEST = "5a793c82a5fd400ffbed7cc1ccd25f5d2214246d8bf6d63a6c8eb82e4b73e92e"
-SPLITS = {"dev": (493, 818, 672, 569), "holdout": (167, 670, 709, 693)}
+SPLITS = {
+    "dev": (493, 818, 672, 569),
+    "holdout": (167, 670, 709, 693),
+    "blind": (320, 488, 568, 814),
+}
 INSTRUCTION = (
     "\nGive only the short final answer and inline citations [S1] [S2] "
     "using the actual source IDs for the relevant Wikipedia articles. "
@@ -63,6 +67,42 @@ def article(url: str) -> str:
     return name
 
 
+def blind_order(rows):
+    """独立追加抽样，先排除已用题目，再按格式筛选并用固定种子排序。"""
+    numbers = []
+    excluded = set(SPLITS["dev"] + SPLITS["holdout"])
+    for row in rows:
+        index = int(row[""])
+        answer, prompt = row["Answer"].strip(), row["Prompt"].strip()
+        urls = [row["wikipedia_link_1"], row["wikipedia_link_2"]]
+        if (
+            index in excluded
+            or row["wikipedia_link_3"]
+            or any(not u or "#" in u or "?" in u for u in urls)
+            or not 60 <= len(prompt) <= 275
+            or answer.casefold() in prompt.casefold()
+            or len(answer) < 5
+            or not re.fullmatch(
+                r"[A-Z][A-Za-z'-]*(?: [a-zA-Z][a-zA-Z'-]*){0,3}", answer
+            )
+            or re.search(
+                r"^(no|none|unknown|yes|unverified|not|cannot|both|neither|nothing)\b",
+                answer,
+                flags=re.IGNORECASE,
+            )
+        ):
+            continue
+        try:
+            if len(set(map(article, urls))) == 2:
+                numbers.append(index)
+        except ValueError:
+            continue
+    return sorted(
+        numbers,
+        key=lambda n: hashlib.sha256(f"mew-frames-blind-1|{n}".encode()).digest(),
+    )
+
+
 def select(path: Path, split: str) -> list[Question]:
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != DIGEST:
@@ -70,6 +110,10 @@ def select(path: Path, split: str) -> list[Question]:
     rows = csv.DictReader(
         io.StringIO(raw.decode("utf-8-sig"), newline=""), delimiter="\t"
     )
+    if split == "blind":
+        rows = list(rows)
+        if tuple(blind_order(rows)[:4]) != SPLITS[split]:
+            raise ValueError("新增盲测的抽样顺序错误")
     selected = {int(r[""]): r for r in rows if int(r[""]) in SPLITS[split]}
     cases = []
     for index in SPLITS[split]:

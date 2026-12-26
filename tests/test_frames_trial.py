@@ -222,3 +222,45 @@ async def test_public_trial_refuses_remote_models_and_budget_changes(
     with pytest.raises(ValueError):
         await frames.run(cfg, "dev", tmp_path, tmp_path / "out", None, None, limit)
     assert not (tmp_path / "out").exists()
+
+
+def test_blind_questions_are_disjoint_and_bound_to_the_manifest():
+    main = set(frames.SPLITS["dev"]) | set(frames.SPLITS["holdout"])
+    blind = frames.SPLITS["blind"]
+    assert not set(blind) & main
+    assert len(set(blind)) == len(blind) == 4
+    assert frames._meta("trial", "blind", 16)["ids"] == [320, 488, 568, 814]
+
+
+def test_blind_selection_uses_only_format_and_id_not_model_results():
+    def record(identifier, **kwargs):
+        return {
+            "": str(identifier),
+            "wikipedia_link_1": A,
+            "wikipedia_link_2": B,
+            "wikipedia_link_3": "",
+            "Prompt": "What is the title of the most popular biography about the inventor?",
+            "Answer": "Amber",
+            **kwargs,
+        }
+
+    rows = [
+        record(708),
+        record(493),
+        record(670),
+        record(3, Answer="Unknown"),
+        record(777, wikipedia_link_3=OTHER),
+        record(55, Answer="What"),
+        record(72, wikipedia_link_2=A),
+        record(10, Answer="Inventor"),
+        record(111, wikipedia_link_2=B + "?q=yes"),
+        record(331),
+        record(500),
+        record(85),
+        record(99),
+        record(100),
+    ]
+    eligible = {708, 331, 500, 85, 99, 100}
+    selected = frames.blind_order(rows)
+    assert set(selected) == eligible
+    assert frames.blind_order(reversed(rows)) == selected
