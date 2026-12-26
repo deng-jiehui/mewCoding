@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,8 +26,9 @@ _WEB_SEARCH_KEY_ENV = {"deepseek": "DEEPSEEK_API_KEY", "tavily": "TAVILY_API_KEY
 
 @dataclass(frozen=True)
 class WebSearchConfig:
-    provider: Literal["deepseek", "tavily"]
+    provider: Literal["deepseek", "tavily", "mewcode"]
     api_key: str = field(repr=False)
+    base_url: str = field(default="", repr=False)
 
 
 class CollaborationConfig(BaseModel):
@@ -106,6 +108,36 @@ def _expand_env(value: str) -> str:
     return _ENV_RE.sub(repl, value)
 
 
+def _online_search(raw: dict) -> WebSearchConfig:
+    # 项目内的 YAML 只能选择接入方式，不能决定访问令牌会发送到哪个主机。
+    if set(raw) != {"provider"}:
+        raise ConfigError("mewcode 联网搜索只接受 provider，地址和令牌请用环境变量")
+    base = os.environ.get("MEW_WEB_BASE_URL", "").rstrip("/")
+    token = os.environ.get("MEW_WEB_USER_TOKEN", "")
+    try:
+        target = urlsplit(base)
+        local = target.scheme == "http" and target.hostname in {"localhost", "127.0.0.1", "::1"}
+        valid = (
+            target.hostname
+            and (target.scheme == "https" or local)
+            and target.port != 0
+            and target.username is None
+            and not re.search(r"[\s\\?#\x00-\x1f\x7f]", base)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ConfigError("MEW_WEB_BASE_URL 需设为可信 HTTPS 服务或本机 HTTP 根地址")
+    # 静态令牌和外部身份平台的访问令牌由服务端分别校验。
+    if not (
+        32 <= len(token) <= 8192
+        and token.isascii() and token.isprintable()
+        and " " not in token
+    ):
+        raise ConfigError("请通过 MEW_WEB_USER_TOKEN 配置有效的用户访问令牌")
+    return WebSearchConfig("mewcode", token, base)
+
+
 def _parse_web_search(raw: object) -> WebSearchConfig | None:
     if raw is None or raw is False:
         return None
@@ -113,8 +145,10 @@ def _parse_web_search(raw: object) -> WebSearchConfig | None:
         raise ConfigError("web_search 必须是 YAML 映射或 false")
 
     provider = raw.get("provider", "deepseek")
+    if provider == "mewcode":
+        return _online_search(raw)
     if provider not in ("deepseek", "tavily"):
-        raise ConfigError("web_search.provider 可选 deepseek 或 tavily")
+        raise ConfigError("web_search.provider 可选 deepseek、tavily 或 mewcode")
     env_name = _WEB_SEARCH_KEY_ENV[provider]
     key = raw.get("api_key", "${" + env_name + "}")
     if not isinstance(key, str):

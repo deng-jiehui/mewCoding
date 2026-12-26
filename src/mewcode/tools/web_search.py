@@ -57,17 +57,33 @@ class WebSearchTool(Tool):
 
     def __init__(self, config: WebSearchConfig) -> None:
         self.config = config
+        if config.provider == "mewcode":
+            from mewcode.tools.online_search import OnlineSearchParams
+
+            self.params_model = OnlineSearchParams
+            self.timeout = 40.0
+            self.description += (
+                "实际联网查询。可选 depth=deep、domains 限定站点、freshness 限制日期。"
+                "核对 retrieved_at、attempts 和 warnings。links 仅供打开，不可当作事实依据。"
+            )
 
     def rule_arg(self, arguments: dict) -> str | None:
         return arguments.get("query")
 
-    async def run(self, ctx: ToolContext, query: str, max_results: int = 5) -> ToolResult:
+    async def run(
+        self, ctx: ToolContext, query: str, max_results: int = 5, **options
+    ) -> ToolResult:
         provider = self.config.provider
+        if provider == "mewcode":
+            from mewcode.tools.online_search import online_search
+
+            options.setdefault("limit", max_results)
+            return await online_search(self.config, query, **options)
         if provider == "deepseek":
             endpoint = "https://api.deepseek.com/v1/tools/search"
             params = {"query": query, "count": max_results, "need_content": False}
             snippet_field, date_field = "summary", "date"
-        else:
+        elif provider == "tavily":
             endpoint = "https://api.tavily.com/search"
             params = {
                 "query": query,
@@ -76,6 +92,8 @@ class WebSearchTool(Tool):
                 "include_published_date": True,
             }
             snippet_field, date_field = "content", "published_date"
+        else:
+            return ToolResult("未支持的网页搜索服务", is_error=True)
 
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
