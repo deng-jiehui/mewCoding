@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import hashlib
 import json
@@ -111,7 +112,7 @@ class Settings(BaseModel):
         return self
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls, *, gateway: Path | None = None):
         env = os.environ
         try:
             credentials = json.loads(env.get("MEW_WEB_CREDENTIALS", "[]"))
@@ -122,7 +123,8 @@ class Settings(BaseModel):
         api_key = env.get("MEW_WEB_MODEL_KEY", "")
         model = env.get("MEW_WEB_MODEL", "")
         # 只读取运维明确指定的可信文件，绝不自动发现当前目录或租户工作区的配置。
-        if path := env.get("MEW_WEB_MODEL_CONFIG"):
+        path = gateway.resolve() if gateway else env.get("MEW_WEB_MODEL_CONFIG")
+        if path:
             if not Path(path).is_absolute() or env.get("MEW_WEB_MODEL_URL") or api_key:
                 raise ValueError(
                     "MEW_WEB_MODEL_CONFIG 须为绝对路径，不能同时配置网关地址或密钥"
@@ -442,10 +444,30 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
     return app
 
 
-def main():
-    uvicorn.run(
-        create_app(), host="127.0.0.1", port=int(os.getenv("MEW_WEB_PORT", "8080"))
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="可信项目的模型配置文件，优先于 MEW_WEB_MODEL_CONFIG。不会自动查找",
     )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=os.getenv("MEW_WEB_PORT", "8080"),
+        help="本机监听端口，默认使用 MEW_WEB_PORT 或 8080",
+    )
+    options = parser.parse_args(argv)
+    if not 1 <= options.port <= 65535:
+        parser.error("监听端口须为 1 至 65535")
+    try:
+        cfg = Settings.from_env(gateway=options.config)
+    except (ValueError, RuntimeError, OSError):
+        parser.error(
+            "无法读取服务配置。请检查访问凭证与可信模型配置，"
+            "不要将配置文件与 MEW_WEB_MODEL_URL 或 MEW_WEB_MODEL_KEY 混用"
+        )
+    uvicorn.run(create_app(cfg), host="127.0.0.1", port=options.port)
 
 
 if __name__ == "__main__":

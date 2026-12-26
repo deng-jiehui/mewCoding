@@ -37,6 +37,8 @@ $env:MEW_WEB_MODEL_CONFIG = (Resolve-Path -LiteralPath ".\mewcode.yaml").Path
 $env:MEW_WEB_VISION_MODEL = "替换为网关上的视觉模型名"
 ```
 
+命令行也可以显式指定同一份可信文件。`mewcode-web --config .\mewcode.yaml --port 8080` 只在本机监听，`--config` 优先于 `MEW_WEB_MODEL_CONFIG`，相对路径按启动目录解析。访问凭证和视觉模型仍按上述环境变量分别配置。`--help` 可以离线查看参数。
+
 **本机开发**可选用以下后台启动方式，保留当前终端的 `$token`。也可直接前台运行 `.\.venv\Scripts\mewcode-web.exe`，按 Ctrl+C 结束。
 
 ```powershell

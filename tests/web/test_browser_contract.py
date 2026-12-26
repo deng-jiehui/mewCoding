@@ -201,3 +201,55 @@ def test_cannot_mix_gateway_key_or_silently_change_address(
     with pytest.raises(ValueError, match="MEW_WEB_MODEL_CONFIG") as exc:
         Settings.from_env()
     assert "private-value" not in str(exc.value)
+
+
+def test_cli_gateway_is_explicit_and_does_not_modify_environment(monkeypatch, tmp_path):
+    import os
+
+    from mewcode.web import api
+
+    settings(monkeypatch, tmp_path)
+    for key in (
+        "MEW_WEB_MODEL",
+        "MEW_WEB_MODEL_URL",
+        "MEW_WEB_MODEL_KEY",
+        "MEW_WEB_MODEL_CONFIG",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    auth_file = tmp_path / "trusted.yaml"
+    auth_file.write_text(
+        "protocol: openai\nmodel: fixture\nbase_url: https://gateway.example/v1\n"
+        "api_key: for-local-test\n",
+        "utf8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MEW_WEB_VISION_MODEL", "vision-name")
+    received = []
+    monkeypatch.setattr(api, "create_app", lambda cfg: cfg)
+    monkeypatch.setattr(
+        api.uvicorn, "run", lambda app, **options: received.append((app, options))
+    )
+    api.main(["--config", auth_file.name, "--port", "8134"])
+    cfg, options = received.pop()
+    assert options == {"host": "127.0.0.1", "port": 8134}
+    assert cfg.text_model == "fixture" and cfg.api_key == "for-local-test"
+    assert cfg.model_url == "https://gateway.example/v1"
+    assert cfg.vision_model == "vision-name"
+    assert "MEW_WEB_MODEL_CONFIG" not in os.environ
+    monkeypatch.setenv("MEW_WEB_MODEL_URL", "https://different.example")
+    with pytest.raises(SystemExit) as exc:
+        api.main(["--config", str(auth_file)])
+    assert exc.value.code == 2
+    assert not received
+
+
+def test_cli_help_does_not_need_credentials_or_start_service(monkeypatch, capsys):
+    from mewcode.web import api
+
+    monkeypatch.delenv("MEW_WEB_CREDENTIALS", raising=False)
+    monkeypatch.setenv("MEW_WEB_MODEL_KEY", "not-for-help")
+    with pytest.raises(SystemExit) as exc:
+        api.main(["--help"])
+    assert exc.value.code == 0
+    text = capsys.readouterr().out
+    assert "--config" in text and "not-for-help" not in text
