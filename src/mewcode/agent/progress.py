@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass, field
 
 from mewcode.providers.base import Message, ReminderBlock, TextBlock
+from mewcode.tools.diagnostics import failure_hint
 
 _READS = {"read_file", "search_code", "find_files"}
 
@@ -28,6 +29,7 @@ class TurnProgress:
     read_rounds: int = 0
     failed: set[str] = field(default_factory=set)
     command_failed: bool = False
+    diagnosis: str = ""
 
     def needs_action(
         self, editing: bool, remaining: int, *, repairing: bool = False
@@ -65,6 +67,19 @@ class TurnProgress:
             and results[c.id].exit_code not in (None, 0)
             for c in calls
         )
+        self.diagnosis = ""
+        if self.command_failed:
+            for call in reversed(calls):
+                result = results.get(call.id)
+                if (
+                    call.name == "run_command"
+                    and result
+                    and result.executed
+                    and result.exit_code not in (None, 0)
+                ):
+                    self.diagnosis = failure_hint(result.content)
+                    if self.diagnosis:
+                        break
         if any(c.name not in _READS for c in calls):
             self.recent.clear()
             self.read_rounds = 0
@@ -97,6 +112,8 @@ class TurnProgress:
                 "权限拒绝时不要尝试绕过。"
             )
         if can_act and "run_command" in self.failed:
+            if self.diagnosis:
+                lines.append(self.diagnosis)
             lines.append(
                 "命令失败。根据错误定位原因，有依据时直接调用编辑工具修复，再验证。"
                 "不要在回复中粘贴代码代替修改。若权限不足请说明，不能声称已通过。"

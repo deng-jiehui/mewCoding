@@ -1,0 +1,93 @@
+"""给执行中的主任务压缩错误类别，不二次传播日志中的用户信息。"""
+
+import json
+
+import pytest
+
+from mewcode.agent.progress import TurnProgress
+from mewcode.providers.base import ToolCallDone
+from mewcode.tools import ToolResult
+
+
+@pytest.mark.parametrize(
+    "fault,topic",
+    [
+        ("ValueError: too many values to unpack (expected 3)", "解包"),
+        ("ValueError: not enough values to unpack (expected 2, got 1)", "解包"),
+        (
+            "TypeError: run() missing 1 required positional argument: 'private'",
+            "调用参数",
+        ),
+        ("TypeError: f() got an unexpected keyword argument 'private'", "调用参数"),
+        ("TypeError: f() takes 2 positional arguments but 3 were given", "调用参数"),
+        ("KeyError: 'private'", "缺失"),
+        ("IndexError: list index out of range", "越界"),
+        ("NameError: name 'private' is not defined", "作用域"),
+        ("AttributeError: 'NoneType' object has no attribute 'private'", "空值"),
+        ("SyntaxError: invalid syntax", "语法"),
+    ],
+)
+def test_failure_hints_are_derived_from_categories_not_raw_exceptions(fault, topic):
+    from mewcode.tools.diagnostics import failure_hint
+
+    message = (
+        "Traceback\n  File /host/private/person/main.py, line 123\n" + fault + "\n"
+    )
+    log = json.dumps({"error": message}) + " command: leak-data"
+    hint = failure_hint(log)
+    assert topic in hint
+    assert all(
+        v not in hint for v in ["private", "leak-data", "/host", "main.py", "123"]
+    )
+    assert len(hint) < 260
+    assert failure_hint(log * 4) == hint
+
+
+def test_unrelated_or_contradictory_logs_do_not_become_instructions():
+    from mewcode.tools.diagnostics import failure_hint
+
+    assert failure_hint("edit denied") == ""
+    assert failure_hint("foo = 'KeyError: accidental'") == ""
+    assert failure_hint("NameError: name 'x' is not defined\n" + " " * 75000) == ""
+    value = failure_hint(
+        "NameError: bad\nKeyError: x\nSyntaxError: unknown\nIndexError: bad"
+    )
+    assert len(value) < 260 and "越界" in value
+
+
+def test_progress_only_explains_executed_failed_commands():
+    state = TurnProgress()
+    log = "Traceback\nValueError: too many values to unpack (expected 5)"
+    command = ToolCallDone("c", "run_command", {"command": "check"})
+    state.observe(
+        [command], {"c": ToolResult(log, is_error=True, executed=True, exit_code=1)}
+    )
+    assert "解包" in state.hint(True, 3)
+    assert "解包" not in state.hint(True, 1)
+    assert "解包" not in state.hint(False, 4)
+    state.observe([command], {"c": ToolResult(log, is_error=True)})
+    assert "解包" not in state.hint(True, 3)
+    state.observe([command], {"c": ToolResult(log, executed=True, exit_code=0)})
+    assert "解包" not in state.hint(True, 3)
+
+
+def test_long_one_line_verification_retains_failure_end_and_respects_redaction():
+    from types import SimpleNamespace
+
+    from mewcode.config import Config
+    from mewcode.subagent.coordination import Collaboration
+
+    detail = json.dumps(
+        {"trace": "x" * 700 + "\nValueError: too many values to unpack (expected 2)"}
+    )
+    untrusted = "api_key=private-value " + "x" * 500 + " internal-tail"
+    check = SimpleNamespace(status="failed", output=detail + "\n" + untrusted)
+    agent = Collaboration(
+        Config("openai", "m", "http://localhost", "x"), "修复运行失败"
+    )
+    agent.ctx = SimpleNamespace(turn=SimpleNamespace(verification=[check]))
+    agent.verification_feedback()
+    assert "ValueError" in agent.feedback and "解包" in agent.feedback
+    assert "private-value" not in agent.feedback
+    assert "internal-tail" not in agent.feedback
+    assert len(agent.feedback) < 800
