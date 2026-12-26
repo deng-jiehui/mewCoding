@@ -204,6 +204,7 @@ class AgentLoop:
         turn = self._ctx.turn
         owns_turn = turn is not None and not self._ctx.subagent_kind
         progress = TurnProgress()
+        retried_short = False
         if self._team and owns_turn and conv.messages and self._team.complete_inputs:
             progress.attach_reads(conv.messages[-1], self._team.complete_inputs, self._ctx)
         unknown_streak = 0
@@ -316,6 +317,26 @@ class AgentLoop:
                 self._compactor.observe_usage(
                     collector.usage, len(conv.messages)
                 )
+
+            if (
+                collector.stop_reason in {"length", "max_tokens"}
+                and editing and owns_turn and buffered
+                and getattr(self._provider, "local_actions", False) is True
+                and self._team.options.repair_once and not retried_short
+                and n + 2 <= self.max_iterations
+            ):
+                capacity = self._team.remaining_requests()
+                if capacity is None or capacity >= 2:
+                    # 不拼接残缺 JSON，不执行或留存本次草稿里的任何工具调用。
+                    retried_short = True
+                    progress.pending_fix = True
+                    self._team.feedback = (
+                        "上次回复达到单次输出上限，整条回复已丢弃，本次未执行其中的任何工具。"
+                        "已成功的先前操作仍有效。只选择下一处完整的小改动，单独调用工具，"
+                        "不要一次改写大量文件。若已完成或有阻碍，简短说明实际结果。"
+                    )
+                    yield CoordinationOut("本机输出被截断，丢弃草稿后在剩余额度内重试一次")
+                    continue
 
             if verify_claim and not collector.calls and claims_change(
                 collector.text, command_attempted=progress.command_attempted
