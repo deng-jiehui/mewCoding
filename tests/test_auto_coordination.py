@@ -520,3 +520,76 @@ def test_do_not_guess_preloads_for_nonlocal_or_duplicate_targets(prompt):
     from mewcode.subagent.coordination import route
 
     assert not route(prompt).preload
+
+
+async def test_one_round_reader_with_seed_uses_its_only_turn_for_findings(tmp_path):
+    class OneShot(Probe):
+        async def stream(self, messages, *, system=None, tools=None):
+            if system == "lead":
+                yield TextDelta("结论")
+            else:
+                self.worker_tools.append({tool.name for tool in tools or []})
+                if tools:
+                    yield ToolCallDone("extra", "read_file", {"path": "x.py"})
+                else:
+                    target = "x.py" if "1│left" in str(messages) else "y.py"
+                    quote = "left" if target == "x.py" else "right"
+                    yield TextDelta(
+                        json.dumps(
+                            {
+                                "findings": [
+                                    {
+                                        "path": target,
+                                        "line": 1,
+                                        "quote": quote,
+                                        "observation": "ok",
+                                    }
+                                ]
+                            }
+                        )
+                    )
+            yield Done("stop", None)
+
+    (tmp_path / "x.py").write_text("left")
+    (tmp_path / "y.py").write_text("right")
+    model = OneShot()
+    state, _, _ = await drive(tmp_path, model, text="审查 x.py 和 y.py", max_rounds=1)
+    assert model.worker_tools == [set(), set()]
+    assert all(
+        w.verified_findings == 1 and w.status == "completed"
+        for w in state.coordination.workers
+    )
+
+
+async def test_duplicate_search_cannot_move_investigation_after_each_result(tmp_path):
+    class LookAgain(Probe):
+        async def stream(self, messages, *, system=None, tools=None):
+            if system == "lead":
+                self.prompts.append((messages, {t.name for t in tools}))
+                n = len(self.prompts)
+                if n <= 2:
+                    yield ToolCallDone(
+                        str(n), "search_code", {"path": "x.py", "pattern": "missing"}
+                    )
+                elif n == 3:
+                    yield ToolCallDone(str(n), "read_file", {"path": "y.py"})
+                else:
+                    yield TextDelta("没有修改")
+            else:
+                yield TextDelta('{"findings":[]}')
+            yield Done("stop", None)
+
+    (tmp_path / "x.py").write_text("left")
+    (tmp_path / "y.py").write_text("right")
+    model = LookAgain()
+    _, _, conv = await drive(tmp_path, model, text="实现 x.py 和 y.py 的新功能")
+    prompts = model.prompts
+    assert len(prompts) == 4
+    assert "tool_evidence" in str(prompts[0][0][0])
+    for messages, _ in prompts[1:]:
+        assert messages[0] == prompts[0][0][0]
+        assert "tool_evidence" not in str(messages[-1])
+    assert "重复" in str(prompts[2][0][-1])
+    assert "search_code" not in prompts[2][1]
+    assert "search_code" in prompts[3][1]
+    assert "tool_evidence" not in str(conv.messages)

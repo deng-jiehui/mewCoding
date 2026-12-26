@@ -18,6 +18,7 @@ from mewcode.providers.base import (
     Done,
     Message,
     Provider,
+    SystemBlock,
     TextDelta,
     ToolSpec,
 )
@@ -412,6 +413,16 @@ class Collaboration:
             paths = [p for p in focus.split("、") if p in self.decision.tasks]
         count = await readers.seed(handle.ctx, paths)
         if readers.snippets:
+            # 已预读文件且只剩一轮时，再查工具就没有机会提交证据。
+            if handle.max_iterations == 1:
+                handle.specs = []
+                handle.ctx.allowed_tools = frozenset()
+                handle.system = [
+                    *handle.system,
+                    SystemBlock(
+                        "只读调查仅剩汇总轮。只根据已给出的工具原文回答，不再调用工具。"
+                    ),
+                ]
             payload = json.dumps(readers.snippets, ensure_ascii=False).replace(
                 "<", "\\u003c"
             )
@@ -458,6 +469,7 @@ class Collaboration:
                     task.cancel()
             await asyncio.gather(*tasks.values(), return_exceptions=True)
         records = []
+        excerpt_limit = 1200 if self.decision.preload else 450
         for role, task in tasks.items():
             if task not in done or task.cancelled() or task.exception():
                 report = WorkerReport(
@@ -475,7 +487,11 @@ class Collaboration:
                     "files_read": report.evidence,
                     "output": output,
                     "tool_evidence": [
-                        {**e, "excerpt": e["excerpt"][:450]} for e in excerpts
+                        {
+                            **e,
+                            "excerpt": e["excerpt"][:excerpt_limit],
+                        }
+                        for e in excerpts
                     ],
                 }
             )
@@ -484,7 +500,7 @@ class Collaboration:
             "tool_evidence 为实际工具输出，优先于子任务猜测。completed 只表示调查结束。"
             "由你统一实施并验证，no_evidence 或失败的部分必须自行补查。\n"
             + json.dumps(records, ensure_ascii=False).replace("<", "\\u003c")
-            + "\n请按文件核实工具原文。各子任务仅看到部分信息，由你对照各处实际取值，独立判断差异。"
+            + "\n各调查者只看部分信息。请综合证据，按用户原任务继续执行。需要实现时统一修改相关文件并验证，避免重复调查。"
         )
 
     async def investigate(self):

@@ -26,14 +26,13 @@ from mewcode.agent.events import (
     ToolCallStart,
     VerificationOut,
 )
+from mewcode.agent.progress import TurnProgress, with_note
 from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
 from mewcode.providers.base import (
     Message,
     Provider,
-    ReminderBlock,
     SystemBlock,
-    TextBlock,
     ToolResultBlock,
     ToolSpec,
     TRUNCATED_STOP_REASONS,
@@ -59,14 +58,7 @@ def _with_reminder(msgs: list[Message], text: str) -> list[Message]:
 
     循环语义保证末条消息必为 user（提问或 tool_results）。
     """
-    last = msgs[-1]
-    content = (
-        list(last.content)
-        if isinstance(last.content, list)
-        else [TextBlock(last.content)]
-    )
-    content.append(ReminderBlock(text))
-    return msgs[:-1] + [Message("user", content)]
+    return msgs[:-1] + [with_note(msgs[-1], text)]
 
 
 class AgentLoop:
@@ -154,6 +146,7 @@ class AgentLoop:
 
         turn = self._ctx.turn
         owns_turn = turn is not None and not self._ctx.subagent_kind
+        progress = TurnProgress()
         unknown_streak = 0
         for n in range(1, self.max_iterations + 1):
             yield RoundStart(n)
@@ -172,8 +165,13 @@ class AgentLoop:
             if self._learning:
                 await self._learning.refresh()
                 rtext = "\n\n".join(filter(None, (rtext, self._learning.feedback)))
-            if self._team and self._team.feedback:
-                rtext = "\n\n".join(filter(None, (rtext, self._team.feedback)))
+            round_tools = tools
+            if self._team and self._team.tasks:
+                msgs = progress.view(msgs, self._team.feedback)
+                self._team.feedback = ""
+                round_tools = [t for t in tools if t.name not in progress.repeated]
+                editing = any(t.name in {"edit_file", "write_file"} for t in round_tools)
+                rtext = "\n\n".join(filter(None, (rtext, progress.hint(editing))))
             if rtext:
                 msgs = _with_reminder(msgs, rtext)
 
@@ -188,7 +186,7 @@ class AgentLoop:
             while True:
                 collector = StreamCollector()
                 try:
-                    stream = self._provider.stream(msgs, system=system, tools=tools)
+                    stream = self._provider.stream(msgs, system=system, tools=round_tools)
                     async with aclosing(stream):
                         async for ev in stream:
                             if (out := collector.feed(ev)) and (
@@ -211,6 +209,8 @@ class AgentLoop:
                         )
                         for ce in cevs:
                             yield ce
+                        if self._team and self._team.tasks:
+                            msgs = progress.view(msgs, "")
                         if rtext:
                             msgs = _with_reminder(msgs, rtext)
                         continue
@@ -321,6 +321,8 @@ class AgentLoop:
                 for c in collector.calls
             ]
             conv.add_tool_results(blocks)
+            if self._team and self._team.tasks:
+                progress.observe(collector.calls, results)
             if interrupted:
                 yield AgentDone("cancelled")
                 return

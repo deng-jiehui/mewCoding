@@ -93,7 +93,7 @@ class FindFilesTool(Tool):
 
 class SearchCodeParams(BaseModel):
     pattern: str = Field(description="正则表达式")
-    path: str | None = Field(default=None, description="搜索根目录，默认启动目录")
+    path: str | None = Field(default=None, description="单个文件或搜索根目录，默认启动目录")
     include: str | None = Field(default=None, description="文件名 glob 过滤，如 *.py")
 
 
@@ -116,12 +116,21 @@ class SearchCodeTool(Tool):
         except re.error as e:
             return ToolResult(f"非法正则 {pattern!r}: {e}", is_error=True)
         root = _resolve(ctx, path or ".")
-        if not root.is_dir():
-            return ToolResult(f"目录不存在: {root}", is_error=True)
+        # 显式指定文件时沿用目录搜索的过滤和大小限制，先检查解析后的真实目标。
+        if root.is_file():
+            workspace = ctx.cwd.resolve()
+            if not _within_search_root(root, workspace) or _excluded(root.resolve(), workspace):
+                return ToolResult("文件位于搜索范围外或已被排除", is_error=True)
+            candidates = [root]
+            root = ctx.cwd
+        elif root.is_dir():
+            candidates = sorted(root.rglob("*"))
+        else:
+            return ToolResult(f"文件或目录不存在: {root}", is_error=True)
 
         resolved_root = root.resolve()
         hits: list[str] = []
-        for p in sorted(root.rglob("*")):
+        for p in candidates:
             if len(hits) >= _MAX_HITS:  # 提前封顶
                 break
             if not p.is_file() or _excluded(p, root) or not _within_search_root(p, resolved_root):

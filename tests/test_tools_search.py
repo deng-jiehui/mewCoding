@@ -1,7 +1,5 @@
 """find_files / search_code 单测。"""
 
-from pathlib import Path
-
 import pytest
 
 from mewcode.tools.base import ToolContext
@@ -23,7 +21,7 @@ def ctx(tmp_path):
 
 async def test_find_glob(ctx, tmp_path):
     r = await FindFilesTool().run(ctx, pattern="*.py")
-    assert "a.py" not in r.content or True  # 顶层无 .py
+    assert r.content.startswith("无匹配文件")  # 顶层无 .py
     r2 = await FindFilesTool().run(ctx, pattern="**/*.py")
     assert "src" in r2.content and "a.py" in r2.content
     # .git / node_modules 排除
@@ -55,3 +53,27 @@ async def test_search_include_filter(ctx):
 async def test_search_bad_regex(ctx):
     r = await SearchCodeTool().run(ctx, pattern="([bad")
     assert r.is_error and "正则" in r.content
+
+
+async def test_search_one_file_keeps_include_size_and_binary_guards(ctx):
+    tool = SearchCodeTool()
+    result = await tool.run(ctx, pattern="foo", path="src/a.py")
+    assert "a.py:1: def foo():" in result.content and "b.txt" not in result.content
+    assert (
+        "无匹配"
+        in (
+            await tool.run(ctx, pattern="foo", path="src/a.py", include="*.txt")
+        ).content
+    )
+    for data in (b"foo\0binary", b"foo" + b" " * 1_048_576):
+        (ctx.cwd / "src" / "x.dat").write_bytes(data)
+        assert (
+            "无匹配" in (await tool.run(ctx, pattern="foo", path="src/x.dat")).content
+        )
+
+
+async def test_search_file_refuses_excluded_and_outside_paths(ctx):
+    for path in (".git/c.py", "node_modules/d.py", "../outside.py"):
+        result = await SearchCodeTool().run(ctx, pattern=".", path=path)
+        assert "secret" not in result.content and "foo()" not in result.content
+        assert result.is_error or "无匹配" in result.content
