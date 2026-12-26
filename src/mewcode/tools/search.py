@@ -196,6 +196,21 @@ def _leading_name(pattern: str) -> str | None:
     return match[1]
 
 
+def _phrase_hint(pattern: str) -> re.Pattern[str] | None:
+    """仅为短的字面多词短语查找不同的命名写法，不解释用户正则。"""
+    if not 6 <= len(pattern) <= 72 or not re.fullmatch(
+        r"[a-zA-Z][a-zA-Z0-9]*(?:[ _-][a-zA-Z][a-zA-Z0-9]*){1,4}", pattern
+    ):
+        return None
+    parts = re.split("[ _-]", pattern)
+    if parts[0] in _KEYWORDS:
+        return None
+    body = r"[ \t_-]{0,3}".join(parts)
+    return re.compile(
+        r"(?<![a-z0-9])" + body + r"(?![a-z0-9])", re.IGNORECASE | re.ASCII
+    )
+
+
 class SearchCodeParams(BaseModel):
     pattern: str = Field(description="正则表达式")
     path: str | None = Field(
@@ -249,6 +264,7 @@ class SearchCodeTool(Tool):
         resolved_root = root.resolve()
         hits: list[tuple[bool, int, str]] = []
         identifier = _leading_name(pattern)
+        variant = _phrase_hint(pattern)
         hints: list[str] = []
         locations = Locations()
         glob = (include or "").replace("\\", "/")
@@ -288,6 +304,14 @@ class SearchCodeTool(Tool):
                         if declaration and declaration[1] == identifier:
                             hints.append(f"{rel}:{i}")
                             positions[i] = hints[-1]
+                    elif (
+                        variant
+                        and not hits
+                        and len(hints) < 3
+                        and (other := variant.search(line[:2048]))
+                    ):
+                        hints.append(f"{rel}:{i} ({other[0]})")
+                        positions[i] = hints[-1]
                     continue
                 declaration = DEFINITION.match(line)
                 is_def = bool(
@@ -305,8 +329,9 @@ class SearchCodeTool(Tool):
         if not hits:
             message = f"无匹配（pattern={pattern!r}）"
             if hints:
+                label = "近似写法" if variant else "同名声明"
                 message += (
-                    "\n同名声明提示（非正则命中）："
+                    f"\n{label}提示（非正则命中）："
                     + "、".join(hints)
                     + "。可用 read_file 的 offset 跳转到对应行。"
                 )
@@ -314,5 +339,16 @@ class SearchCodeTool(Tool):
                     message += "\n" + guide
             elif identifier:
                 message += f"\n可先单独搜索标识符 {identifier}，再检查实际写法。"
+            if (
+                not hints
+                and "/" in glob
+                and root != ctx.cwd
+                and glob.startswith(
+                    _rel(root, ctx.cwd).replace("\\", "/").rstrip("/") + "/"
+                )
+            ):
+                message += (
+                    "\ninclude 应相对 path 指定的目录，检查是否重复填写目录前缀。"
+                )
             return ToolResult(message)
         return _page(hits, offset, limit, locations)

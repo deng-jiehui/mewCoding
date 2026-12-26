@@ -206,3 +206,36 @@ async def test_simple_regex_misses_unchanged(ctx):
     for query in ("unknown", ".*xyz", r"class\s+Request", r"def\s+get_item", "[a]bc"):
         result = await SearchCodeTool().run(ctx, query)
         assert result.content == f"无匹配（pattern={query!r}）"
+
+
+async def test_phrase_hints_are_scoped_line_locations_only(ctx):
+    sample = (
+        "class ReadCacheEntry:\n"
+        "    def read_cache_entry(self): pass  # private-content\n"
+        "    # read-cache entry\n"
+        "    # read-cache-entry\n"
+    )
+    for name in ("src/near.py", "src/unseen.txt", "outside.py", ".git/hidden.py"):
+        (ctx.cwd / name).write_text(sample, encoding="utf-8")
+    tool = SearchCodeTool()
+    result = await tool.run(ctx, "read cache entry", path="src", include="*.py")
+    assert result.content.startswith("无匹配") and "非正则命中" in result.content
+    assert all(f"near.py:{i}" in result.content for i in range(1, 4))
+    assert "ReadCacheEntry" in result.content and "read_cache_entry" in result.content
+    for value in ("near.py:4", "private-content", "unseen", "outside", "hidden"):
+        assert value not in result.content
+    for pattern in ("read cache entr", "read cache entr[y]", r"read\s+cache entry"):
+        miss = await tool.run(ctx, pattern, path="src")
+        assert miss.content.startswith(f"无匹配（pattern={pattern!r}）")
+        assert "near.py" not in miss.content and "近似写法" not in miss.content
+    (ctx.cwd / "src/z.py").write_text("# read cache entry", encoding="utf-8")
+    result = await tool.run(ctx, "read cache entry", path="src")
+    assert "z.py:1" in result.content
+    assert "near.py" not in result.content and "非正则命中" not in result.content
+
+
+async def test_redundant_include_explains_search_root_without_relaxing_scope(ctx):
+    result = await SearchCodeTool().run(ctx, "foo", path="src", include="src/a.py")
+    assert result.content.startswith("无匹配")
+    assert "include" in result.content and "相对" in result.content
+    assert "a.py:1" not in result.content and "def foo" not in result.content
