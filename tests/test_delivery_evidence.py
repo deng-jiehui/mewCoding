@@ -83,6 +83,15 @@ async def test_no_change_claim_is_withheld_then_repaired(tmp_path):
         "实现完毕，所有变更都已写入。",
         "I have updated module.py and tested it.",
         "I've fixed the default in module.py.",
+        "#### 1. 已完成的修改",
+        "已成功实现新模式，符合需求。",
+        "任务已完整完成，所有变更已验证通过。",
+        "我已经实现了这项功能。",
+        "**结果** 所有测试用例通过，包括空输入。",
+        "本轮所有用例均已通过。",
+        "当前修改已完整实现需求。",
+        "All tests passed.",
+        "The full test suite passed.",
         "The file has been edited successfully.",
     ],
 )
@@ -110,6 +119,18 @@ async def test_no_change_claim_is_never_published_even_without_budget(tmp_path, 
         "工具输出示例\n```text\n已执行 pytest\n```",
         "No changes made. The current implementation already supports this.",
         "I haven't changed anything. Should I proceed?",
+        "如果测试用例通过即可交付。",
+        "请确认所有测试用例通过后再发布。",
+        "上次所有测试通过，此次并没有执行。",
+        "测试通过条件是返回新字段。",
+        "测试通过率需达到标准。",
+        "代码已存在此功能。",
+        "预期所有用例均通过。",
+        "所有测试通过了吗？",
+        "修改之前功能已实现，无需重复操作。",
+        "模块中已有实现，用户举例所有用例通过。",
+        "If all tests pass, we can ship.",
+        "All tests passed previously. No changes made.",
     ],
 )
 async def test_no_op_or_clarification_can_pass_through(tmp_path, answer):
@@ -160,3 +181,64 @@ def test_recorded_command_is_not_rejected_as_an_unrecorded_edit():
     assert claims_change(answer)
     assert not claims_change(answer, command_attempted=True)
     assert claims_change("已修改并执行测试。", command_attempted=True)
+
+
+@pytest.mark.parametrize(
+    "action", ["none", "denied", "failed", "ok", "before", "unrelated"]
+)
+async def test_only_a_successful_command_after_edits_can_support_passing_tests(
+    tmp_path, action
+):
+    from mewcode.tools import ToolResult
+
+    cmd = "git status" if action == "unrelated" else "check"
+    command = ToolCallDone("check", "run_command", {"command": cmd})
+    claim = "已修改开关。所有测试用例通过。"
+    script = [READ, WRITE, claim]
+    if action == "before":
+        script.insert(1, command)
+    elif action != "none":
+        script.insert(2, command)
+
+    registry = default_registry()
+    checker = registry.get("run_command")
+
+    async def check(ctx, **kwargs):
+        if action == "denied":
+            return ToolResult("拒绝", is_error=True)
+        fail = action == "failed"
+        return ToolResult("done", executed=True, exit_code=int(fail), is_error=fail)
+
+    checker.run = check
+
+    class Model:
+        async def stream(self, messages, *, system, tools):
+            item = script.pop(0)
+            if isinstance(item, str):
+                yield TextDelta(item)
+            else:
+                yield item
+            yield Done("stop", {})
+
+    config = Config("openai", "fixture", "http://localhost", "dummy")
+    path = tmp_path / "module.py"
+    path.write_text("enabled = True\n")
+    conv = Conversation()
+    conv.add("user", PROMPT)
+    ctx = ToolContext(tmp_path)
+    loop = AgentLoop(
+        Model(), registry, ctx, collaboration=Collaboration(config, PROMPT)
+    )
+    try:
+        events = [
+            e async for e in loop.run(conv, system="test", tools=registry.specs())
+        ]
+    finally:
+        await ctx.session.aclose()
+    answer = "".join(e.text for e in events if isinstance(e, TextOut))
+    assert path.read_text() == "enabled = False\n"
+    assert (claim in answer) == (action == "ok")
+    assert (claim in str(conv.messages)) == (action == "ok")
+    assert (events[-1].reason == "completed") == (action == "ok")
+    if action != "ok":
+        assert "验证" in answer

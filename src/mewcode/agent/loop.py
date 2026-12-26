@@ -27,7 +27,12 @@ from mewcode.agent.events import (
     ToolCallStart,
     VerificationOut,
 )
-from mewcode.agent.progress import TurnProgress, claims_change, with_note
+from mewcode.agent.progress import (
+    TurnProgress,
+    claims_change,
+    claims_tests_passed,
+    with_note,
+)
 from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
 from mewcode.providers.base import (
@@ -237,7 +242,8 @@ class AgentLoop:
             )
             # 无写入时也暂存实施结论，避免错误的“已修改”先流入终端和会话。
             verify_claim = editing and owns_turn and not turn.changed_workspaces()
-            buffered = hold or verify_claim
+            verify_pass = editing and owns_turn and not hold and not progress.command_succeeded
+            buffered = hold or verify_claim or verify_pass
             # ---- 一轮 LLM 流式响应（overflow → 强制压缩重试一次）----
             retried = False
             while True:
@@ -322,6 +328,17 @@ class AgentLoop:
                         else "verification_skipped"
                     )
                     return
+            if verify_pass and not collector.calls and claims_tests_passed(collector.text):
+                reply = "当前版本缺少成功的验证命令记录，无法确认测试通过。"
+                if turn.changes or turn.omitted:
+                    reply = "本轮有文件修改记录。" + reply
+                conv.add_assistant(reply, [])
+                yield TextOut(reply)
+                status = "verification_failed" if progress.command_failed else "verification_skipped"
+                yield AgentDone(
+                    "truncated" if collector.stop_reason in TRUNCATED_STOP_REASONS else status
+                )
+                return
             if buffered and collector.text and (
                 not hold or collector.calls
                 or collector.stop_reason in TRUNCATED_STOP_REASONS

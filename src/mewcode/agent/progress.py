@@ -24,7 +24,8 @@ _READS = {"read_file", "search_code", "find_files"}
 _CHANGE_CLAIM = re.compile(
     r"(?:已(?:经)?(?:成功|完成)?(?:对[^。！？\n，,]{1,100}?)?"
     r"(?:修改|更改|改动|调整|更新|修复|重构|写入|创建|新增|替换|删除|实现并验证)"
-    r"|(?:修改|修复|编辑|写入)完毕)"
+    r"|(?:修改|修复|编辑|写入)完毕|已完成的修改|已(?:经)?(?:完整|成功)实现"
+    r"|任务已(?:完整|全部)完成|我(?:们)?已(?:经)?实现了)"
     r"|\b(?:(?:I|we)(?:'ve| have)?|(?:has|have) been)\s+(?:successfully\s+)?"
     r"(?:updated|modified|fixed|edited|rewritten|changed|created|deleted|implemented)\b",
     re.IGNORECASE,
@@ -40,7 +41,45 @@ _COMMAND_CLAIM = re.compile(
 )
 
 
+_PASS_CLAIM = re.compile(
+    r"(?:所有|全部|各项|全套)?(?:测试用例|单元测试|回归测试|测试|用例|验证)"
+    r"(?:全部|均|都|全数)?(?:已经|已)?(?:成功)?通过"
+    r"(?!率|数|条件|后|时|才|就|则|即可|标准|要求|的情况|的前提)"
+    r"|\b(?:all\s+)?(?:tests?|checks?|(?:full\s+)?test suite)\s+"
+    r"(?:(?:has|have)\s+)?passed\b(?!\s+(?:previously|before|last|yesterday))",
+    re.IGNORECASE,
+)
+
+
+_INSPECTION = re.compile(
+    r"^\s*(?:git\s+(?:status|diff|log|show|branch)|pwd|ls|dir|cat|echo|"
+    r"printf|type|rg|grep|Get-Content|Get-ChildItem|Write-Output)(?:\s|$)",
+    re.IGNORECASE,
+)
+
+
+def _inspection_only(arguments) -> bool:
+    """排除常见的纯查看命令，仅用于检查回复，不能据此判断命令安全性。"""
+    command = arguments.get("command", "") if isinstance(arguments, dict) else ""
+    return (
+        isinstance(command, str)
+        and not re.search(r"[;&|\r\n]", command)
+        and bool(_INSPECTION.match(command))
+    )
+
+
 def claims_change(text: str, *, command_attempted: bool = False) -> bool:
+    patterns = (_CHANGE_CLAIM,)
+    if not command_attempted:
+        patterns += (_COMMAND_CLAIM, _PASS_CLAIM)
+    return _claims(text, patterns)
+
+
+def claims_tests_passed(text: str) -> bool:
+    return _claims(text, (_PASS_CLAIM,))
+
+
+def _claims(text: str, patterns) -> bool:
     """仅拦截明确的实施声明。引用、否定、已有状态和待确认方案都不应驱动写操作。"""
     fence = ""
     for line in text.splitlines():
@@ -54,17 +93,17 @@ def claims_change(text: str, *, command_attempted: bool = False) -> bool:
         if fence or line.startswith((">", "“", '"')) or line.endswith(("?", "？")):
             continue
         for sentence in re.split(r"[。！？!?；;]", line):
-            claim = _CHANGE_CLAIM.search(sentence)
-            if not claim and not command_attempted:
-                claim = _COMMAND_CLAIM.search(sentence)
-            if claim and not re.search(
-                r"不|未|无法|无需|避免|原本|原先|用户|此前|之前|上次|如果|假设|"
-                r"是否|假如|例如|确认后|建议|假装|声称|已有|已存在|^引用"
-                r"|\b(?:not|never|previously|already|if|example|before|unless)\b",
-                sentence[: claim.start()],
-                re.IGNORECASE,
-            ):
-                return True
+            for pattern in patterns:
+                claim = pattern.search(sentence)
+                if claim and not re.search(
+                    r"不|未|无法|无需|避免|原本|原先|用户|此前|之前|上次|如果|假设|"
+                    r"是否|假如|例如|确认后|请确认|建议|假装|声称|已有|已存在|^引用|"
+                    r"确保|预期|期望|等待|需要|应当|直到|要求|目标|仅当|待验证|"
+                    r"\b(?:not|never|previously|already|if|example|before|unless|expect)\b",
+                    sentence[: claim.start()],
+                    re.IGNORECASE,
+                ):
+                    return True
     return False
 
 
@@ -88,6 +127,7 @@ class TurnProgress:
     correction_sent: bool = False
     only_read: bool = True
     command_attempted: bool = False
+    command_succeeded: bool = False
     diagnosis: str = ""
     inputs: tuple[Message, Message, Message] | None = None
     inputs_visible: bool = False
@@ -189,7 +229,20 @@ class TurnProgress:
         }
         if self.failed or any(c.name not in _READS for c in calls):
             self.only_read = False
-        self.command_attempted |= any(c.name == "run_command" for c in calls)
+        for call in calls:
+            result = results.get(call.id)
+            if call.name == "run_command":
+                self.command_attempted |= bool(result and result.executed)
+                if _inspection_only(call.input):
+                    continue
+                self.command_succeeded = bool(
+                    result
+                    and result.executed
+                    and not result.is_error
+                    and result.exit_code == 0
+                )
+            elif call.name in {"edit_file", "write_file", "agent", "send_message"}:
+                self.command_succeeded = False
         self.command_failed = any(
             c.name == "run_command"
             and c.id in results
