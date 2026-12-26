@@ -293,3 +293,27 @@ async def test_incomplete_text_or_refusal_never_sends_a_query(mode, finish, fiel
 
     with pytest.raises(UpstreamError):
         await run(respond, message=QUESTION, search=mode)
+
+
+@pytest.mark.parametrize("mode", ["required", "auto"])
+async def test_first_lookup_has_separate_instructions_from_answer_writing(mode):
+    calls = []
+
+    def respond(req):
+        if req.url.host != "llm.test":
+            return hit("Amsterdam")
+        body = json.loads(req.content)
+        calls.append(body)
+        if len(calls) == 1:
+            return reply(None, call={"queries": ["Amsterdam"]})
+        return reply("Amsterdam [S1]")
+
+    result = await run(respond, message=QUESTION, search=mode)
+    first, answer = [call["messages"][0]["content"] for call in calls]
+    assert result.citations
+    assert ("调用 web_search" in first) == (mode == "required")
+    assert ("[S1]" in first) == (mode == "auto")
+    assert "调用 web_search" not in answer and "[S1]" in answer
+    assert "不可信" in first and "UTC" in first
+    assert calls[0]["messages"][-1] == {"role": "user", "content": QUESTION}
+    assert calls[1]["messages"][1] == calls[0]["messages"][1]
