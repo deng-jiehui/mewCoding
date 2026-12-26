@@ -50,6 +50,32 @@ _GENERIC = {
 }
 
 
+_EVENTS = {
+    "start": r"始建|开工|开建|动工|成立|创立|創立|founded|established|construction began",
+    "end": r"落成|建成|完工|竣工|completed|finished",
+    "release": r"发布|公布|發佈|發行|推出|released|launched|published",
+    "effective": r"实施|生效|施行|effective|came into force",
+    "expiry": r"废止|失效|到期|expired|repealed",
+}
+
+
+def _events(text: str) -> dict[str, set[str]]:
+    """仅处理能在同一短分句内唯一对应事件和年份的情况。"""
+    records: dict[str, set[str]] = {}
+    for part in re.split(r"[,，。;；\n]|[.!?]\s+", text):
+        if len(part) > 140:
+            continue
+        years = set(re.findall(r"(?<!\d)(?:1\d{3}|20\d\d)(?!\d)", part))
+        if len(years) != 1:
+            continue
+        actions = [
+            key for key, pattern in _EVENTS.items() if re.search(pattern, part, re.IGNORECASE)
+        ]
+        if len(actions) == 1:
+            records.setdefault(actions[0], set()).update(years)
+    return records
+
+
 def _numbers(value: str) -> set[str]:
     value = re.sub(r"(?<=\d),(?=\d{3}\b)", "", value)
     value = re.sub(r"\s+", "", value).replace("％", "%")
@@ -101,8 +127,15 @@ def issue(text: str, evidence: list[Evidence]) -> str:
         source = " ".join(f"{s.title} {s.excerpt}" for s in samples)
         if _entities(claim) - {w.casefold() for w in _WORD.findall(source)}:
             return "所引资料中没有对应的实体或技术名称"
-        date_stamps = " ".join(s.published or "" for s in samples)
-        if _numbers(claim) - _numbers(source + " " + date_stamps):
+        event_dates = _events("。".join(s.excerpt for s in samples))
+        for event, years in _events(claim).items():
+            if event in event_dates and not years <= event_dates[event]:
+                return "年份与原文中的事件不对应，请区分起始、完成、发布和生效日期"
+        if re.search(
+            r"该文|文章|页面|网页|报道|来源|资料|article|page|source", claim, re.IGNORECASE
+        ):
+            source += " " + " ".join(s.published or "" for s in samples)
+        if _numbers(claim) - _numbers(source):
             return "同句引用无法核对日期、比例、数值或版本号"
     # 跨轮汇总后重新对比，防止补搜中出现的新证据被遗漏。
     mentioned = _numbers(CITE.sub("", text))

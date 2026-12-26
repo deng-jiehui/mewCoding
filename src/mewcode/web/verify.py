@@ -1,0 +1,170 @@
+"""对部署好的后端做有限次在线验收，不读取本地对话、凭据文件或用户图片。"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import os
+import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import httpx
+from PIL import Image
+
+
+@dataclass(frozen=True)
+class Case:
+    question: str
+    topic: str
+    expected: str
+    subject: str
+
+
+QUESTIONS = (
+    Case("FastAPI 是用什么语言开发的？", "code", "Python", "FastAPI"),
+    Case(
+        "What programming language is FastAPI written in?", "code", "Python", "FastAPI"
+    ),
+    Case("紫禁城始建于哪一年？", "general", "1406", "故宫|故宮|紫禁城"),
+)
+
+
+def supported(case: Case, data: dict) -> bool:
+    """答案和实际引用的同一份证据都须命中预期文字，不把命中率解释成通用准确率。"""
+    answer = data.get("answer", "")
+    expected = case.expected.casefold()
+    if expected not in answer.casefold():
+        return False
+    for src in data.get("citations", []):
+        text = f"{src['title']} {src['excerpt']}"
+        if (
+            f"[{src['id']}]" in answer.upper()
+            and re.search(case.subject, text, re.IGNORECASE)
+            and expected in text.casefold()
+        ):
+            return True
+    return False
+
+
+def endpoint(value: str) -> str:
+    url = urlsplit(value)
+    local = url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        not url.hostname
+        or url.query
+        or url.fragment
+        or url.username is not None
+        or (url.scheme != "https" and not local)
+    ):
+        raise ValueError("验收地址须使用 HTTPS 或本机 HTTP，且不能包含账号或查询参数")
+    return value.rstrip("/")
+
+
+def check(client: httpx.Client, *, questions=False, vision=False) -> bool:
+    def post(path, data):
+        response = client.post(path, json=data)
+        response.raise_for_status()
+        return response.json()
+
+    client.get("/healthz").raise_for_status()
+    caps = client.get("/v1/capabilities").raise_for_status().json()
+    print("服务声明的检索源", caps["sources"])
+    report = post(
+        "/v1/search",
+        {
+            "queries": ["FastAPI"],
+            "topic": "code",
+            "depth": "deep",
+            "limit": 3,
+        },
+    )
+    hosts = [src["host"] for src in report["sources"]]
+    ok = (
+        bool(hosts)
+        and report["calls"] <= 12
+        and any("fastapi" in s["title"].casefold() for s in report["sources"])
+    )
+    print("检索", "通过" if ok else "待核查", hosts, report["warnings"])
+    if questions:
+        matched = 0
+        for case in QUESTIONS:
+            data = post(
+                "/v1/chat",
+                {
+                    "message": case.question,
+                    "temporary": True,
+                    "search": "required",
+                    "search_options": {
+                        "topic": case.topic,
+                        "depth": "deep",
+                        "limit": 3,
+                    },
+                },
+            )
+            result = supported(case, data) and not data["conversation_id"]
+            matched += int(result)
+            print(
+                case.question,
+                "通过" if result else "待核查",
+                [s["host"] for s in data["citations"]],
+                data["warnings"],
+            )
+        print(f"公开题答案与引用同时命中 {matched}/{len(QUESTIONS)}")
+        ok = ok and matched == len(QUESTIONS)
+    if vision:
+        buffer = io.BytesIO()
+        Image.new("RGB", (128, 128), "blue").save(buffer, "PNG")
+        image = base64.b64encode(buffer.getvalue()).decode("ascii")
+        data = post(
+            "/v1/chat",
+            {
+                "message": "What color is this image? Reply with one word.",
+                "temporary": True,
+                "search": "off",
+                "images": ["data:image/png;base64," + image],
+            },
+        )
+        recognized = (
+            bool(re.fullmatch(r"(?:blue|蓝色?)[.。!！]?", data["answer"].strip(), re.IGNORECASE))
+            and not data["conversation_id"]
+        )
+        print("蓝色样本识别", "通过" if recognized else "待核查")
+        ok = ok and recognized
+    return ok
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="服务线上检查，需指定 MEW_WEB_USER_TOKEN，可能产生检索与模型费用"
+    )
+    parser.add_argument("--base", type=endpoint, default="http://127.0.0.1:8080")
+    parser.add_argument(
+        "--questions", action="store_true", help="发送三条公开问题，检查答案与实际引用"
+    )
+    parser.add_argument(
+        "--vision", action="store_true", help="提交一张程序生成的蓝色小图"
+    )
+    args = parser.parse_args()
+    token = os.environ.get("MEW_WEB_USER_TOKEN")
+    if not token:
+        parser.error("请给验收进程设置当前用户的 MEW_WEB_USER_TOKEN")
+    try:
+        with httpx.Client(
+            base_url=args.base,
+            headers={"Authorization": "Bearer " + token},
+            timeout=150,
+            follow_redirects=False,
+        ) as client:
+            ok = check(client, questions=args.questions, vision=args.vision)
+    except httpx.HTTPStatusError as error:
+        parser.exit(1, f"验收请求失败，HTTP {error.response.status_code}\n")
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        parser.exit(1, "无法连接服务或接口响应格式不符\n")
+    if not ok:
+        parser.exit(1, "部分检查未通过，请核对模型、检索覆盖和上游连接\n")
+
+
+if __name__ == "__main__":
+    main()

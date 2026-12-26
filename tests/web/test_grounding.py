@@ -261,3 +261,36 @@ async def test_no_automatic_paid_retry_after_ambiguous_transport_failure():
             Query(queries=["Python"])
         )
     assert report.calls == 3 and not report.sources
+
+
+@pytest.mark.parametrize(
+    "body,correct,misleading",
+    [
+        (
+            "故宮始建于永樂四年（1406年），永樂十八年（1420年）落成。",
+            "故宫始建于1406年",
+            "故宫始建于1420年",
+        ),
+        (
+            "该标准于2023年发布，2025年生效。",
+            "该标准于2025年生效",
+            "该标准于2023年生效",
+        ),
+        (
+            "The company was founded in 1999. It launched its product in 2007.",
+            "Founded in 1999",
+            "Founded in 2007",
+        ),
+    ],
+)
+def test_event_year_must_not_be_borrowed_from_another_event(body, correct, misleading):
+    ref = doc("沿革", body)
+    assert validate_answer(correct + " [S1]。", [ref])
+    assert validate_answer(misleading + " [S1]。", [ref]) is None
+
+
+def test_article_publication_timestamp_does_not_establish_event_date():
+    ref = doc("沿革", "这座建筑位于北京。")
+    ref.published = "2024-04-02"
+    assert validate_answer("建筑始建于2024年。[S1]", [ref]) is None
+    assert validate_answer("该文发表于2024年。[S1]", [ref])
