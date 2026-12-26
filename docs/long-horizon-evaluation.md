@@ -37,6 +37,8 @@
 | `hidden / hidden_total` | 最终快照隐藏检查通过数和总数，每例只计一次 |
 | `stage_hidden / stage_hidden_total` | 各轮累计隐藏验收，含前序回归，不作为独立样本 |
 | `gained / lost` | 最终快照相对对照组新增通过或退化的检查 |
+| `retained / previous_passed` | 上轮通过的检查中，本轮依旧通过的数量及分母。各项目单独从第一轮开始累计 |
+| `regressions` | 上轮已过、本轮失败的次数。上轮失败项不进入分母 |
 | `attempts` | 两组实际模型请求次数，含不可用样本、调查、复核和重试 |
 
 总预算和每轮预算共享同一计数器，并发前先预占。`--connect-retries` 只允许连接尚未建立的错误重试，默认零次，最多两次。读写中断、HTTP 错误与缺少结束标识的流不重放。请求预算耗尽、输出截断或超时仍对留下的文件判分。环境不可用时停止该批，配对报告排除双方对应题并给出原因，缺题或版本不一致的批次拒绝比较。各模型的输入和输出令牌只按已回传的用量累加，不按推测的单价计算费用。
@@ -91,6 +93,18 @@ mewcode-horizon-report "$run/result-candidate" --regrade
 默认拒绝外部地址。确实允许付费模型时，单独指定已有的 HTTPS 配置和 `--allow-remote`。本轮网关配对使用 `--split holdout --case invoice --stage-calls 12 --max-calls 36 --max-tokens 3000 --connect-retries 2`。保留相同的任务、镜像、模型和上限。`--group solo` 关闭自动分工及自适应学习，可用于单智能体对照。
 
 运行命令退出码 0 表示全通过，1 表示有未通过任务，2 表示参数或环境不可用。比较命令 0 表示比较成立，和胜负无关。可选的 `--html` 生成离线报告，点击项目可以展开三轮结果和退化清单。页面无需脚本和外部服务。每个批次的 `manifest.json`、`results.json`、各阶段文件、补丁及轨迹都可复查。`mewcode-eval --import <批次目录>` 可将结果导入[评测控制台](evaluation.md)。离线复判会重新跑所有快照，仅对比检查结果，不请求模型。
+
+## 跨会话技能和用户偏好
+
+三轮需求结束时，技能可能才达到采纳门槛。为观察后续使用，另设八次独立的包裹计费修改。首轮设置本项目用表格汇报，第 3 轮临时改为段落，第 5 轮持久改为分点，第 7 轮忘记格式。第 2、4、6 轮不提醒风格，第 8 轮观察撤回后的提示。每次新建对话、保留项目和学习目录。任务简单且指定仅改一行，不参与三轮仓库能力总分。
+
+```powershell
+# 仅连接本机模型，两个隔离组，每组 8 轮，每轮最多 6 次模型请求
+mewcode-continuity --config $cfg --image $image --output "$run/preferences" --max-calls 96
+mewcode-continuity --regrade "$run/preferences"
+```
+
+两组在同一运行时中只切换 `adaptive_learning`。费率检查由 Docker 评分，首重公开、续重隐藏。`implicit_format` 分别检查第 2、4、6 轮实际最终答复的 Markdown 结构。`implicit_delivered` 同时要求对应代码通过当时的全部累计检查并按时交付。`skill_seen` 和 `preference_seen` 标记主任务请求中实际出现过经验或偏好的轮次。`isolated` 检查同一临时账号的另一个项目是否收到本项目的提示。当前测的是工作流经验与展示偏好，格式匹配不说明回复语义一定正确。离线复判重跑代码、重新识别已保存的最终答复格式，不重放模型推理或历史提示。
 
 ## 两道公开真实仓库任务
 

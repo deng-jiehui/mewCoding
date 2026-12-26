@@ -27,6 +27,7 @@ api_key: ${ANTHROPIC_API_KEY}          # 支持 ${ENV_VAR} 展开，也可直接
 #   timeout_seconds: 60                # 每个调查组的最长等待时间，0.1–300 秒
 #   review: true                       # 首次文件变更后独立复核一次
 #   repair_once: true                  # 仅可信项目的并行任务，在原预算内尝试一次返修
+#   local_action_choice: true          # 本机 llama.cpp 可在编辑任务中选择操作或直接说明阻碍
 # session_persist: true                # 会话 JSONL 存档与 /resume（默认开）
 # enable_subagent_background: true     # false 时 Fork/后台子 Agent 调用报错（默认开）
 # model_tiers:                         # SubAgent 角色 model 档位映射
