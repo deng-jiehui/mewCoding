@@ -116,6 +116,27 @@ def _style_clauses(sentence: str) -> Iterator[str | None]:
             yield clause
 
 
+# 不把自由文本写入提示。格式只控制助手汇报，不能更改代码和下游接口。
+_PRESENTATION = {
+    "表格": (
+        "最终答复请用 Markdown 表格汇报。按本次任务选择表头，"
+        "下一行写列分隔符（如 | --- | --- |），再逐行填写实际结果。"
+    ),
+    "分点": "最终答复请分点汇报，每项以「- 」开头，每点只写一件事。",
+    "段落": "最终答复请用连贯的自然段汇报，每段集中说明一个主题。",
+}
+_EXACT_REPLY = re.compile(
+    r"(?:只|仅|只能|仅需|务必只)\s*(?:返回|输出|回复|回答|提供|给出|给我|展示)|"
+    r"直接给出(?:代码|命令|补丁|文件|路径|结果)|不要解释|不用解释|"
+    r"(?:用|以)\s*(?:json|ya?ml|csv|xml|diff|toml)\s*(?:格式)?(?:回答|回复|输出|返回)|"
+    r"\b(?:only\s+(?:output|return|say|reply|respond|provide|give)|"
+    r"(?:reply|return|answer|respond|output|give|provide)\s+(?:with\s+|in\s+)?"
+    r"(?:(?:valid|raw|plain|strict)\s+)?(?:only|json|ya?ml|csv|xml|toml|diff)|"
+    r"no explanation)\b",
+    re.IGNORECASE,
+)
+
+
 _FORGET = {
     "delegation": "协同|分工|并行|委派|多智能体",
     "language": "语言",
@@ -349,12 +370,17 @@ class Preferences(BaseModel):
         values = prefs.effective(scope or scenario(text))
         # 分工由调度器执行，避免当轮明确要求并行时与提示冲突。
         values.pop("delegation", None)
-        overrides = {
-            key
-            for sentence in _SENTENCE.split(text)
-            for clause in _style_clauses(sentence)
-            if clause is not None
-            for key in _matches(clause)
-        }
-        active = [v for k, v in values.items() if k not in overrides]
-        return ("用户习惯（本次明确要求优先）：" + "、".join(active)) if active else ""
+        for sentence in _SENTENCE.split(text):
+            for clause in _style_clauses(sentence):
+                if clause is None:
+                    continue
+                for key in _matches(clause):
+                    values.pop(key, None)
+                if _EXACT_REPLY.search(clause):
+                    for key in ("format", "length", "order", "location", "review"):
+                        values.pop(key, None)
+        if not values:
+            return ""
+        layout = _PRESENTATION.get(values.get("format", ""))
+        hint = "用户习惯（本次明确要求优先）：" + "、".join(values.values())
+        return f"{hint}。{layout}" if layout else hint
