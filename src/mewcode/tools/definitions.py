@@ -98,6 +98,8 @@ def guard_python(source: str, *, original: bytes | None = None) -> None:
         kind = "缩进" if isinstance(error, IndentationError) else "语法"
         detail = "检查函数头末尾的冒号、换行和函数体缩进，括号应成对闭合。"
         # 解析器的原始报错可能包含源码或标识符，只返回固定类别和数字。
+        if "forgot a comma" in error.msg:
+            detail = "可能漏了逗号。核对相邻两项的分隔符，尤其是替换行的末尾。"
         for opener, name in [("(", "圆括号"), ("[", "方括号"), ("{", "花括号")]:
             if error.msg == f"'{opener}' was never closed":
                 detail = f"该处左{name}未闭合。核对后续行对应的右{name}，可把复杂表达式拆成局部变量。"

@@ -26,6 +26,11 @@ _CHANGE_CLAIM = re.compile(
     r"(?:修改|更改|改动|调整|更新|修复|重构|写入|创建|新增|替换|删除|实现并验证)"
     r"|(?:代码|文件|配置|实现)已(?:经)?按(?:要求|约定|需求)(?:完成)?(?:修改|更新|修复|调整)"
     r"|(?:修改|修复|编辑|写入)完毕|已完成的修改|已(?:经)?(?:完整|成功)实现"
+    r"|(?:^|[\s，,。])现(?:已)?(?:修改|更新|调整|替换)为"
+    r"|已(?:经)?将[^。！？\n，,]{1,90}?(?:改为|改成|修改为|调整为|替换为|更新为)"
+    r"|(?:变更|修改|改动)已(?:经)?(?:保存|生效)(?=$|[\s，,、。！|*_])"
+    r"|(?:验证|检查|测试)结果\s*[:：]\s*(?:修改|变更)生效(?=$|[\s，,、。！|*_])"
+    r"|\bchanges? (?:(?:has|have) been )?saved\b(?!\s+(?:before|previously|last|yesterday))"
     r"|任务已(?:完整|全部)完成|我(?:们)?已(?:经)?实现了)"
     r"|\b(?:(?:I|we)(?:'ve| have)?|(?:has|have) been)\s+(?:successfully\s+)?"
     r"(?:updated|modified|fixed|edited|rewritten|changed|created|deleted|implemented)\b",
@@ -151,7 +156,7 @@ def _claims(text: str, patterns) -> bool:
             for pattern in patterns:
                 claim = pattern.search(sentence)
                 if claim and not re.search(
-                    r"不|未|无法|无需|避免|原本|原先|用户|此前|之前|上次|如果|假设|"
+                    r"不|未(?!受影响[，,])|无法|无需|避免|原本|原先|用户|此前|之前|上次|如果|假设|"
                     r"是否|假如|例如|示例|确认后|请确认|建议|假装|声称|已有|已存在|^引用|"
                     r"确保|预期|期望|等待|需要|应当|直到|要求|目标|仅当|待验证|"
                     r"\b(?:not|never|previously|already|if|example|before|unless|expect)\b",

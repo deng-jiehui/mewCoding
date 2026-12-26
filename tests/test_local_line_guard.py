@@ -191,3 +191,14 @@ async def test_do_not_apply_overwrite_guard_outside_local_verified_edits(
 ):
     _, data, (change,) = await run_edit(tmp_path, method="overwrite", **options)
     assert not change.is_error and b"private_marker" in data
+
+
+def test_preflight_explains_lost_separator_without_showing_file_contents():
+    from mewcode.tools.definitions import guard_python
+
+    old = b"options = {\n    'token_name': 1,\n    'setting': 2,\n}\n"
+    missing = old.decode().replace("1,", "10")
+    with pytest.raises(ValueError) as failure:
+        guard_python(missing, original=old)
+    assert "逗号" in str(failure.value)
+    assert "token_name" not in str(failure.value)
