@@ -8,6 +8,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 from mewcode.evolution.adaptation import LocalLearning
 
 
@@ -80,7 +82,8 @@ class _FixtureModel(BaseHTTPRequestHandler):
         return {"content": "Ready."}
 
 
-def test_verified_cli_across_processes(tmp_path):
+@pytest.mark.parametrize("connected", [False, True])
+def test_verified_cli_across_processes(tmp_path, connected):
     project = tmp_path / "repo"
     project.mkdir()
     home = tmp_path / "account"
@@ -89,7 +92,8 @@ def test_verified_cli_across_processes(tmp_path):
     (config / "trusted-workspaces.yaml").write_text(
         json.dumps({"workspaces": [str(project.resolve())]}), encoding="utf-8"
     )
-    (project / "client.py").write_text("from api import VALUE\n", encoding="utf-8")
+    client = "from api import VALUE\n" if connected else "DEFAULT = 1\n"
+    (project / "client.py").write_text(client, encoding="utf-8")
     (project / "api.py").write_text("VALUE = 0\n", encoding="utf-8")
     # 仅测试子进程运行固定的临时脚本，避免要求宿主安装系统级沙箱。
     env = {
@@ -166,7 +170,8 @@ def test_verified_cli_across_processes(tmp_path):
                 assert events[-1]["reason"] == (
                     "completed" if index < 5 else "verification_failed"
                 )
-                assert len(server.workers) == 3
+                # 相互独立的模块仍需两次调查和一次复核。短依赖链仅在失败后复核。
+                assert len(server.workers) == (int(index >= 4) if connected else 3)
                 assert all(
                     names <= {"read_file", "find_files", "search_code"}
                     for names in server.workers

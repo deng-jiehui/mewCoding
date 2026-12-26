@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from mewcode import delegation
@@ -24,6 +24,7 @@ from mewcode.providers.base import (
     ToolSpec,
 )
 from mewcode.providers.factory import create_provider
+from mewcode.subagent.dependencies import connected_unit, small_modules
 from mewcode.subagent.model import AgentRole
 from mewcode.subagent.runner import RunnerDeps, launch_role, run_once
 from mewcode.tools import ToolContext, ToolRegistry, ToolResult
@@ -350,6 +351,8 @@ class Collaboration:
         self.repaired = False
         self.tasks = ()
         self.inputs: dict[str, dict | None] = {}
+        self.probed: dict[str, dict | None] = {}
+        self.deferred_review = False
 
     def remaining_requests(self) -> int | None:
         """有限额的提供方公开剩余请求数。普通后端沿用主循环的轮次限制。"""
@@ -440,6 +443,37 @@ class Collaboration:
                     if previous.get(key) is not span:
                         ctx.read_spans.pop(key)
 
+    async def _compact_unit(self, decision: Decision) -> bool:
+        paths = decision.tasks
+        if (
+            not decision.preload
+            or decision.explicit
+            or self.work_mode != "edit"
+            or self.ctx.allow_read_only
+            or "read_file" not in self.names
+            or type(self.registry.get("read_file")) is not ReadFileTool
+            or not small_modules(paths, self.prompt)
+        ):
+            return False
+        if self.inputs:
+            return connected_unit(paths, self.inputs)
+        # 这些文件原本由各调查者逐一预读。复用权限与钩子，主任务不继承行号凭证。
+        reader = _Readers(self.registry, {"read_file"})
+        reader.excerpt_limit = len(paths)
+        ctx = replace(self.ctx, allow_read_only=True, read_spans={})
+        try:
+            async with asyncio.timeout(self.options.timeout_seconds):
+                for path in paths:
+                    args = {"path": path, "limit": 60}
+                    self.probed[path] = None
+                    await reader.execute(ctx, "read_file", args)
+        except Exception:  # noqa: BLE001
+            # 辅助调查中断不能阻止主任务。已尝试的读取不重发，也不放宽原权限。
+            return False
+        for snippet in reader.snippets:
+            self.probed[snippet["path"]] = snippet
+        return connected_unit(paths, self.probed)
+
     async def plan(
         self,
         provider: Provider,
@@ -476,6 +510,11 @@ class Collaboration:
             6 if decision.mode == "assess" else 5
         ):
             self.report.reason = "请求预算不足，优先保留主任务和验证"
+            self.report.block_delegation = True
+            return self.report
+        if await self._compact_unit(decision):
+            self.deferred_review = True
+            self.report.reason = "短模块共享同一依赖入口，先由主任务处理"
             self.report.block_delegation = True
             return self.report
         tasks = await self._assess() if decision.mode == "assess" else decision.tasks
@@ -577,9 +616,15 @@ class Collaboration:
         count = await readers.seed(
             handle.ctx,
             paths,
-            None if role == "review" else self.inputs,
+            None if role == "review" else (self.inputs or self.probed),
             offsets=offsets,
         )
+
+        if role != "review" and self.probed:
+            # 这部分读取从原调查者移到调度阶段，仍占用同一份读取额度。
+            reused = sum(path in self.probed for path in paths[:3])
+            count += reused
+            readers.remaining -= reused
 
         if role == "review" and count:
             # 变更预读占满三个片段时也要保留复核者补查的证据，主任务仍只接收三段。
@@ -771,7 +816,11 @@ class Collaboration:
             )
 
     def needs_review(
-        self, *, checkpoint: bool = False, has_verification: bool = False
+        self,
+        *,
+        checkpoint: bool = False,
+        has_verification: bool = False,
+        failed: bool = False,
     ) -> bool:
         # 显式文件齐备再复核。未知范围且有可信验收时，第一笔可能只是导入语句。
         if not checkpoint and self.work_mode == "edit":
@@ -782,8 +831,7 @@ class Collaboration:
                 return False
         remaining = self.remaining_requests()
         return bool(
-            self.tasks
-            and len(self.tasks) >= 2
+            (len(self.tasks) >= 2 or (self.deferred_review and failed))
             and (remaining is None or remaining >= 3)
             and self.options.review
             and not self.reviewed
@@ -799,6 +847,9 @@ class Collaboration:
 
     async def review(self):
         self.reviewed = True
+        if self.deferred_review:
+            self.report.mode = "review"
+            self.report.reason = "短模块变更检查失败，追加一次独立复核"
         paths = self._changed_paths()
         await self._collect(
             {

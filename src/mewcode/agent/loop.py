@@ -434,6 +434,10 @@ class AgentLoop:
                         and not self._team.repairing and n + 2 <= self.max_iterations
                         and (capacity is None or capacity >= 2)
                     ):
+                        if self._team.needs_review(checkpoint=True, failed=True):
+                            yield CoordinationOut("验收失败，独立复核实际修改")
+                            await self._team.review()
+                            yield CoordinationOut(self._team.summary())
                         self._team.verification_feedback()
                         yield CoordinationOut("验证未通过，反馈给主智能体修复一次")
                         continue
@@ -516,6 +520,7 @@ class AgentLoop:
                 and n < self.max_iterations
                 and self._team.needs_review(
                     checkpoint=progress.command_succeeded or progress.command_failed,
+                    failed=progress.command_failed,
                     has_verification=bool(
                         self._verification_commands and self._verification_trusted
                     ),
