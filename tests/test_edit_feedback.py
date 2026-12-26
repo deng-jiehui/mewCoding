@@ -72,3 +72,75 @@ async def test_non_python_and_oversized_files_do_not_enter_checker(tmp_path):
     assert not feedback(
         tmp_path / "private.py", "print(private_unknown)", b"print(1)", "1"
     )
+
+
+@pytest.mark.parametrize(
+    "args",
+    ["self, flag=None", "self, *args, flag=None", "self, first, /, flag=None"],
+)
+def test_optional_initializer_feedback_only_names_new_member(tmp_path, args):
+    from mewcode.tools.diagnostics import feedback
+
+    original = (
+        f"class PrivateType:\n    def __init__({args}):\n"
+        "        if flag is not None:\n            self.unseen_field = flag\n"
+    )
+    inserted = "        if flag is not None:\n            self.enabled = flag\n"
+    note = feedback(
+        tmp_path / "item.py", original + inserted, original.encode(), inserted
+    )
+    assert "self.enabled" in note and "默认" in note and "可能" in note
+    assert "PrivateType" not in note and "unseen_field" not in note
+    assert "flag" not in note
+    assert not feedback(
+        tmp_path / "item.py", original + inserted, original.encode(), "# unrelated"
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix,default,extra,body",
+    [
+        ("class Item:", "    flag = None\n", "", ""),
+        ("class Item:", "", "        self.flag = False\n", ""),
+        ("class Item:", "", "", "        else:\n            self.flag = False\n"),
+        ("class Item:", "", "", "        self.flag = None\n"),
+        ("class Item(Parent):", "", "", ""),
+        ("class Item:", "    def __getattr__(self, name): return None\n", "", ""),
+        ("class Item:", "", "", "        setattr(self, 'flag', False)\n"),
+    ],
+)
+def test_optional_attribute_with_default_or_dynamic_provider_is_not_reported(
+    tmp_path, prefix, default, extra, body
+):
+    from mewcode.tools.diagnostics import feedback
+
+    source = (
+        prefix
+        + "\n"
+        + default
+        + "    def __init__(self, flag=None):\n"
+        + extra
+        + "        if flag is not None:\n            self.flag = flag\n"
+        + body
+    )
+    assert "self.flag" not in feedback(tmp_path / "item.py", source, b"", source)
+
+
+def test_only_warn_for_new_explicit_optional_assignment(tmp_path):
+    from mewcode.tools.diagnostics import feedback
+
+    source = (
+        "class Job:\n    def __init__(self, flag=None):\n"
+        "        if flag is not None:\n            self.enabled = flag\n"
+    )
+    note = feedback(tmp_path / "m.py", source + "\n", source.encode(), source)
+    assert not note
+    for alternative in (
+        source.replace("flag=None", "flag"),
+        source.replace("flag=None", "flag=True"),
+        source.replace("flag is not None", "ready"),
+        source.replace("self.enabled = flag", "self.enabled = 3"),
+    ):
+        assert "self.enabled" not in feedback(
+            tmp_path / "m.py", alternative, b"", alternative
+        )

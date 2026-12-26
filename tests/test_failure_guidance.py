@@ -143,3 +143,20 @@ def test_large_or_ambiguous_output_does_not_supply_an_instruction():
     assert not failure_hint('expected {"a":"b"} but no actual result')
     assert not failure_hint('expected {"a":1} actual {"a":2}')
     assert not failure_hint('expectation: {"a":1} actual {"b":1}')
+
+
+def test_missing_object_attribute_hint_does_not_repeat_untrusted_details():
+    from mewcode.tools.diagnostics import failure_hint
+
+    message = (
+        "AttributeError: 'PrivateWidget' object has no attribute 'internal_reference'"
+    )
+    hint = failure_hint(message)
+    assert "属性" in hint and "初始化" in hint and "默认" in hint
+    assert "PrivateWidget" not in hint and "internal_reference" not in hint
+    assert "初始化" not in failure_hint(
+        "AttributeError: module 'lib' has no attribute 'missing'"
+    )
+    assert "空值" in failure_hint(
+        "AttributeError: 'NoneType' object has no attribute 'x'"
+    )

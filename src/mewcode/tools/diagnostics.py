@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import builtins
 import json
 import re
@@ -44,6 +45,109 @@ def _free_names(source: str) -> set[str]:
     return used - defined
 
 
+def _optional_assignments(init: ast.FunctionDef) -> set[str]:
+    """仅识别默认值为 None 的同名参数直接赋值，不推断复杂控制流。"""
+    args = init.args
+    positional = args.posonlyargs + args.args
+    if not positional or positional[0].arg != "self" or init.decorator_list:
+        return set()
+    arg_pairs = zip(positional[len(positional) - len(args.defaults) :], args.defaults)
+    optional = {
+        param.arg
+        for param, default in [*arg_pairs, *zip(args.kwonlyargs, args.kw_defaults)]
+        if isinstance(default, ast.Constant) and default.value is None
+    }
+    if not optional:
+        return set()
+    always, guarded = set(), set()
+    for stmt in init.body:
+        match stmt:
+            case ast.Assign(
+                targets=[ast.Attribute(value=ast.Name(id="self"), attr=field)]
+            ):
+                always.add(field)
+            case ast.AnnAssign(
+                target=ast.Attribute(value=ast.Name(id="self"), attr=field),
+                value=assigned,
+            ) if assigned is not None:
+                always.add(field)
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=param),
+                    ops=[ast.IsNot()],
+                    comparators=[ast.Constant(value=None)],
+                ),
+                orelse=[],
+            ) if param in optional:
+                for item in stmt.body:
+                    match item:
+                        case ast.Assign(
+                            targets=[
+                                ast.Attribute(value=ast.Name(id="self"), attr=field)
+                            ],
+                            value=ast.Name(id=value),
+                        ) if value == param:
+                            guarded.add(field)
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Name(id="setattr"),
+                    args=[ast.Name(id="self"), ast.Constant(value=field), _],
+                )
+            ):
+                always.add(field)
+    return guarded - always
+
+
+def _conditional_members(source: str) -> set[tuple[str, str]]:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        tree = ast.parse(source)
+    result = set()
+    for cls in tree.body:
+        if (
+            not isinstance(cls, ast.ClassDef)
+            or cls.bases
+            or cls.keywords
+            or cls.decorator_list
+        ):
+            continue
+        methods = {f.name: f for f in cls.body if isinstance(f, ast.FunctionDef)}
+        if (
+            "__init__" not in methods
+            or {"__getattr__", "__getattribute__"} & methods.keys()
+        ):
+            continue
+        defined = set(methods)
+        for stmt in cls.body:
+            if isinstance(stmt, ast.Assign):
+                defined.update(t.id for t in stmt.targets if isinstance(t, ast.Name))
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                defined.add(stmt.target.id)
+        for member in _optional_assignments(methods["__init__"]) - defined:
+            result.add((cls.name, member))
+    return result
+
+
+def _optional_hint(text: str, before: bytes | None, inserted: str) -> str:
+    if "is not None" not in text:
+        return ""
+    edited = set(re.findall(r"\bself\.([a-zA-Z_]\w{0,63})\b", inserted))
+    if not edited or (before and len(before) > _MAX_CHARS):
+        return ""
+    members = _conditional_members(text)
+    if members and before:
+        members -= _conditional_members(before.decode("utf-8"))
+    affected = sorted({f"self.{name}" for _, name in members if name in edited})
+    if not affected:
+        return ""
+    return (
+        "\n静态检查提示："
+        + "、".join(affected[:3])
+        + " 只在参数非空时初始化，默认调用可能缺少属性。"
+        "核对省略参数、显式传空值以及旧调用方是否能正常访问。"
+    )
+
+
 def feedback(path: Path, text: str, before: bytes | None, inserted: str) -> str:
     if path.suffix != ".py" or len(text) > _MAX_CHARS:
         return ""
@@ -63,6 +167,7 @@ def feedback(path: Path, text: str, before: bytes | None, inserted: str) -> str:
                 + "、".join(sorted(names)[:4])
                 + "）。核对参数、导入及调用方，其他函数的局部变量不会自动传入。"
             )
+        return _optional_hint(text, before, inserted)
     except (
         SyntaxError,
         ValueError,
@@ -73,7 +178,6 @@ def feedback(path: Path, text: str, before: bytes | None, inserted: str) -> str:
     ):
         # 提示不能改变已成功提交的工具状态。
         return ""
-    return ""
 
 
 _FRAME = re.compile(
@@ -197,6 +301,12 @@ _FAILURES = (
         "遇到空值。检查返回值、未命中及提前退出的分支。",
     ),
     (
+        re.compile(
+            r"""AttributeError: ['"][^'"]{1,100}['"] object has no attribute """
+        ),
+        "对象缺少属性。核对默认构造和各分支的初始化、字段命名与读取位置，保留已有调用方式。",
+    ),
+    (
         re.compile(r"(?:SyntaxError|IndentationError|TabError):"),
         "存在语法或缩进问题。重读报错行及前后文，先恢复可解析状态。",
     ),
@@ -210,8 +320,9 @@ def failure_hint(log: str) -> str:
     for line in reversed(lines[-200:]):
         line = line.lstrip()
         for pattern, message in _FAILURES:
-            if pattern.match(line) and message not in found:
-                found.append(message)
+            if pattern.match(line):
+                if message not in found:
+                    found.append(message)
                 break
         if len(found) == 2:
             break
