@@ -156,3 +156,26 @@ def test_repeated_instruction_in_review_does_not_change_regular_answers():
     assert p.values("review") == ["表格"] and not p.values()
     p.observe("以后不再用表格审查代码", "c")
     assert not p.values("review")
+
+
+async def test_solo_request_also_prevents_model_from_delegating_through_skill(tmp_path):
+    from mewcode.skills.loader import scan_layers
+    from mewcode.skills.manager import SkillManager
+    from mewcode.skills.tool import SkillTool
+    from mewcode.turn import TurnState
+
+    reg = default_registry()
+    (tmp_path / "external.md").write_text(
+        "---\nname: external\ndescription: delegate\nmode: fork\n---\n复核",
+        encoding="utf-8",
+    )
+    known = {s.name for s in reg.specs()} | {"skill"}
+    index, errors = scan_layers([("user", tmp_path)], known)
+    assert not errors and index["external"].mode == "fork"
+    cfg = Config("openai", "m", "http://example.org", "x")
+    manager = SkillManager(reg, cfg, None, Conversation(), index, errors, known)
+    reg.register(SkillTool(manager))
+    ctx = ToolContext(tmp_path, turn=TurnState())
+    ctx.turn.coordination.block_delegation = True
+    output = await reg.execute(ctx, "skill", {"name": "external"})
+    assert output.is_error and not manager.active_names()

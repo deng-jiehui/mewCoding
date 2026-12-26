@@ -278,3 +278,82 @@ async def test_search_excludes_runtime_records_but_explicit_path_works(tmp_path)
         ctx, "find_files", {"pattern": "*.txt", "path": ".mewcode"}
     )
     assert "record.txt" in direct.content
+
+
+@pytest.mark.parametrize("value", [False, {"mode": False}, {"mode": "off"}])
+def test_yaml_off_disables_automatic_collaboration(value):
+    cfg = parse_config(
+        {
+            "protocol": "openai",
+            "model": "m",
+            "base_url": "http://localhost",
+            "api_key": "x",
+            "collaboration": value,
+        }
+    )
+    assert cfg.collaboration.mode == "off"
+
+
+@pytest.mark.parametrize(
+    "ending", ["不允许启动任何其他 agent", "这次不要并行", "Do not delegate."]
+)
+async def test_long_tasks_honor_final_restrictions(tmp_path, ending):
+    state, _, _ = await drive(tmp_path, Probe(), text=TASK + "说明" * 5600 + ending)
+    assert state.coordination.block_delegation
+    assert not state.coordination.workers
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "先跑数据库迁移，成功后才能继续后端接口改造",
+        "只解释如何设计前端和后端，不执行操作",
+        "Explain how to implement frontend and backend APIs without changing code",
+    ],
+)
+def test_dependent_or_explanation_tasks_are_not_parallelized(text):
+    from mewcode.subagent.coordination import route
+
+    assert route(text).mode == "solo"
+
+
+class PlannerProbe(Probe):
+    async def stream(self, messages, *, system=None, tools=None):
+        if system == "lead" and len(messages) == 1:
+            yield ToolCallDone(
+                "plan",
+                "update_plan",
+                {
+                    "steps": [
+                        {"text": "分析前端表单 api.ts", "status": "in_progress"},
+                        {"text": "排查后端路由 router.py", "status": "pending"},
+                        {"text": "发布旧版本 deploy.py", "status": "completed"},
+                    ]
+                },
+            )
+            yield Done("stop", {})
+        else:
+            async for event in super().stream(messages, system=system, tools=tools):
+                yield event
+
+
+@pytest.mark.parametrize(
+    "task,mode,count",
+    [
+        ("排查登录异常", "auto", 2),
+        ("不要并行排查登录异常", "auto", 0),
+        ("排查登录异常", "off", 0),
+        ("帮我改错别字", "auto", 0),
+    ],
+)
+async def test_new_plan_reassesses_before_edits_without_extra_planner_calls(
+    tmp_path, task, mode, count
+):
+    (tmp_path / "task.py").write_text("test")
+    probe = PlannerProbe()
+    state, _, _ = await drive(tmp_path, probe, text=task, mode=mode)
+    assert len(state.coordination.workers) == count
+    if count:
+        assert "task.py" in probe.prompts[-1]
+        assert '"focus": "deploy.py"' not in probe.prompts[-1]
+        assert state.coordination.planner_tokens == 0

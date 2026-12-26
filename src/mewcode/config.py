@@ -124,6 +124,15 @@ def _parse_web_search(raw: object) -> WebSearchConfig | None:
     return WebSearchConfig(provider, key)
 
 
+def _collaboration(raw: object) -> CollaborationConfig:
+    # YAML 1.1 会把未加引号的 off 解成 False。
+    if raw is False:
+        return CollaborationConfig(mode="off")
+    if isinstance(raw, dict) and raw.get("mode") is False:
+        raw = {**raw, "mode": "off"}
+    return CollaborationConfig.model_validate(raw)
+
+
 def _verification_commands(value: object) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -184,7 +193,7 @@ def parse_config(raw: dict) -> Config:
             worktrees=raw.get("worktrees") or {},
             web_search=_parse_web_search(raw.get("web_search")),
             adaptive_learning=_opt_bool(raw, "adaptive_learning", True),
-            collaboration=CollaborationConfig.model_validate(raw.get("collaboration", {})),
+            collaboration=_collaboration(raw.get("collaboration", {})),
             verification_commands=_verification_commands(raw.get("verification_commands")),
         )
     except (TypeError, ValueError) as e:

@@ -28,10 +28,10 @@ from mewcode.turn import CoordinationReport, WorkerReport
 
 _READERS = {"read_file", "find_files", "search_code"}
 _NO_TEAM = re.compile(
-    r"不要.{0,8}(?:并行|委派|智能体|代理|agent)|(?:禁止|不用|别用|无需).{0,8}"
+    r"(?:不要|不允许|不准|不得).{0,12}(?:并行|委派|智能体|代理|agent)|(?:禁止|不用|别用|无需).{0,8}"
     r"(?:并行|委派|智能体|代理|agent)|单(?:个)?(?:智能体|agent)|独自完成|"
     r"\b(?:no|without|do not use|don't use)\s+(?:any\s+)?(?:sub[- ]?agents?|"
-    r"delegation|parallelism)|\bsingle[- ]agent\b",
+    r"delegation|parallelism)|\bsingle[- ]agent\b|(?<![a-z])(?:do not|don't|never) delegate\b",
     re.IGNORECASE,
 )
 _REQUEST = re.compile(
@@ -72,6 +72,7 @@ class Decision:
     reason: str
     tasks: tuple[str, ...] = ()
     block: bool = False
+    reconsider: bool = False
 
 
 def route(text: str) -> Decision:
@@ -82,6 +83,13 @@ def route(text: str) -> Decision:
         return Decision("solo", "要求单独或分步执行", block=True)
     if _REQUEST.search(text):
         return Decision("parallel", "显式分工", _GENERIC)
+    if re.search(
+        r"(?:成功|完成|通过|确认)后才|根据上一步|依赖上一步|only (?:then|after)|"
+        r"只(?:需要?)?(?:解释|说明|讲解)|不执行操作|without changing code",
+        text,
+        re.IGNORECASE,
+    ):
+        return Decision("solo", "串行依赖或讲解", block=True)
     if not _ACTION.search(text) or re.search(
         r"错别字|拼写|typo\b|仅改一行", text, re.IGNORECASE
     ):
@@ -104,7 +112,7 @@ def route(text: str) -> Decision:
         )
     ):
         return Decision("assess", "评估调查方向")
-    return Decision("solo", "单点任务")
+    return Decision("solo", "单点任务", reconsider=True)
 
 
 class _Readers(ToolRegistry):
@@ -133,7 +141,13 @@ class Collaboration:
     def __init__(self, config: Config, prompt: str):
         self.config = config
         self.options = config.collaboration
-        self.prompt = prompt[:8000]
+        self.decision = route(prompt)
+        self.prompt = (
+            prompt
+            if len(prompt) <= 8000
+            else prompt[:6000] + "\n[中段省略]\n" + prompt[-2000:]
+        )
+        self.reconsider = False
         self.feedback = ""
         self.reviewed = False
         self.repairing = False
@@ -191,22 +205,47 @@ class Collaboration:
             and registry.is_read_only(t.name)
             and (ctx.allowed_tools is None or t.name in ctx.allowed_tools)
         }
-        decision = route(self.prompt)
+        decision = self.decision
         self.report.block_delegation = decision.block
         if self.options.mode == "off" or not self.names or ctx.subagent_kind:
             self.report.reason = "自动分工关闭或无可用读取权限"
             return self.report
         tasks = await self._assess() if decision.mode == "assess" else decision.tasks
-        # 超出并发配额时分组，保留所有调查方向。
+        self.reconsider = decision.reconsider
+        self._assign(tasks, decision.reason)
+        return self.report
+
+    def _assign(self, tasks: tuple[str, ...], reason: str) -> None:
+        # 超出并发配额时分组，限制各调查方向的输入长度。
         self.tasks = tuple(
             "、".join(tasks[i :: self.options.workers])[:400]
             for i in range(min(len(tasks), self.options.workers))
         )
-        self.report.reason = decision.reason
+        self.report.reason = reason
         if len(self.tasks) >= 2:
             self.report.mode = "parallel"
             self.report.block_delegation = True
-        return self.report
+
+    def revisit_plan(self) -> bool:
+        """初始任务很短时，只在主线程给出多项未完成的计划后重评一次。"""
+        turn = self.ctx.turn
+        if not self.reconsider or not turn.plan_updated or turn.changed_workspaces():
+            return False
+        if (
+            self.ctx.allowed_tools is not None
+            and not self.names & self.ctx.allowed_tools
+        ):
+            return False
+        steps = [item.text for item in turn.plan if item.status != "completed"]
+        if len(steps) < 2:
+            return False
+        self.reconsider = False
+        decision = route("检查以下计划：" + "，".join(steps))
+        # 模型写出的计划不能把“请委派”变成用户显式请求。
+        if decision.mode != "parallel" or decision.tasks == _GENERIC:
+            return False
+        self._assign(decision.tasks, "计划中发现多个调查方向")
+        return self.report.mode == "parallel"
 
     async def _worker(self, role: str, focus: str):
         ctx = self.ctx

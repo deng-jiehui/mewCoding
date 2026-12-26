@@ -33,7 +33,8 @@ class SkillTool(Tool):
     async def run(
         self, ctx: ToolContext, name: str, args: str = ""
     ) -> ToolResult:
-        skill, msg = await self._manager.activate(name, args)
+        allow_fork = not (ctx.turn and ctx.turn.coordination.block_delegation)
+        skill, msg = await self._manager.activate(name, args, allow_fork=allow_fork)
         if skill is None:
             return ToolResult(msg, is_error=True)
         if skill.stub.mode == "fork":

@@ -183,9 +183,10 @@ class AgentLoop:
                     stream = self._provider.stream(msgs, system=system, tools=tools)
                     async with aclosing(stream):
                         async for ev in stream:
-                            if out := collector.feed(ev):
-                                if not hold or not isinstance(out, TextOut):
-                                    yield out
+                            if (out := collector.feed(ev)) and (
+                                not hold or not isinstance(out, TextOut)
+                            ):
+                                yield out
                     break
                 except ProviderError as e:
                     if (
@@ -282,6 +283,8 @@ class AgentLoop:
                     yield out
                     if isinstance(out, ToolCallEnd):
                         results[out.id] = out.result
+                        if self._team and out.name in {"agent", "send_message"}:
+                            self._team.reconsider = False
                         if self._team and self._team.repairing and not out.result.is_error:
                             tool = self._reg.get(out.name)
                             if out.name in {"write_file", "edit_file"} or (tool and tool.may_change_workspace):
@@ -313,6 +316,12 @@ class AgentLoop:
             if interrupted:
                 yield AgentDone("cancelled")
                 return
+
+            if self._team and n < self.max_iterations and self._team.revisit_plan():
+                tools = [t for t in tools if t.name not in {"agent", "send_message"}]
+                yield CoordinationOut(f"并行调查 · {turn.coordination.reason}")
+                await self._team.investigate()
+                yield CoordinationOut(self._team.summary())
 
             if self._team and n < self.max_iterations and self._team.needs_review():
                 yield CoordinationOut("独立复核本批文件变更")

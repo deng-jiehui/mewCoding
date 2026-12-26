@@ -48,7 +48,7 @@ class SkillManager:
     # ---- 激活 ----
 
     async def activate(
-        self, name: str, args: str = ""
+        self, name: str, args: str = "", *, allow_fork: bool = True
     ) -> tuple[Skill | None, str]:
         """stage2 加载 + 专属工具注册 + 记 active。返回 (skill, 消息)。"""
         name = name.strip().lower()
@@ -70,6 +70,9 @@ class SkillManager:
             except (SkillParseError, OSError) as e:
                 return None, f"skill {name} 重新解析失败: {e}"
             self.index[name] = stub
+
+        if stub.mode == "fork" and not allow_fork:
+            return None, "本轮已限制额外委派，不能激活独立执行的技能"
 
         try:
             skill = load_body(stub)
