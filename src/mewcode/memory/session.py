@@ -163,6 +163,7 @@ class SessionStore:
     def save_turn(self, turn: TurnState) -> None:
         if not self.session_id or not (
             turn.changes or turn.omitted or turn.plan or turn.plan_updated or turn.verification
+            or turn.coordination.workers
         ):
             return
         directory = self._turn_dir / self.session_id

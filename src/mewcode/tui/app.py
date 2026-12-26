@@ -20,6 +20,7 @@ from rich.console import Console
 from mewcode.agent.events import (
     AgentDone,
     AgentError,
+    CoordinationOut,
     Compacted,
     RoundStart,
     TextOut,
@@ -54,6 +55,7 @@ from mewcode.providers.base import Provider, TextDelta, ThinkingDelta
 from mewcode.skills import scan_layers
 from mewcode.skills.manager import SkillManager
 from mewcode.skills.tool import SkillTool
+from mewcode.subagent.coordination import Collaboration
 from mewcode.subagent.manager import BackgroundManager
 from mewcode.subagent.model import scan as scan_agent_roles
 from mewcode.subagent.runner import RunnerDeps, launch_fork
@@ -544,6 +546,7 @@ async def run_repl(
             compactor=env.compactor,  # /clear 会重建，每次从 env 取
             verification_commands=config.verification_commands,
             verification_trusted=trusted,
+            collaboration=Collaboration(config, text) if turn is None else None,
         )
         modules = build_extra()
         if plan_text := ctx.turn.plan_text():
@@ -579,6 +582,8 @@ async def run_repl(
                         emit_line(f"  ✓ {r.content.count(chr(10)) + 1} 行", "dim")
                 elif isinstance(ev, UsageOut):
                     emit_line(f"  · {_usage_line(ev.usage)}", "dim")
+                elif isinstance(ev, CoordinationOut):
+                    emit_line(f"  · {ev.message}", "dim")
                 elif isinstance(ev, Compacted):
                     emit_line(f"  · 压缩[{ev.kind}]: {ev.detail}", "dim")
                 elif isinstance(ev, AgentError):

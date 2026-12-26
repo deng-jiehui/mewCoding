@@ -197,7 +197,7 @@ async def launch_role(
     system = build_system(
         cfg,
         extra_modules=extra,
-        env=build_env_block(wt, cfg) if wt is not None else None,
+        env=build_env_block(wt or deps.parent_ctx.cwd, cfg),
     )
     return SubAgentHandle(
         name=role.name, kind="role", conv=conv,

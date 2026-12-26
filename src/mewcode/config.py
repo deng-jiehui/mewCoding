@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field
 
 from mewcode.errors import ConfigError
 
@@ -26,6 +27,17 @@ _WEB_SEARCH_KEY_ENV = {"deepseek": "DEEPSEEK_API_KEY", "tavily": "TAVILY_API_KEY
 class WebSearchConfig:
     provider: Literal["deepseek", "tavily"]
     api_key: str = field(repr=False)
+
+
+class CollaborationConfig(BaseModel):
+    """单轮自动协同预算，显式后台任务仍由原管理器管理。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    mode: Literal["auto", "off"] = "auto"
+    workers: int = Field(default=3, ge=2, le=4)
+    max_rounds: int = Field(default=4, ge=1, le=8)
+    timeout_seconds: float = Field(default=60, ge=0.1, le=300)
+    review: bool = True
 
 
 @dataclass
@@ -51,6 +63,7 @@ class Config:
     worktrees: dict = field(default_factory=dict)
     web_search: WebSearchConfig | None = None
     verification_commands: tuple[str, ...] = ()
+    collaboration: CollaborationConfig = field(default_factory=CollaborationConfig)
 
 
 def find_config_path(cli_path: str | None) -> Path:
@@ -168,6 +181,7 @@ def parse_config(raw: dict) -> Config:
             },
             worktrees=raw.get("worktrees") or {},
             web_search=_parse_web_search(raw.get("web_search")),
+            collaboration=CollaborationConfig.model_validate(raw.get("collaboration", {})),
             verification_commands=_verification_commands(raw.get("verification_commands")),
         )
     except (TypeError, ValueError) as e:

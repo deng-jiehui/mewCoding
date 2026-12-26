@@ -5,6 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from mewcode.agent.events import AgentDone
+from mewcode.subagent.coordination import Collaboration
 from mewcode.agent.loop import AgentLoop
 from mewcode.turn import TurnState
 from mewcode.compaction import Compactor
@@ -34,6 +35,7 @@ async def run_once(config, provider, registry, permission, prompt, *, plan, allo
         compactor=Compactor(cwd, config.protocol, config.context_window, config.max_tokens),
         verification_commands=config.verification_commands,
         verification_trusted=trusted,
+        collaboration=Collaboration(config, prompt),
     )
     try:
         async for event in loop.run(

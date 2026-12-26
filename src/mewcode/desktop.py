@@ -13,7 +13,7 @@ from threading import Event
 import yaml
 
 from mewcode.agent.events import (
-    AgentDone, AgentError, Compacted, RoundStart, TextOut, ToolCallEnd, ToolCallStart, UsageOut,
+    AgentDone, AgentError, Compacted, CoordinationOut, RoundStart, TextOut, ToolCallEnd, ToolCallStart, UsageOut,
     VerificationOut,
 )
 from mewcode.agent.loop import AgentLoop
@@ -35,6 +35,7 @@ from mewcode.providers.base import Message, ReminderBlock, TextBlock, ToolResult
 from mewcode.skills.loader import scan_layers
 from mewcode.skills.manager import SkillManager
 from mewcode.skills.tool import SkillTool
+from mewcode.subagent.coordination import Collaboration
 from mewcode.subagent.manager import BackgroundManager
 from mewcode.subagent.model import scan as scan_agent_roles
 from mewcode.subagent.runner import RunnerDeps, launch_fork
@@ -295,6 +296,7 @@ async def serve(config: Config, warnings: list[str]) -> None:
                                                      HookReminder(enabled_hooks) if enabled_hooks else None]),
                              compactor=compactor,
                              verification_commands=config.verification_commands,
+                             collaboration=Collaboration(config, text),
                              verification_trusted=trusted)
             reply = []
             async for event in loop.run(conv, system=build_system(config, extra_modules=modules,
@@ -316,6 +318,8 @@ async def serve(config: Config, warnings: list[str]) -> None:
                     emit("tool-end", id=event.id, text=event.result.content, failed=event.result.is_error)
                 elif isinstance(event, UsageOut) and event.usage:
                     emit("usage", usage=event.usage)
+                elif isinstance(event, CoordinationOut):
+                    emit("notice", message=event.message)
                 elif isinstance(event, Compacted):
                     emit("compacted", action=event.kind, detail=event.detail)
                 elif isinstance(event, AgentError):

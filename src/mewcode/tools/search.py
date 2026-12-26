@@ -12,7 +12,7 @@ from mewcode.tools.base import Tool, ToolContext, ToolResult
 
 # 默认排除目录/模式（spec NFR-4）
 EXCLUDE_DIRS = {
-    ".git", "node_modules", ".venv", "venv", "__pycache__",
+    ".git", ".mewcode", "node_modules", ".venv", "venv", "__pycache__",
     "dist", "build", ".pytest_cache", ".mypy_cache", ".idea",
 }
 _MAX_RESULTS = 500       # find_files 返回条数上限

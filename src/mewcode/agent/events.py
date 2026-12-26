@@ -76,6 +76,11 @@ class AgentError:
 
 
 @dataclass(frozen=True)
+class CoordinationOut:
+    message: str
+
+
+@dataclass(frozen=True)
 class AgentDone:
     """循环终结；一定是 run() 产出的最后一个事件。"""
 
@@ -92,5 +97,6 @@ AgentEvent = Union[
     Compacted,
     AgentError,
     VerificationOut,
+    CoordinationOut,
     AgentDone,
 ]

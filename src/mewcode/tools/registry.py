@@ -79,6 +79,11 @@ class ToolRegistry:
         self, ctx: ToolContext, name: str, arguments: dict
     ) -> ToolResult:
         """统一执行入口：任何失败都包装成 ToolResult(is_error=True) 回灌给模型。"""
+        if (
+            name in {"agent", "send_message"} and ctx.turn
+            and ctx.turn.coordination.block_delegation
+        ):
+            return ToolResult("本轮已限制额外委派", is_error=True)
         tool = self.get(name)
         if tool is None:
             known = ", ".join(sorted(self._tools)) or "（无）"

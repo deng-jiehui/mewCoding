@@ -1,0 +1,280 @@
+"""自动协同的真实循环、任务边界和回流。"""
+
+import asyncio
+import json
+
+import pytest
+
+from mewcode.agent.events import AgentDone
+from mewcode.agent.loop import AgentLoop
+from mewcode.config import Config, parse_config
+from mewcode.conversation import Conversation
+from mewcode.errors import ConfigError, ProviderError
+from mewcode.permission.engine import PermissionEngine
+from mewcode.providers.base import Done, TextDelta, ToolCallDone
+from mewcode.tools import ToolContext, default_registry
+
+TASK = "重构前端的登录页面和后端 API，再补数据库迁移回归测试"
+
+
+def config(**changes):
+    return Config("openai", "fixture", "https://example.org", "dummy", **changes)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("把 README.md 的拼写改一下", "solo"),
+        ("简单解释前端和后端的区别", "solo"),
+        ("不要开启多智能体，重构前端、后端和数据库", "solo"),
+        ("Fix a typo in src/foo.py then update its test", "solo"),
+        ("先改接口，等我确认后再处理前端和数据库", "solo"),
+        ("Review auth.py and billing.py for regressions", "parallel"),
+        ("请几个子智能体并行排查偶发死锁", "parallel"),
+        (TASK, "parallel"),
+        ("排查项目中间歇出现的任务丢失，定位根因并设计回归用例和兼容方案", "assess"),
+    ],
+)
+def test_route(text, expected):
+    from mewcode.subagent.coordination import route
+
+    assert route(text).mode == expected
+
+
+def test_config_rejects_unbounded_delegation():
+    with pytest.raises(ConfigError):
+        parse_config(
+            {
+                "protocol": "openai",
+                "api_key": "x",
+                "model": "m",
+                "base_url": "http://localhost",
+                "collaboration": {"workers": 99},
+            }
+        )
+
+
+class Probe:
+    """模拟流式模型，工具调用、文件访问、会话及子循环均走真实实现。"""
+
+    def __init__(self, failure=False, hang=False, write=False):
+        self.failure = failure
+        self.hang = hang
+        self.write = write
+        self.prompts = []
+        self.busy = self.peak = 0
+        self.entered = asyncio.Event()
+        self.worker_tools = []
+
+    async def stream(self, messages, *, system=None, tools=None):
+        names = {t.name for t in tools}
+        if system == "lead" or "write_file" in names:
+            self.prompts.append(str(messages[-1].content))
+            if self.write and len(self.prompts) == 1:
+                yield ToolCallDone(
+                    "change", "write_file", {"path": "task.py", "content": "fixed"}
+                )
+            else:
+                yield TextDelta("汇总")
+        elif not tools:
+            yield TextDelta('{"tasks":["队列实现","重试逻辑"]}')
+        else:
+            self.worker_tools.append(names)
+            if len(messages) == 1:
+                self.busy += 1
+                self.peak = max(self.peak, self.busy)
+                self.entered.set()
+                try:
+                    if self.hang:
+                        await asyncio.Future()
+                    if self.failure and self.busy == 2:
+                        raise ProviderError("秘密错误详情")
+                    await asyncio.sleep(0.01)
+                    yield ToolCallDone("read", "read_file", {"path": "task.py"})
+                    yield ToolCallDone(
+                        "bad", "write_file", {"path": "wrong", "content": "!"}
+                    )
+                finally:
+                    self.busy -= 1
+            else:
+                yield TextDelta(
+                    "已检查 task.py:1" if "│" in str(messages[-1].content) else "无证据"
+                )
+        yield Done("stop", {"input_tokens": 7, "output_tokens": 3})
+
+
+async def drive(tmp_path, probe, text=TASK, ctx=None, **options):
+    from mewcode.subagent.coordination import Collaboration
+
+    cfg = parse_config(
+        {
+            "protocol": "openai",
+            "api_key": "x",
+            "model": "m",
+            "base_url": "http://localhost",
+            "collaboration": options,
+        }
+    )
+    ctx = ctx or ToolContext(tmp_path)
+    reg = default_registry()
+    conv = Conversation()
+    conv.add("user", text)
+    agent = AgentLoop(probe, reg, ctx, collaboration=Collaboration(cfg, text))
+    try:
+        events = [
+            e
+            async for e in agent.run(
+                conv, system="lead", tools=reg.specs_filtered(allowed=ctx.allowed_tools)
+            )
+        ]
+        return ctx.turn, events, conv
+    finally:
+        await ctx.session.aclose()
+
+
+async def test_workers_share_evidence_not_history_or_authority(tmp_path):
+    (tmp_path / "task.py").write_text("x = 1")
+    probe = Probe(write=True)
+    state, events, conv = await drive(tmp_path, probe, workers=2)
+    assert probe.peak == 2
+    assert all(
+        names <= {"read_file", "find_files", "search_code"}
+        for names in probe.worker_tools
+    )
+    assert not (tmp_path / "wrong").exists()
+    assert (tmp_path / "task.py").read_text() == "fixed"
+    assert "已检查 task.py:1" in probe.prompts[0]
+    assert "review" in probe.prompts[-1]
+    assert [w.role for w in state.coordination.workers][-1] == "review"
+    assert len(state.coordination.workers) == 3
+    assert state.coordination.workers[0].evidence == ["task.py"]
+    assert "已检查" not in str(conv.messages)
+    assert events[-1] == AgentDone("completed")
+
+
+async def test_partial_failure_does_not_discard_other_evidence(tmp_path):
+    (tmp_path / "task.py").write_text("pass")
+    probe = Probe(failure=True)
+    state, events, _ = await drive(tmp_path, probe, workers=2)
+    assert sorted(w.status for w in state.coordination.workers) == [
+        "completed",
+        "failed",
+    ]
+    assert "秘密错误详情" not in str(probe.prompts)
+    assert "已检查" in probe.prompts[0] and "failed" in probe.prompts[0]
+    assert events[-1].reason == "completed"
+
+
+async def test_cancellation_joins_children_and_stops_lead(tmp_path):
+    probe = Probe(hang=True)
+    task = asyncio.create_task(drive(tmp_path, probe))
+    await asyncio.wait_for(probe.entered.wait(), 2)
+    task.cancel()
+    _, events, _ = await asyncio.wait_for(task, 2)
+    assert events[-1].reason == "cancelled"
+    assert not probe.busy and not probe.prompts
+
+
+async def test_deadline_does_not_leave_workers_running(tmp_path):
+    probe = Probe(hang=True)
+    state, events, _ = await drive(tmp_path, probe, timeout_seconds=0.1)
+    assert not probe.busy and probe.prompts
+    assert {w.status for w in state.coordination.workers} == {"timeout"}
+    assert events[-1].reason == "completed"
+
+
+async def test_parent_denial_and_allowlist_still_apply(tmp_path):
+    (tmp_path / "task.py").write_text("private")
+    ctx = ToolContext(
+        tmp_path,
+        allowed_tools=frozenset({"read_file"}),
+        permission=PermissionEngine(tmp_path, mode="strict"),
+    )
+    probe = Probe()
+    state, _, _ = await drive(tmp_path, probe, ctx=ctx)
+    assert all(t == {"read_file"} for t in probe.worker_tools)
+    assert all(not w.evidence for w in state.coordination.workers)
+    assert "已检查" not in probe.prompts[0]
+    assert not (tmp_path / "wrong").exists()
+
+
+async def test_simple_task_and_off_spend_no_extra_requests(tmp_path):
+    for text, opts in [("修正错别字", {}), (TASK, {"mode": "off"})]:
+        probe = Probe()
+        state, _, _ = await drive(tmp_path, probe, text=text, **opts)
+        assert state.coordination.mode == "solo"
+        assert probe.prompts == [text] and probe.worker_tools == []
+
+
+async def test_ambiguous_request_can_be_split_semantically(tmp_path):
+    probe = Probe()
+    state, _, _ = await drive(
+        tmp_path,
+        probe,
+        text="排查项目中间歇出现的任务丢失，定位根因并设计回归用例和兼容方案",
+    )
+    assert probe.peak == 2 and state.coordination.mode == "parallel"
+
+
+async def test_no_team_rejects_hidden_delegation_and_nested_calls(tmp_path):
+    ctx = ToolContext(tmp_path)
+    state, _, _ = await drive(
+        tmp_path, Probe(), text="不要使用子智能体，" + TASK, ctx=ctx
+    )
+    assert state.coordination.block_delegation
+    reg = default_registry()
+    for name in ("agent", "send_message"):
+        result = await reg.execute(ctx, name, {})
+        assert result.is_error and "限制" in result.content
+
+
+async def test_headless_dispatches_and_reports_coordination(
+    tmp_path, monkeypatch, capsys
+):
+    from mewcode.headless import run_once
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "task.py").write_text("pass")
+    probe = Probe()
+    code = await run_once(
+        config(memory_enabled=False),
+        probe,
+        default_registry(),
+        PermissionEngine(tmp_path),
+        TASK,
+        plan=False,
+        allowed=["read_file"],
+        trusted=True,
+    )
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert code == 0 and events[-1]["reason"] == "completed"
+    assert probe.peak >= 2 and "已检查" in probe.prompts[0]
+    assert events[0]["kind"] == "CoordinationOut"
+
+
+async def test_invalid_planner_output_defaults_to_solo(tmp_path):
+    class Invalid(Probe):
+        async def stream(self, messages, *, system=None, tools=None):
+            if not tools:
+                yield TextDelta('{"tasks":["only"]}')
+                yield Done("stop", None)
+                return
+            async for event in super().stream(messages, system=system, tools=tools):
+                yield event
+
+    state, _, _ = await drive(tmp_path, Invalid(), text="调查整个项目的缓存过期问题")
+    assert state.coordination.mode == "solo"
+
+
+async def test_search_excludes_runtime_records_but_explicit_path_works(tmp_path):
+    folder = tmp_path / ".mewcode"
+    folder.mkdir()
+    (folder / "record.txt").write_text("private_phrase")
+    registry = default_registry()
+    ctx = ToolContext(tmp_path)
+    result = await registry.execute(ctx, "find_files", {"pattern": "*.txt"})
+    assert "record.txt" not in result.content
+    direct = await registry.execute(
+        ctx, "find_files", {"pattern": "*.txt", "path": ".mewcode"}
+    )
+    assert "record.txt" in direct.content

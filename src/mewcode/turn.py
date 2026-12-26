@@ -51,7 +51,24 @@ class FileChange(WorkspacePath):
     after: str
 
 
+class WorkerReport(BaseModel):
+    role: str
+    status: str
+    evidence: list[str] = Field(default_factory=list)
+    tool_count: int = 0
+    tokens: int = 0
+
+
+class CoordinationReport(BaseModel):
+    mode: str = "solo"
+    reason: str = ""
+    workers: list[WorkerReport] = Field(default_factory=list)
+    planner_tokens: int = 0
+    block_delegation: bool = False
+
+
 class TurnState(BaseModel):
+    coordination: CoordinationReport = Field(default_factory=CoordinationReport)
     id: str = Field(default_factory=lambda: secrets.token_hex(6), pattern=r"^[a-f0-9]{12}$")
     started_at: float = Field(default_factory=time.time)
     changes: list[FileChange] = Field(default_factory=list)

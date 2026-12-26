@@ -18,6 +18,7 @@ from mewcode.agent.events import (
     AgentError,
     AgentEvent,
     Compacted,
+    CoordinationOut,
     RoundStart,
     StopReason,
     ToolCallEnd,
@@ -44,6 +45,7 @@ from mewcode.turn import TurnState
 
 if TYPE_CHECKING:
     from mewcode.compaction import Compactor
+    from mewcode.subagent.coordination import Collaboration
 
 # 执行被取消时补进历史的中断结果（保证悬空 tool_use 都有 tool_result）
 _INTERRUPTED = "（执行被用户中断）"
@@ -78,6 +80,7 @@ class AgentLoop:
         compactor: "Compactor | None" = None,
         verification_commands: tuple[str, ...] = (),
         verification_trusted: bool = True,
+        collaboration: "Collaboration | None" = None,
     ) -> None:
         self._provider = provider
         self._reg = registry
@@ -88,6 +91,7 @@ class AgentLoop:
         self._compactor = compactor
         self._verification_commands = verification_commands
         self._verification_trusted = verification_trusted
+        self._team = None if ctx.subagent_kind else collaboration
 
     async def run(
         self,
@@ -102,6 +106,14 @@ class AgentLoop:
         await run.start()
         reason: StopReason = "cancelled"
         try:
+            if self._team:
+                plan = await self._team.plan(self._provider, self._reg, self._ctx, tools)
+                if plan.block_delegation:
+                    tools = [t for t in tools if t.name not in {"agent", "send_message"}]
+                if plan.mode == "parallel":
+                    yield CoordinationOut(f"并行调查 · {plan.reason}")
+                    await self._team.investigate()
+                    yield CoordinationOut(self._team.summary())
             async with aclosing(self._run_steps(conv, system=system, tools=tools)) as steps:
                 async for event in steps:
                     if isinstance(event, AgentDone):
@@ -141,6 +153,8 @@ class AgentLoop:
             rtext = (
                 self._reminder.reminder_for(n) if self._reminder else None
             )
+            if self._team and self._team.feedback:
+                rtext = "\n\n".join(filter(None, (rtext, self._team.feedback)))
             if rtext:
                 msgs = _with_reminder(msgs, rtext)
 
@@ -246,6 +260,11 @@ class AgentLoop:
             if interrupted:
                 yield AgentDone("cancelled")
                 return
+
+            if self._team and n < self.max_iterations and self._team.needs_review():
+                yield CoordinationOut("独立复核本批文件变更")
+                await self._team.review()
+                yield CoordinationOut(self._team.summary())
 
             # ---- 未知工具连击防线 ----
             if all(b.is_error and b.content.startswith(_UNKNOWN_PREFIX) for b in blocks):
