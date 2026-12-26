@@ -1,4 +1,4 @@
-"""用真实 AgentLoop 处理两道公开问题。基准材料不离开本地，不在宿主执行被测源码。"""
+"""用真实 AgentLoop 处理公开仓库问题。基准材料不离开本地，不在宿主执行被测源码。"""
 
 from __future__ import annotations
 
@@ -35,11 +35,11 @@ from mewcode.sysprompt import build_system
 from mewcode.tools import Tool, ToolContext, ToolResult, default_registry
 from mewcode.turn import TurnState
 
-from .cases import CASES, Case, validate_filename
+from .cases import ALL_CASES, CASES, LONG, Case, LongPin, validate_filename
 from .grader import grade
 
 
-def permissions(root: Path, names: set[str]):
+def permissions(root: Path, names: set[str], *, source="django"):
     directories = {
         str(parent) for name in names for parent in PurePosixPath(name).parents
     }
@@ -52,9 +52,11 @@ def permissions(root: Path, names: set[str]):
             ) or "."
             if which in {"read_file", "edit_file", "write_file"}:
                 try:
-                    validate_filename(name, writable=which != "read_file")
+                    validate_filename(
+                        name, writable=which != "read_file", source=source
+                    )
                 except ValueError:
-                    return Verdict("deny", "仅允许读取原仓库或修改已有 Django 源码")
+                    return Verdict("deny", f"仅允许读取原仓库或修改已有 {source} 源码")
                 if name not in names:
                     return Verdict("deny", "没有此项目文件")
             if which in {"search_code", "find_files"}:
@@ -97,9 +99,10 @@ def make_patch(original: dict[str, bytes], changed: dict[str, bytes]):
 
 
 def prompt_for(task: Case):
+    display = "Django" if task.source == "django" else task.source
     return (
-        "请在当前 Django 仓库实际修复以下问题，保留原有行为。可以阅读源码、已有测试和文档。"
-        "只允许修改 django/ 下已有的 Python 源文件。仅可通过 run_command 的 check "
+        f"请在当前 {display} 仓库实际修复以下问题，保留原有行为。可以阅读源码、已有测试和文档。"
+        f"只允许修改 {task.source}/ 下已有的 Python 源文件。仅可通过 run_command 的 check "
         "命令运行相关的原仓库测试。尽量用 search_code 定位，再按 offset、limit 分段读取。"
         "完成后报告修改和验证情况。\n\n" + task.record["problem_statement"]
     )
@@ -108,10 +111,11 @@ def prompt_for(task: Case):
 def collect_changes(task: Case, root: Path, names: set[str]):
     changes = {}
     for name in names:
-        if name.startswith("django/") and name.endswith(".py"):
+        if name.startswith(task.source + "/") and name.endswith(".py"):
             data = (root / name).read_bytes()
             old = task.base[name]
             if data.replace(b"\r\n", b"\n") != old.replace(b"\r\n", b"\n"):
+                validate_filename(name, writable=True, source=task.source)
                 changes[name] = data.replace(b"\r\n", b"\n")
     return changes
 
@@ -124,6 +128,10 @@ class PublicTests(Tool):
 
     def __init__(self, task, names, image):
         self.task, self.names, self.image = task, names, image
+        if isinstance(task.pin, LongPin):
+            self.description = (
+                "唯一命令为 check。在隔离环境运行原有回归，不能更改测试文件。"
+            )
         self.cache = {}
         self.failed = False
 
@@ -162,13 +170,18 @@ async def solve(task, config, limits, image, options, folder):
         registry.unregister("run_command")
         checker = PublicTests(task, names, image)
         registry.register(checker)
-        ctx = ToolContext(root, permission=permissions(root, names), turn=TurnState())
+        ctx = ToolContext(
+            root,
+            permission=permissions(root, names, source=task.source),
+            turn=TurnState(),
+        )
         conv = Conversation()
         conv.add("user", prompt)
         profile = LocalLearning(Path(tmp) / "profile", root)
-        system = build_system(
-            config, env="Django 公开任务仓库根目录为 .，Python 3.12。使用相对路径。"
-        )
+        env = "Django 公开任务仓库根目录为 .，Python 3.12。使用相对路径。"
+        if isinstance(task.pin, LongPin):
+            env = f"{task.source} 公开任务仓库根目录为 .，Python {task.pin.python}。使用相对路径。测试文件只读。"
+        system = build_system(config, env=env)
         reason = "error"
         async with model_client(config) as client:
             model = Metered(config, client, limits, root)
@@ -253,11 +266,34 @@ async def solve(task, config, limits, image, options, folder):
     return row, patch
 
 
+def calibrate_base(task: Case, image: str):
+    """只对校准原版时的目标超时重试，不能用超时冒充已复现缺陷。"""
+    attempts = []
+    for _ in range(4):
+        score = grade(task, {}, image)
+        if score.get("invalid_tests"):
+            raise ValueError("原版校准存在无效测试 " + task.name)
+        slow = set(score.get("timed_out", ()))
+        if not slow:
+            return score, attempts
+        attempts.append(score)
+        if (
+            not slow.issubset(task.fix)
+            or score["missing"]
+            or score["fixed"]
+            or score["preserved"] != len(task.keep)
+        ):
+            break
+    raise ValueError("原版校准超时 " + task.name)
+
+
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["calibrate", "run"])
     parser.add_argument("--data", required=True, type=Path)
-    parser.add_argument("--case", choices=list(CASES), dest="cases", action="append")
+    parser.add_argument(
+        "--case", choices=list(ALL_CASES), dest="cases", action="append"
+    )
     parser.add_argument("--image", default="python:3.12-slim-bookworm")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--config", type=Path)
@@ -276,11 +312,18 @@ async def run(options):
     names = options.cases or list(CASES)
     if len(set(names)) != len(names):
         raise ValueError("不能重复任务")
+    long = names[0] in LONG
+    if any((name in LONG) != long for name in names) or (
+        long and len({LONG[n].python for n in names}) != 1
+    ):
+        raise ValueError("每批任务必须使用同一测试环境和 Python 版本")
     image = resolve_image(options.image)
     out = options.output
     manifest = {
-        "policy_version": "swe-verified-django-local-1",
-        "cases": {n: asdict(CASES[n]) for n in names},
+        "policy_version": "swe-verified-long-local-1"
+        if long
+        else "swe-verified-django-local-1",
+        "cases": {n: asdict(ALL_CASES[n]) for n in names},
         "runtime_sha256": runtime_digest(),
         "image": image,
         "evaluator_sha256": hashlib.sha256(
@@ -315,7 +358,7 @@ async def run(options):
     for name in names:
         task = Case.load(options.data, name)
         if options.action == "calibrate":
-            base = grade(task, {}, image)
+            base, attempts = calibrate_base(task, image)
             reference = grade(task, task.overlay("patch"), image)
             public = grade(task, {}, image, visible=True)["ok"]
             if (
@@ -332,6 +375,7 @@ async def run(options):
                     "base": base,
                     "reference": reference,
                     "public": public,
+                    **({"timeout_attempts": attempts} if attempts else {}),
                 }
             )
             save(out / "calibration.json", rows)

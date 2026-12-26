@@ -349,3 +349,31 @@ async def test_dropped_stream_is_not_a_completed_run(tmp_path):
                 pass
         assert len(model.calls) == 1 and model.failures == 1
         assert model.calls[0]["status"] == "incomplete_stream"
+
+
+def test_freeze_pins_evaluation_code_separately_and_includes_dependencies(tmp_path):
+    import io
+    import zipfile
+
+    from mewcode.evaluation.horizon.freeze import evaluator_digest, materialize
+
+    def bundle(tag):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("src/mewcode/__init__.py", tag)
+            archive.writestr("src/mewcode/agent/loop.py", tag)
+            for name in ("runner.py", "suite.py", "scoring.py"):
+                archive.writestr("src/mewcode/evaluation/horizon/" + name, tag)
+            archive.writestr("src/mewcode/evaluation/verified/driver.py", tag)
+        return data.getvalue()
+
+    target = tmp_path / "paired"
+    materialize(bundle("candidate"), target, evaluation=bundle("control"))
+    package = target / "mewcode"
+    assert (package / "agent/loop.py").read_text() == "candidate"
+    assert (package / "evaluation/verified/driver.py").read_text() == "control"
+    assert evaluator_digest(package / "evaluation/horizon") != evaluator_digest()
+    target = tmp_path / "latest"
+    materialize(bundle("candidate"), target)
+    lock = target / "mewcode/evaluation/verified/long-dependencies.json"
+    assert lock.is_file() and "micromamba" in lock.read_text("utf8")

@@ -1,0 +1,57 @@
+# SWE-bench Verified 超过四小时的任务
+
+在[固定版本数据集](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified/tree/c104f840cc67f8b6eec6f759ebc8b2693d585d4a)的 500 道题里，`difficulty` 标为 `>4 hours` 的三道题全部纳入。时间是数据集对人工修复难度的标注。每题只计一次，不能把近千个相关测试当作近千道独立题目。
+
+| 原仓库与基准提交 | 任务 | 运行时 | 目标失败 | 需保留 | 公开旧测试 |
+| --- | --- | --- | ---: | ---: | ---: |
+| [xarray](https://github.com/pydata/xarray/tree/45c0a114e2b7b27b83c9618bc05b36afac82183c) | `pydata__xarray-6992` 索引与坐标一致性 | Python 3.10 | 12 | 945 | 944 |
+| [Sphinx](https://github.com/sphinx-doc/sphinx/tree/2e506c5ab457cba743bb47eb5b8c8eb9dd51d23d) | `sphinx-doc__sphinx-7590` C++ 自定义字面量 | Python 3.9 | 1 | 24 | 24 |
+| [SymPy](https://github.com/sympy/sympy/tree/7b127bdf71a36d85216315f80c1b54d22b060818) | `sympy__sympy-13878` 概率分布累积分布函数 | Python 3.9 | 1 | 19 | 19 |
+
+[官方评测流程](https://www.swebench.com/SWE-bench/guides/evaluation/)与本地执行器有差异。本地以原仓库指定提交、发布的测试补丁和指定的两份测试 ID 列表为准。使用自己构建的 Linux x86-64 容器和 pytest 插件，没有运行官方镜像。Sphinx 和 SymPy 仅各有一个目标失败，测试通过不能证明说明中的每个功能都已完成。另保留预测补丁用于人工复核或官方复判。
+
+## 判断标准
+
+- 校准时，原版必须复现全部目标失败并保留全部旧检查。参考补丁须在相同镜像内通过全部检查。还要求不带测试补丁的公开测试通过。不能将校准得分列为模型成绩。
+- 受测模型用本机推理端点。它只看到原始问题和仓库中的源码、说明与配置，只能改对应源码包内已有的 Python 实现。测试文件只读，唯一允许的命令 `check` 运行原始回归，不包含测试补丁。模型运行中的检查和最终评分均在新建的非 root、禁网、只读根文件系统的容器内执行，不挂载宿主目录。
+- 在独立评分阶段加入测试补丁，按完整测试标识记录 setup、call、teardown 三个结果。任何缺失、跳过、异常或重复记录均不计为通过。xarray 三个参数化名称在发布数据里截于空格，在[精确映射表](../src/mewcode/evaluation/verified/pytest_results.py)逐条补全。另一个旧行为检查 `test_set_index_deindexed_coords` 仅在测试补丁里出现，最终验收仍保留这项。
+- 固定扩展实例测试进程的 `PYTHONHASHSEED=0`，容器限时 300 秒。旧版 SymPy 还会独立随机初始化符号编号，实测原版积分耗时波动较大。SymPy 每条测试调用统一限时 60 秒，超时记录在 `timed_out` 中并计为失败，后续用例继续。`failed_tests` 列出全部未通过项，`invalid_tests` 单列跳过、阶段缺失等异常。
+- 校准原版时，只有目标超时且旧检查全过、没有缺失或无效项时才重试，最多四次，保留 `timeout_attempts`。仅当目标真实执行失败时才接受校准。模型补丁评分不重试。复判严格比较失败项和超时标记，耗时波动若改变失败类型也会显示不一致。
+
+## 准备和复测
+
+先按[评测说明](long-horizon-evaluation.md)准备 `$run`、`$cfg` 和本地模型。仅下载数据和依赖时需要外网。依赖锁包含 27 个 Python 3.9 轮子、186 个 Conda 包和一个离线安装器，均按 [SHA-256 清单](../src/mewcode/evaluation/verified/long-dependencies.json)验证。数据下载、基础镜像、构建缓存和解包额外占用磁盘。构建上下文只包含清单里的包和固定脚本。
+
+```powershell
+$data = Join-Path $run "verified-long"
+$packages = Join-Path $run "packages"
+uv run --with duckdb==1.4.4 python -m mewcode.evaluation.verified.prepare $data --long
+docker pull python@sha256:a02e9c5406c416c504d6c9a1a306ff4080c3173f1008d192f953bd20382a2d5c
+docker pull python@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370
+$img39 = python -m mewcode.evaluation.verified.environment $packages --python 3.9 --fetch --build
+if ($LASTEXITCODE) { throw "构建 3.9 失败" }
+$img310 = python -m mewcode.evaluation.verified.environment $packages --python 3.10 --fetch --build
+if ($LASTEXITCODE) { throw "构建 3.10 失败" }
+```
+
+Docker Hub 连不上时，基础镜像源可将两条拉取命令的 `python@` 改为 `docker.m.daocloud.io/library/python@`，构建命令另加 `--registry daocloud`。Conda 源可加 `--mirror ustc`。已有本地材料时去掉 `--fetch` 即可离线校验和构建。每轮试验应复用同一组实际镜像 ID。独立重建的镜像可能有不同 ID，比较器会拒绝直接混算。
+
+```powershell
+$old = @("--case", "sphinx-doc__sphinx-7590", "--case", "sympy__sympy-13878", "--image", $img39)
+$array = @("--case", "pydata__xarray-6992", "--image", $img310)
+mewcode-verified calibrate --data $data @old --output "$run/cal-39"
+if ($LASTEXITCODE) { throw "3.9 校准失败" }
+mewcode-verified calibrate --data $data @array --output "$run/cal-310"
+if ($LASTEXITCODE) { throw "3.10 校准失败" }
+
+$shared = @("--data", $data, "--config", $cfg, "--task-calls", "36", "--max-tokens", "2304",
+            "--timeout", "3000", "--worker-rounds", "2", "--context-window", "24576")
+mewcode-verified run @shared @old --max-calls 72 --output "$run/long-39"
+if ($LASTEXITCODE -gt 1) { throw "3.9 执行环境异常" }
+mewcode-verified run @shared @array --max-calls 36 --output "$run/long-310"
+if ($LASTEXITCODE -gt 1) { throw "3.10 执行环境异常" }
+mewcode-verified-replay "$run/long-39" --data $data
+mewcode-verified-replay "$run/long-310" --data $data
+```
+
+若要在本地集成测试中复查相同的校准及补丁还原，设置 `MEW_TEST_LONG_DATA`、`MEW_TEST_LONG_IMAGE_39` 和 `MEW_TEST_LONG_IMAGE_310`，运行 `python -m pytest -q tests/test_verified_long.py`。每组重新建容器，耗时受 CPU、依赖和缓存影响。将 `--compare` 指向同套测试条件下的另一份模型归档可做离线对照。得到的是选定版本和任务的配对记录，不能外推到 500 题、其他模型或官方榜单。

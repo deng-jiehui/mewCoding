@@ -10,7 +10,7 @@ import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
-from mewcode.evaluation.verified.cases import CASES, Case, validate_filename
+from mewcode.evaluation.verified.cases import CASES, LONG, Case, validate_filename
 from mewcode.evaluation.verified.driver import make_patch
 from mewcode.evaluation.verified.grader import grade
 
@@ -66,7 +66,7 @@ def _file(lines, source: bytes) -> bytes:
     return "".join(output + original[cursor:]).encode()
 
 
-def restore(base: dict[str, bytes], patch: str) -> dict[str, bytes]:
+def restore(base: dict[str, bytes], patch: str, *, source="django") -> dict[str, bytes]:
     """只在内存中按原位置处理，不模糊匹配，拒绝新建、重命名和修改测试。"""
     if not isinstance(patch, str) or len(patch) > 64_000_000:
         raise ValueError("补丁格式或大小不合法")
@@ -78,7 +78,7 @@ def restore(base: dict[str, bytes], patch: str) -> dict[str, bytes]:
         if not header.startswith("--- a/") or not lines:
             raise ValueError("缺少补丁文件头")
         name = header[6:].removesuffix("\n")
-        validate_filename(name, writable=True)
+        validate_filename(name, writable=True, source=source)
         if (
             lines.pop() != f"+++ b/{name}\n"
             or name not in base
@@ -103,13 +103,17 @@ def _read(root: Path, filename: str) -> str:
 
 def metadata(root):
     manifest = json.loads(_read(root, "manifest.json"))
+    pins = {
+        "swe-verified-django-local-1": CASES,
+        "swe-verified-long-local-1": LONG,
+    }.get(manifest.get("policy_version"))
     if (
-        manifest.get("policy_version") != "swe-verified-django-local-1"
+        not pins
         or manifest.get("group") not in ("auto", "solo")
         or not manifest.get("cases")
         or any(k not in manifest for k in _LOCKED)
         or any(
-            name not in CASES or asdict(CASES[name]) != pin
+            name not in pins or asdict(pins[name]) != pin
             for name, pin in manifest["cases"].items()
         )
     ):
@@ -162,7 +166,7 @@ def replay(path: Path, data: Path):
             or row["accepted"] is not (completed and expected["resolved"])
         ):
             raise ValueError("不可判分或归档记录不一致")
-        changes = restore(task.base, patch)
+        changes = restore(task.base, patch, source=task.source)
         if sorted(changes) != row["changed_files"]:
             raise ValueError("变更路径清单不符")
         score = grade(task, changes, image)

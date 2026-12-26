@@ -1,4 +1,4 @@
-"""在禁网容器里执行两组 Django 原生测试。这里不使用 SWE-bench 官方镜像。"""
+"""在禁网容器里执行仓库原生测试。这里不使用 SWE-bench 官方镜像。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from mewcode.evaluation.horizon.scoring import InfrastructureError
 
-from .cases import Case, validate_filename
+from . import pytest_results
+from .cases import Case, LongPin, validate_filename
 
 _BOOT = """
 import glob, os, runpy, sys, tarfile
@@ -56,7 +57,7 @@ def payload(task: Case, changes: dict[str, bytes], visible: bool):
     if len(changes) > 50:
         raise ValueError("变更数量超限")
     for name, data in changes.items():
-        validate_filename(name, writable=True)
+        validate_filename(name, writable=True, source=task.source)
         if (
             name not in task.base
             or not isinstance(data, bytes)
@@ -67,6 +68,10 @@ def payload(task: Case, changes: dict[str, bytes], visible: bool):
     if not visible:
         files.update(task.overlay("test_patch"))
     files.update({f"deps/{name}": data for name, data in task.wheels.items()})
+    if isinstance(task.pin, LongPin):
+        if "selected.json" in files:
+            raise ValueError("测试列表与仓库文件重名")
+        files["selected.json"] = pytest_results.selection(task, visible)
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as tar:
         for name, data in files.items():
@@ -77,7 +82,8 @@ def payload(task: Case, changes: dict[str, bytes], visible: bool):
 
 
 def execute(task: Case, changes, image: str, visible: bool):
-    name = "mew-django-" + uuid4().hex
+    extended = isinstance(task.pin, LongPin)
+    name = "mew-verified-" + uuid4().hex
     cmd = [
         "docker",
         "run",
@@ -92,7 +98,7 @@ def execute(task: Case, changes, image: str, visible: bool):
         "--user=65534:65534",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
-        "--memory=768m",
+        "--memory=1600m" if extended else "--memory=768m",
         "--pids-limit=64",
         "--cpus=2",
         "--ulimit",
@@ -103,13 +109,31 @@ def execute(task: Case, changes, image: str, visible: bool):
         "/tmp:rw,nodev,nosuid,noexec,mode=1777,size=32m",
         "--workdir",
         "/work",
+        *(
+            [
+                "-e",
+                "HOME=/tmp",
+                "-e",
+                "OPENBLAS_NUM_THREADS=1",
+                "-e",
+                "OMP_NUM_THREADS=1",
+            ]
+            if extended
+            else []
+        ),
+        *(["-e", "PYTHONHASHSEED=0"] if extended else []),
         "--entrypoint",
         "python",
         image,
-        "-IB",
+        "-sB" if extended else "-IB",
         "-c",
-        _BOOT,
-        task.pin.tests,
+        pytest_results.BOOT if extended else _BOOT,
+        task.pin.python if extended else task.pin.tests,
+        *(
+            [str(pytest_results.ITEM_SECONDS if task.source == "sympy" else 0)]
+            if extended
+            else []
+        ),
     ]
     body = payload(task, changes, visible)
     try:
@@ -118,7 +142,7 @@ def execute(task: Case, changes, image: str, visible: bool):
             input=body,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            timeout=120,
+            timeout=300 if extended else 120,
             check=False,
         )
     except subprocess.TimeoutExpired:
@@ -129,24 +153,38 @@ def execute(task: Case, changes, image: str, visible: bool):
             check=False,
         )
         return 124, "测试超时"
-    if run.returncode in {125, 126, 127}:
-        raise InfrastructureError("Django 测试容器不可用")
+    if run.returncode in {106, 125, 126, 127}:
+        raise InfrastructureError("测试容器不可用或 Python 版本不匹配")
     return run.returncode, run.stdout.decode("utf-8", "replace")
 
 
 def grade(task: Case, changes: dict[str, bytes], image: str, *, visible=False):
     code, output = execute(task, changes, image, visible)
-    results = parse(output)
-    ok = (
-        code == 0
-        and bool(re.search(r"^OK(?:$| \()", output, re.MULTILINE))
-        and bool(results)
-    )
+    if isinstance(task.pin, LongPin):
+        results, output = pytest_results.parse_report(output)
+        expected = pytest_results.expected(task, visible)
+        ok = code == 0 and all(results.get(t) == "ok" for t in expected)
+    else:
+        results = parse(output)
+        ok = (
+            code == 0
+            and bool(re.search(r"^OK(?:$| \()", output, re.MULTILINE))
+            and bool(results)
+        )
     if visible:
         return {"ok": ok, "log": output[-2200:]}
     fixed = sum(results.get(t) == "ok" for t in task.fix)
     preserved = sum(results.get(t) == "ok" for t in task.keep)
+    details = {}
+    if isinstance(task.pin, LongPin):
+        ordered = task.fix + task.keep
+        details = {
+            "timed_out": [t for t in ordered if results.get(t) == "timeout"],
+            "failed_tests": [t for t in ordered if results.get(t) != "ok"],
+            "invalid_tests": [t for t in ordered if results.get(t) == "invalid"],
+        }
     return {
+        **details,
         "fixed": fixed,
         "preserved": preserved,
         "exit_code": code,

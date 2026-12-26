@@ -1,6 +1,6 @@
 # 长任务代码评测
 
-这套评测回答三个问题。模型能否在同一个仓库连续接三次需求、在后续功能加入时保住旧行为，并在约定的调用预算里交付。另用两道公开 Django 问题检验大仓库定位和实际回归。
+这套评测回答三个问题。模型能否在同一个仓库连续接三次需求、在后续功能加入时保住旧行为，并在约定的调用预算里交付。另用两道 Django 问题和[三道标称工时超过四小时的公开仓库任务](verified-long.md)检验大仓库定位和实际回归。
 
 ## 题目和隔离
 
@@ -90,7 +90,14 @@ mewcode-horizon-report "$run/result-control" --regrade
 mewcode-horizon-report "$run/result-candidate" --regrade
 ```
 
-默认拒绝外部地址。确实允许付费模型时，单独指定已有的 HTTPS 配置和 `--allow-remote`。本轮网关配对使用 `--split holdout --case invoice --stage-calls 12 --max-calls 36 --max-tokens 3000 --connect-retries 2`。保留相同的任务、镜像、模型和上限。`--group solo` 关闭自动分工及自适应学习，可用于单智能体对照。
+默认拒绝外部地址。确实允许付费模型时，单独指定已有的 HTTPS 配置和 `--allow-remote`。本轮网关配对使用 `--split holdout --case invoice --stage-calls 12 --max-calls 36 --max-tokens 3000 --connect-retries 2`。保留相同的任务、镜像、模型和上限。`--group solo` 同时关闭自动协同、进度提示和自适应学习，用于整体功能开关对照。单独衡量委派的效果时，用同一版本的本地自动组生成 `lead` 对照。输入模型、每题预算、学习、进度提示和可信验收保持一致，主任务独自处理全部工作。这个对照必须在同一运行时代码下进行，读取已有批次的实验条件，不把作答、补丁或分数发给模型。
+
+```powershell
+python -m mewcode.evaluation.horizon.lead "$run/result-candidate" --config $cfg --max-calls 180 --output "$run/lead"
+mewcode-horizon-report "$run/lead" --compare "$run/result-candidate" --html "$run/delegation.html"
+```
+
+若要按历史评测器重跑，在 `freeze` 命令后附加 `--suite-revision <可信提交>`。运行时与评测器会从两个提交分别提取。原 Django 配对使用 `--suite-revision 0195e95`，扩展仓库用后续版本。
 
 运行命令退出码 0 表示全通过，1 表示有未通过任务，2 表示参数或环境不可用。比较命令 0 表示比较成立，和胜负无关。可选的 `--html` 生成离线报告，点击项目可以展开三轮结果和退化清单。页面无需脚本和外部服务。每个批次的 `manifest.json`、`results.json`、各阶段文件、补丁及轨迹都可复查。`mewcode-eval --import <批次目录>` 可将结果导入[评测控制台](evaluation.md)。离线复判会重新跑所有快照，仅对比检查结果，不请求模型。
 
