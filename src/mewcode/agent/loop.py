@@ -21,6 +21,7 @@ from mewcode.agent.events import (
     CoordinationOut,
     RoundStart,
     StopReason,
+    TextOut,
     ToolCallEnd,
     ToolCallStart,
     VerificationOut,
@@ -168,6 +169,12 @@ class AgentLoop:
             if rtext:
                 msgs = _with_reminder(msgs, rtext)
 
+            # 并行修改的交付结论需等真实验收结束，避免在失败后留下提前宣布的成功。
+            hold = bool(
+                self._team and turn.coordination.mode == "parallel"
+                and turn.changed_workspaces() and self._verification_commands
+                and self._verification_trusted and not self._ctx.allow_read_only
+            )
             # ---- 一轮 LLM 流式响应（overflow → 强制压缩重试一次）----
             retried = False
             while True:
@@ -177,7 +184,8 @@ class AgentLoop:
                     async with aclosing(stream):
                         async for ev in stream:
                             if out := collector.feed(ev):
-                                yield out
+                                if not hold or not isinstance(out, TextOut):
+                                    yield out
                     break
                 except ProviderError as e:
                     if (
@@ -215,13 +223,18 @@ class AgentLoop:
                     collector.usage, len(conv.messages)
                 )
 
+            if hold and collector.text and (
+                collector.calls or collector.stop_reason in TRUNCATED_STOP_REASONS
+            ):
+                yield TextOut(collector.text)
             if collector.stop_reason in TRUNCATED_STOP_REASONS:
                 if collector.text:
                     conv.add_assistant(collector.text, [])
                 yield AgentDone("truncated")
                 return
 
-            conv.add_assistant(collector.text, collector.calls)
+            if not hold or collector.calls:
+                conv.add_assistant(collector.text, collector.calls)
             if not collector.calls:
                 reason: StopReason = "completed"
                 if owns_turn and not self._ctx.allow_read_only:
@@ -230,7 +243,10 @@ class AgentLoop:
                     except asyncio.CancelledError:
                         yield AgentDone("cancelled")
                         return
-                    for workspace in turn.changed_workspaces():
+                    pending_repair = hold and self._team.repairing and not self._team.repaired
+                    if pending_repair:
+                        reason = "verification_failed"
+                    for workspace in ([] if pending_repair else turn.changed_workspaces()):
                         async for check in self._verify(workspace):
                             turn.verification.append(check)
                             yield check
@@ -241,6 +257,20 @@ class AgentLoop:
                                 reason = "verification_failed"
                             elif check.status == "skipped" and reason == "completed":
                                 reason = "verification_skipped"
+                if hold:
+                    if (
+                        reason == "verification_failed" and self._team.options.repair_once
+                        and not self._team.repairing and n + 2 <= self.max_iterations
+                    ):
+                        self._team.verification_feedback()
+                        yield CoordinationOut("验证未通过，反馈给主智能体修复一次")
+                        continue
+                    reply = collector.text
+                    if reason != "completed":
+                        reply = "验证未通过，任务尚未完成。请查看本轮验证记录。"
+                    conv.add_assistant(reply, [])
+                    if reply:
+                        yield TextOut(reply)
                 yield AgentDone(reason)
                 return
 
@@ -252,8 +282,19 @@ class AgentLoop:
                     yield out
                     if isinstance(out, ToolCallEnd):
                         results[out.id] = out.result
+                        if self._team and self._team.repairing and not out.result.is_error:
+                            tool = self._reg.get(out.name)
+                            if out.name in {"write_file", "edit_file"} or (tool and tool.may_change_workspace):
+                                self._team.repaired = True
                         if self._learning:
                             self._learning.record(out.name, out.result)
+                        if out.name == "skill" and self._ctx.allowed_tools is not None:
+                            tools = self._reg.specs_filtered(
+                                read_only_only=self._ctx.allow_read_only,
+                                allowed=self._ctx.allowed_tools,
+                            )
+                            if turn and turn.coordination.block_delegation:
+                                tools = [t for t in tools if t.name not in {"agent", "send_message"}]
             except asyncio.CancelledError:
                 interrupted = True
 

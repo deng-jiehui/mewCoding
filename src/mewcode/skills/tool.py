@@ -40,5 +40,7 @@ class SkillTool(Tool):
             # fork：独立对话跑完，摘要作 tool_result 回流主历史
             summary = await self._manager.run_fork(skill, args, ctx)
             return ToolResult(f"[skill {name} 独立执行结果]\n{summary}")
+        # 同一批次内紧随激活的工具也必须受白名单约束。
+        ctx.allowed_tools = self._manager.allowed()
         # shared：SOP 随 reminder 钉上下文，结果里附渲染版立即生效
         return ToolResult(f"{msg}\n\n# SOP（已渲染）\n{skill.render(args)}")

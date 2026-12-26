@@ -42,6 +42,7 @@ class Recipe(BaseModel):
     support: list[str] = Field(default_factory=list)
     rejected: list[list[str]] = Field(default_factory=list)
     version: int = 0
+    alternatives: dict[str, list[str]] = Field(default_factory=dict)
 
     def observe(self, task: str, steps: list[str], ok: bool) -> None:
         steps = list(dict.fromkeys(s for s in steps if s in _STEPS))
@@ -52,20 +53,36 @@ class Recipe(BaseModel):
         if task in self.support or len(steps) < 2 or steps in self.rejected:
             return
         if self.steps != steps:
-            if self.stage in {"candidate", "active"}:
+            if self.stage == "active":
                 return
-            self.steps, self.support, self.stage = steps, [], "observing"
-        self.support = [*self.support[-31:], task]
+            # 交替遇到多种工作方式时分别累计，避免最先出现的候选一直占位。
+            signature = "/".join(steps)
+            if any(task in samples for samples in self.alternatives.values()):
+                return
+            if signature not in self.alternatives and len(self.alternatives) >= 8:
+                self.alternatives.pop(next(iter(self.alternatives)))
+            samples = self.alternatives.setdefault(signature, [])
+            samples.append(task)
+            if len(samples) <= len(self.support):
+                return
+            if self.steps:
+                self.alternatives["/".join(self.steps)] = self.support
+            self.steps, self.support = steps, self.alternatives.pop(signature)
+            self.stage = "observing"
+        else:
+            self.support = [*self.support[-31:], task]
         if len(self.support) == 2:
             self.stage = "candidate"
         elif len(self.support) >= 3 and self.stage != "active":
             self.stage = "active"
+            self.alternatives.clear()
             self.version += 1
 
     def rollback(self) -> None:
         if self.steps:
             self.rejected = [*self.rejected[-7:], self.steps]
         self.steps, self.support, self.stage = [], [], "rolled_back"
+        self.alternatives.clear()
 
     def hint(self) -> str:
         if self.stage != "active" or not self.steps or not set(self.steps) <= _STEPS:
@@ -82,6 +99,7 @@ class Sample(BaseModel):
     key: str
     steps: list[str]
     rated: bool = False
+    automatic: bool = False
 
 
 class LearningState(BaseModel):
@@ -91,12 +109,13 @@ class LearningState(BaseModel):
 
     def rate(self, good: bool) -> None:
         sample = self.latest
-        if not sample or sample.rated:
+        if not sample or (sample.rated and not (sample.automatic and not good)):
             raise ValueError("最近没有可评价的技能调用")
         self.recipes.setdefault(sample.key, Recipe()).observe(
             sample.task, sample.steps, good
         )
         sample.rated = True
+        sample.automatic = False
 
 
 class LocalLearning:
@@ -192,6 +211,7 @@ class LocalLearning:
                 )
                 if verified is not None:
                     project.rate(verified)
+                    project.latest.automatic = True
 
     def control(self, command: str) -> str:
         op, _, name = command.strip().partition(" ")

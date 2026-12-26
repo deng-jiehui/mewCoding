@@ -23,9 +23,14 @@ _PATTERNS = {
     },
     "tests": {"pytest": r"\bpytest\b", "unittest": r"\bunittest\b"},
     "packages": {"pnpm": r"\bpnpm\b", "npm": r"\bnpm\b", "uv": r"\buv\b"},
+    "convention": {"PEP 8": r"\bpep\s*8\b|pep8"},
+    "comments": {
+        "中文注释": r"注释(?:请|使用|用|写成|都|采用|为|写)?(?:用)?中文|中文注释|comments in chinese",
+        "英文注释": r"注释(?:请|使用|用|写成|都|采用|为|写)?(?:用)?英文|英文注释|comments in english",
+    },
+    "location": {"标出文件和行号": r"标.{0,6}行号|文件和行号|file and line"},
     "review": {
         "按严重程度排序": r"按严重(?:性|程度)|按优先级排序|order by severity",
-        "标出文件和行号": r"标.{0,6}行号|文件和行号|file and line",
     },
     "sources": {"给出来源链接": r"附.{0,5}链接|给出来源|引用来源|include sources"},
 }
@@ -36,7 +41,9 @@ _DURABLE = re.compile(
 )
 _CORRECTION = re.compile(
     r"太啰嗦|太长了|太简略|再.{0,3}一点|改为|能否更|下次|请更|"
-    r"too verbose|more detail|shorter please",
+    r"too verbose|more detail|shorter please|"
+    r"(?:请|回答|回复|审查|输出|展示).{0,8}(?:表格|分点|简洁|详细|中文|英文)|"
+    r"(?:中文|英文|表格|简洁|详细)(?:展示|回复|回答|输出)",
     re.IGNORECASE,
 )
 _SKIP = re.compile(
@@ -59,6 +66,9 @@ _QUOTED = re.compile(
 )
 _FORGET = {
     "language": "语言",
+    "convention": "规范",
+    "comments": "注释",
+    "location": "行号",
     "length": "长度|详略",
     "format": "格式",
     "order": "顺序",
@@ -88,7 +98,13 @@ def scenario(text: str) -> str:
 def _matches(text: str) -> dict[str, str]:
     result = {}
     for key, choices in _PATTERNS.items():
-        found = [v for v, pat in choices.items() if re.search(pat, text, re.IGNORECASE)]
+        source = text
+        if key == "language":
+            for comment in _PATTERNS["comments"].values():
+                source = re.sub(comment, "", source, flags=re.IGNORECASE)
+        found = [
+            v for v, pat in choices.items() if re.search(pat, source, re.IGNORECASE)
+        ]
         if len(found) == 1:
             result[key] = found[0]
     return result
@@ -129,14 +145,23 @@ class Preferences(BaseModel):
         explicit = bool(_DURABLE.search(text))
         if not explicit and not _CORRECTION.search(text):
             return
-        context = scope or scenario(text)
-        if re.search(
+        for sentence in re.split(r"[。！？\n;；]", text):
+            context = scope or scenario(sentence)
+            for clause in re.split(r"[，,]|(?=改用)", sentence):
+                self._observe_clause(clause, event, context, explicit)
+
+    def _observe_clause(self, text: str, event: str, context: str, explicit: bool):
+        negative = re.search(
             r"不要|别用|不用|不再|不喜欢|不需要|不想|禁止|\b(not|never|don't)\b",
             text,
             re.IGNORECASE,
-        ):
-            return
+        )
         for key, value in _matches(text).items():
+            if negative:
+                if explicit and self.confirmed.get(context, {}).get(key) == value:
+                    self.confirmed[context].pop(key)
+                self.pending.pop(f"{context}/{key}", None)
+                continue
             name = f"{context}/{key}"
             old = self.pending.get(name)
             if explicit or (old and old[0] == value and old[1] != event):

@@ -38,6 +38,7 @@ class CollaborationConfig(BaseModel):
     max_rounds: int = Field(default=4, ge=1, le=8)
     timeout_seconds: float = Field(default=60, ge=0.1, le=300)
     review: bool = True
+    repair_once: bool = True
 
 
 @dataclass
