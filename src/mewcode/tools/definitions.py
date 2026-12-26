@@ -74,24 +74,41 @@ def definitions(data: bytes) -> tuple[Definition, ...]:
     return tuple(found)
 
 
-def check_definition(source: str) -> None:
-    """只对小模块的整段替换做解析，错误只报告位置和类型，绝不执行代码。"""
-    if len(source) > 32768 or len(_PUNCTUATION.findall(source)) > 2048:
-        return
+def _preview(source: str) -> bool:
+    if len(source) > 96 * 1024 or len(_PUNCTUATION.findall(source)) > 8192:
+        return False
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             ast.parse(source)
-    except SyntaxError as error:
-        kind = "缩进" if isinstance(error, IndentationError) else "语法"
-        raise ValueError(
-            f"定义预检未写入，当前 Python 在替换后第 {error.lineno or '?'} 行"
-            f"发现{kind}问题。原定义未变，可重选同一 target。"
-            "检查函数头末尾的冒号、换行和函数体缩进，括号应成对闭合。"
-        ) from None
     except (ValueError, RecursionError, OverflowError, MemoryError):
-        # 预检无法给出可靠语法结论时，保留原有工具的写入和静态提示语义。
+        return False
+    return True
+
+
+def guard_python(source: str, *, original: bytes | None = None) -> None:
+    """仅拦截已知可解析版本引入的明确语法错误。按定义替换时旧版已由读取阶段验证。"""
+    try:
+        _preview(source)
         return
+    except SyntaxError as error:
+        line = error.lineno or 1
+        kind = "缩进" if isinstance(error, IndentationError) else "语法"
+    if original is None:
+        label = "定义"
+        hint = "原定义未变，可重选同一 target。"
+    else:
+        try:
+            if len(original) > 96 * 1024 or not _preview(original.decode("utf-8")):
+                return
+        except (SyntaxError, UnicodeDecodeError):
+            return
+        label = "行编辑"
+        hint = "原文未变，可重用已读范围。请核对是否误删外层定义或改变了已有缩进。"
+    raise ValueError(
+        f"{label}预检未写入，当前 Python 在替换后第 {line} 行发现{kind}问题。"
+        f"{hint}检查函数头末尾的冒号、换行和函数体缩进，括号应成对闭合。"
+    )
 
 
 @dataclass(frozen=True)

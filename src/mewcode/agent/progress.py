@@ -279,6 +279,7 @@ class TurnProgress:
                         "未找到原文",
                         "同批读取结果",
                         "定义预检未写入",
+                        "行编辑预检未写入",
                     )
                 )
                 for c in calls

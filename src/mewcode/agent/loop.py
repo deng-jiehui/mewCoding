@@ -310,8 +310,15 @@ class AgentLoop:
             by_definition = isinstance(round_tools, ActionTools) and isinstance(
                 round_tools.focused, DefinitionEdit
             )
+            syntax_guard = None
             if by_definition:
                 collector.calls = [round_tools.focused.expand(c) for c in collector.calls]
+                syntax_guard = "definition"
+            elif (
+                isinstance(round_tools, ActionTools) and round_tools.focused
+                and self._verification_commands and self._verification_trusted
+            ):
+                syntax_guard = "lines"
 
             if self._compactor and collector.usage:
                 # 锚点按"发送时 conv 条数"计（reminder 视图与 conv 同长）
@@ -464,7 +471,7 @@ class AgentLoop:
             }
             try:
                 async for out in self._execute(
-                    collector.calls, guard_definitions=by_definition
+                    collector.calls, syntax_guard=syntax_guard
                 ):
                     yield out
                     if isinstance(out, ToolCallEnd):
@@ -560,7 +567,7 @@ class AgentLoop:
             yield VerificationOut(command, status, result.exit_code, result.content, str(workspace))
 
     async def _execute(
-        self, calls, *, guard_definitions=False
+        self, calls, *, syntax_guard=None
     ) -> AsyncIterator[AgentEvent]:
         """按调用序分批执行：连续 read_only 段 TaskGroup，非只读串行。
 
@@ -569,11 +576,11 @@ class AgentLoop:
         """
         n, i = len(calls), 0
         edit_ctx = self._ctx
-        if guard_definitions or {"read_file", "edit_file"} <= {c.name for c in calls}:
+        if syntax_guard or {"read_file", "edit_file"} <= {c.name for c in calls}:
             edit_ctx = replace(
                 self._ctx,
                 visible_reads=self._ctx.read_spans.copy(),
-                guard_definitions=guard_definitions,
+                syntax_guard=syntax_guard,
             )
         while i < n:
             if self._reg.is_read_only(calls[i].name):

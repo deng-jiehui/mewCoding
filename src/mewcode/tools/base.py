@@ -5,9 +5,8 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 
@@ -15,9 +14,9 @@ from mewcode.providers.base import ToolSpec
 from mewcode.runtime import RunContext, SessionContext
 
 if TYPE_CHECKING:
-    from mewcode.turn import TurnState
-    from mewcode.tools.spans import ReadSpan
     from mewcode.permission.engine import AskFn, PermissionEngine
+    from mewcode.tools.spans import ReadSpan
+    from mewcode.turn import TurnState
 
 
 class _NoParams(BaseModel):
@@ -67,8 +66,8 @@ class ToolContext:
     read_spans: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
     # 批次里的读取回执要到下一次请求才可见。仅在混合读取和编辑时保存原凭据。
     visible_reads: dict[Path, ReadSpan] | None = field(default=None, repr=False)
-    # 仅本机的完整定义选择模式启用。普通分步编辑仍可暂时留下不完整代码。
-    guard_definitions: bool = False
+    # 只在本机结构化编辑时选择预检方式，普通分步编辑不受限。
+    syntax_guard: Literal["definition", "lines"] | None = None
 
 
 class Tool(ABC):
