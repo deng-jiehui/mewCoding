@@ -441,7 +441,38 @@ def _structure_hint(log: str) -> str:
     return ""
 
 
+def _unpack_sizes(line: str) -> str:
+    """只解释解释器的短元组计数，拒绝长数字、矛盾计数和夹带的文本。"""
+    if match := re.fullmatch(
+        r"ValueError: not enough values to unpack \(expected ([1-9]|1[0-6]), got ([0-9]|1[0-5])\)",
+        line.rstrip(),
+    ):
+        expected, got = int(match[1]), int(match[2])
+        if got < expected:
+            return (
+                f"解包需要 {expected} 项，只有 {got} 项。先核对生产者与消费方，"
+                "检查原来的短记录是否仍然合法。若兼容多种长度，按长度分支后再解包。"
+            )
+    if match := re.fullmatch(
+        r"ValueError: too many values to unpack \(expected ([1-9]|1[0-6])\)",
+        line.rstrip(),
+    ):
+        return (
+            f"解包只接收 {int(match[1])} 项。先检查记录的实际长度与调用约定。"
+            "如果新增了字段，要同步修改读写两端，并保留旧格式。"
+        )
+    return ""
+
+
 _FAILURES = (
+    (
+        re.compile(r"TypeError: argument of type 'NoneType' is not iterable"),
+        "成员判断的容器是空值。核对可选参数未传时的语义，先区分未提供和空集合，再做成员判断。",
+    ),
+    (
+        re.compile(r"TypeError: 'NoneType' object is not iterable"),
+        "迭代对象是空值。核对函数返回值和缺省参数，进入循环或解包前处理未提供的情况。",
+    ),
     (
         re.compile(r"TypeError: .{1,32} not supported between instances of "),
         "比较操作两侧类型不一致。对照输入样例，逐个核对字段顺序、索引和实际含义，再进行比较。",
@@ -500,6 +531,7 @@ def failure_hint(log: str) -> str:
         line = line.lstrip()
         for pattern, message in _FAILURES:
             if pattern.match(line):
+                message = _unpack_sizes(line) or message
                 if message not in found:
                     found.append(message)
                 break

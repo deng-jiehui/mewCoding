@@ -292,7 +292,16 @@ class TurnProgress:
             and results[c.id].exit_code not in (None, 0)
             for c in calls
         )
-        self.diagnosis = ""
+        # 读文件本身不能修复错误。保留短暂的类别提示，任何新操作或读取失败即作废。
+        keep = (
+            self.pending_fix
+            and self.read_rounds < 2
+            and not self.failed
+            and calls
+            and all(c.name in _READS and c.id in results for c in calls)
+        )
+        if not keep:
+            self.diagnosis = ""
         if self.command_failed:
             for call in reversed(calls):
                 result = results.get(call.id)
@@ -391,6 +400,8 @@ class TurnProgress:
                 )
                 + "权限拒绝时不要尝试绕过。"
             )
+        if can_act and self.diagnosis and self.pending_fix and self.read_rounds:
+            lines.append("刚才的失败仍待修复。" + self.diagnosis)
         if can_act and "run_command" in self.failed:
             if self.diagnosis:
                 lines.append(self.diagnosis)

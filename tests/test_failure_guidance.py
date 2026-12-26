@@ -160,3 +160,66 @@ def test_missing_object_attribute_hint_does_not_repeat_untrusted_details():
     assert "空值" in failure_hint(
         "AttributeError: 'NoneType' object has no attribute 'x'"
     )
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        (
+            "ValueError: not enough values to unpack (expected 5, got 2)",
+            "需要 5 项，只有 2 项",
+        ),
+        ("ValueError: too many values to unpack (expected 2)", "只接收 2 项"),
+        ("TypeError: argument of type 'NoneType' is not iterable", "成员判断"),
+        ("TypeError: 'NoneType' object is not iterable", "迭代"),
+    ],
+)
+def test_specific_structure_hint_for_common_runtime_errors(message, expected):
+    from mewcode.tools.diagnostics import failure_hint
+
+    hint = failure_hint(json.dumps({"error": "\n" + message + "\n"}))
+    assert expected in hint and len(hint) < 220
+    assert "NoneType" not in hint
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "(expected 123, got 80)",
+        "(expected 4, got 3) disclose private value 42",
+        "(expected 4, got 9)",
+        "(expected 02, got 1)",
+    ],
+)
+def test_malformed_counts_do_not_echo_log_contents(tail):
+    from mewcode.tools.diagnostics import failure_hint
+
+    hint = failure_hint("ValueError: not enough values to unpack " + tail)
+    assert (
+        "解包" in hint and "private" not in hint and not any(c.isdigit() for c in hint)
+    )
+
+
+@pytest.mark.parametrize("reader", ["read_file", "search_code", "find_files"])
+def test_diagnosis_survives_only_short_successful_read_only_followup(reader):
+    state = TurnProgress()
+    error = ToolResult(
+        "IndexError: private value", is_error=True, executed=True, exit_code=1
+    )
+    check = ToolCallDone("c", "run_command", {"command": "check"})
+    fetch = ToolCallDone("f", reader, {})
+    edit = ToolCallDone("e", "edit_file", {})
+    state.observe([check], {"c": error})
+    for i in range(2):
+        state.observe([fetch], {"f": ToolResult(f"new line {i}")})
+        assert "越界" in state.hint(True, 4) and "private" not in state.hint(True, 4)
+        assert "越界" not in state.hint(False, 4) and "越界" not in state.hint(True, 1)
+    state.observe([fetch], {"f": ToolResult("more")})
+    assert "越界" not in state.hint(True, 4)
+    state.observe([check], {"c": error})
+    state.observe([fetch], {"f": ToolResult("denied", is_error=True)})
+    assert "越界" not in state.hint(True, 4)
+    state.observe([check], {"c": error})
+    state.observe([fetch], {"f": ToolResult("new line")})
+    state.observe([edit], {"e": ToolResult("ok")})
+    assert "越界" not in state.hint(True, 4)
