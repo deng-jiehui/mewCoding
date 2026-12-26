@@ -15,7 +15,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from mewcode.evolution.preferences import private
 
-from .passages import article_targets, clean, retain_hit, select_passage, terms
+from .passages import (
+    article_targets,
+    clean,
+    detail_terms,
+    retain_hit,
+    select_passage,
+    terms,
+)
 from .sources import Batch, Sources
 from .topics import focus_queries, subject_words, title_mentioned
 
@@ -550,6 +557,11 @@ class Research:
         today = datetime.now(UTC).date()
         keywords = [terms(q) for q in entities]
         topics = [subject_words(q) for q in entities]
+        # 通用索引按完整问题检索。实体仍是入选条件，具体细节只给相关页面加分。
+        facets = [
+            detail_terms(entity, [q]) if q != entity else set()
+            for q, entity in zip(query.queries, entities)
+        ]
         anchors = [
             {
                 t
@@ -612,16 +624,27 @@ class Research:
                 # 互惠排名融合。同一引擎同一查询只投一票，相关度、发布时间作为额外信号。
                 # 标题堆词不应盖过上游靠前且有实际摘录支持的页面。
                 score = (1 + hit_rate) / (10 + rank)
-                title_matches = len(words & terms(label))
+                label_terms = terms(label)
+                excerpt_terms = terms(excerpt)
+                title_matches = len(words & label_terms)
+                general = engine not in {"wikipedia", "github"}
+                extra_titles = 0
+                if general and facets[i]:
+                    extra_titles = len(facets[i] & label_terms)
+                    extra_body = len(facets[i] & excerpt_terms)
+                    score *= 1 + (0.3 * extra_titles + 0.4 * extra_body) / len(
+                        facets[i]
+                    )
                 if (
                     allow_detail
-                    and engine not in {"wikipedia", "github"}
+                    and general
                     and rank <= 2
-                    and title_matches >= 2
+                    and title_matches > 0
+                    and title_matches + extra_titles >= 2
                 ):
                     details.add(url)
                 title_overlap = title_matches / max(1, len(words))
-                body_overlap = len(words & terms(excerpt)) / max(1, len(words))
+                body_overlap = len(words & excerpt_terms) / max(1, len(words))
                 score *= 1 + 0.35 * title_overlap + 0.4 * body_overlap
                 # 仅对明确寻找主页的用户优先展示名称匹配的站点入口。具体事实仍按内容排序。
                 if title_overlap and re.search(

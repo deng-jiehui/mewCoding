@@ -172,3 +172,33 @@ async def test_second_page_cannot_force_its_way_past_quality_or_coverage(change)
         query["queries"].append("Winter Museum in district")
     deep = await _report(results, **query, depth="deep")
     assert expected not in {s.url for s in deep.sources}
+
+
+async def test_full_question_detail_ranks_above_entity_only_for_web_search():
+    results = [
+        {
+            "url": "https://docs.example.org/home",
+            "title": "StreamApp",
+            "content": "StreamApp release notes",
+        },
+        {
+            "url": "https://docs.example.org/feature",
+            "title": "StreamApp deltaformat",
+            "content": "StreamApp added deltaformat in version 4.1",
+        },
+        {
+            "url": "https://other.example.org/features",
+            "title": "Which version added features?",
+            "content": "Which version added standard features to our editor?",
+        },
+    ]
+    report = await _report(
+        results,
+        queries=["Which StreamApp version added deltaformat to the standard features?"],
+        depth="deep",
+    )
+    assert [s.url for s in report.sources] == [
+        results[1]["url"],
+        results[0]["url"],
+    ]
+    assert report.calls == 1
