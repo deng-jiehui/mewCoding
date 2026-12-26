@@ -186,6 +186,24 @@ class AgentLoop:
         # 行号必填与要求模型做出明确选择是两件事。编辑失败后仍可主动说明障碍。
         return ActionTools(tools, focused=focused, require_choice=choose)
 
+    async def _refresh_for_repair(self, progress, anchor) -> bool:
+        if (
+            not self._team or not progress.inputs_visible
+            or not self._verification_trusted or not self._verification_commands
+            or getattr(self._provider, "local_actions", False) is not True
+        ):
+            return False
+        remaining = self._team.remaining_requests()
+        if remaining is not None and remaining < 2:
+            return False
+        before = dict(self._ctx.read_spans)
+        if not (note := await self._team.repair_context()):
+            return False
+        # 补读和对应行号必须随该次回执一起被压缩或撤回，不能写入长期会话。
+        progress.bind_reads(self._ctx, before, anchor)
+        progress.notes.append((anchor, note))
+        return True
+
     @staticmethod
     def _action_reminder(reminder, progress, tools, editing, remaining):
         hint = progress.hint(
@@ -446,6 +464,8 @@ class AgentLoop:
                             await self._team.review()
                             yield CoordinationOut(self._team.summary())
                         self._team.verification_feedback()
+                        if await self._refresh_for_repair(progress, conv.messages[-1]):
+                            yield CoordinationOut("主任务重新读取已修改的短文件")
                         yield CoordinationOut("验证未通过，反馈给主智能体修复一次")
                         continue
                     reply = collector.text
@@ -515,6 +535,15 @@ class AgentLoop:
             if interrupted:
                 yield AgentDone("cancelled")
                 return
+
+            if (
+                editing and n + 2 <= self.max_iterations and progress.command_failed
+                and len(collector.calls) == 1 and collector.calls[0].name == "run_command"
+                and isinstance(collector.calls[0].input, dict)
+                and collector.calls[0].input.get("command") in self._verification_commands
+                and await self._refresh_for_repair(progress, conv.messages[-1])
+            ):
+                yield CoordinationOut("主任务重新读取已修改的短文件")
 
             if self._team and n < self.max_iterations and self._team.revisit_plan():
                 tools = [t for t in tools if t.name not in {"agent", "send_message"}]
