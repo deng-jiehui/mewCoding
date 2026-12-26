@@ -155,6 +155,42 @@ def _page(hits: list[tuple[bool, int, str]], offset: int, limit: int) -> ToolRes
     return ToolResult("\n".join(lines))
 
 
+_LEADING_NAME = re.compile(r"^\^?(?:\\b)?([A-Za-z_]\w{3,79})(?=[\\.*+?$(\[{}])")
+_KEYWORDS = frozenset(
+    [
+        "class",
+        "const",
+        "async",
+        "from",
+        "import",
+        "function",
+        "interface",
+        "return",
+        "else",
+        "raise",
+        "pass",
+        "export",
+        "static",
+        "public",
+        "private",
+        "type",
+        "struct",
+        "enum",
+        "await",
+        "with",
+        "while",
+    ]
+)
+
+
+def _leading_name(pattern: str) -> str | None:
+    """仅提取复杂表达式开头的标识符，不能把提示当成正则命中。"""
+    match = _LEADING_NAME.match(pattern)
+    if not match or match[1] in _KEYWORDS:
+        return None
+    return match[1]
+
+
 class SearchCodeParams(BaseModel):
     pattern: str = Field(description="正则表达式")
     path: str | None = Field(
@@ -207,6 +243,8 @@ class SearchCodeTool(Tool):
 
         resolved_root = root.resolve()
         hits: list[tuple[bool, int, str]] = []
+        identifier = _leading_name(pattern)
+        hints: list[str] = []
         glob = (include or "").replace("\\", "/")
         for p in candidates:
             if len(hits) > _MAX_HITS:
@@ -231,6 +269,16 @@ class SearchCodeTool(Tool):
             for i, line in enumerate(lines, 1):
                 match = rx.search(line)
                 if match is None:
+                    # 和真实命中使用同一次遍历、同一个文件作用域与过滤链。
+                    if (
+                        identifier
+                        and not hits
+                        and len(hints) < 3
+                        and identifier in line
+                    ):
+                        declaration = DEFINITION.match(line[:256])
+                        if declaration and declaration[1] == identifier:
+                            hints.append(f"{rel}:{i}")
                     continue
                 declaration = DEFINITION.match(line)
                 is_def = bool(
@@ -244,5 +292,14 @@ class SearchCodeTool(Tool):
                 if len(hits) > _MAX_HITS:
                     break
         if not hits:
-            return ToolResult(f"无匹配（pattern={pattern!r}）")
+            message = f"无匹配（pattern={pattern!r}）"
+            if hints:
+                message += (
+                    "\n同名声明提示（非正则命中）："
+                    + "、".join(hints)
+                    + "。可用 read_file 的 offset 跳转到对应行。"
+                )
+            elif identifier:
+                message += f"\n可先单独搜索标识符 {identifier}，再检查实际写法。"
+            return ToolResult(message)
         return _page(hits, offset, limit)

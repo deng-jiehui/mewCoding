@@ -146,3 +146,63 @@ async def test_search_cannot_follow_file_alias_to_excluded_folder(ctx):
     assert "here.py" not in result.content
     found = await FindFilesTool().run(ctx, "*.py")
     assert "here.py" not in found.content
+
+
+async def test_missing_complex_regex_can_point_to_same_identifier(ctx):
+    root = ctx.cwd / "src"
+    (root / "api.py").write_text(
+        "# heading\nclass UpdateRequest(object):  # original details\n    pass\n",
+        encoding="utf-8",
+    )
+    pattern = r"\bUpdateRequest\s*\(key='opaque'\)"
+    result = await SearchCodeTool().run(ctx, pattern)
+    assert not result.is_error and result.content.startswith("无匹配")
+    assert "同名声明" in result.content and "api.py:2" in result.content
+    assert "original details" not in result.content
+    assert "read_file" in result.content and "offset" in result.content
+
+    (root / "caller.py").write_text("UpdateRequest(key='opaque')", encoding="utf-8")
+    actual = await SearchCodeTool().run(ctx, pattern)
+    assert "caller.py:1" in actual.content
+    assert "api.py:2" not in actual.content and "同名声明" not in actual.content
+
+
+async def test_regex_hints_obey_search_scope_and_cap(ctx):
+    for name in [
+        ".git/one.py",
+        "node_modules/two.py",
+        "src/three.txt",
+        "src/bin.py",
+        "src/huge.py",
+        "four.py",
+        "src/unrelated.py",
+        "src/a1.py",
+        "src/b1.py",
+        "src/c1.py",
+        "src/d1.py",
+    ]:
+        data = "def write_entry():\n    pass\n"
+        if "bin.py" in name:
+            data += "\0"
+        elif "huge.py" in name:
+            data += "x" * (1024 * 1024)
+        elif "unrelated.py" in name:
+            data = "def write_entry_impl(): pass\n"
+        (ctx.cwd / name).write_bytes(data.encode())
+    lookup = SearchCodeTool().run
+    pattern = r"^write_entry\(value\)"
+    scoped = await lookup(ctx, pattern, include="src/*.py")
+    assert all(f"{name}1.py:1" in scoped.content for name in "abc")
+    assert "d1.py" not in scoped.content and "bin.py" not in scoped.content
+    assert "unrelated" not in scoped.content and "four.py" not in scoped.content
+    for path in ("src/unrelated.py", "src/bin.py", "src/huge.py"):
+        result = await lookup(ctx, pattern, path=path)
+        assert "同名声明" not in result.content and "write_entry" in result.content
+    hidden = await lookup(ctx, pattern, include="*o*.py")
+    assert "one.py" not in hidden.content and "two.py" not in hidden.content
+
+
+async def test_simple_regex_misses_unchanged(ctx):
+    for query in ("unknown", ".*xyz", r"class\s+Request", r"def\s+get_item", "[a]bc"):
+        result = await SearchCodeTool().run(ctx, query)
+        assert result.content == f"无匹配（pattern={query!r}）"
