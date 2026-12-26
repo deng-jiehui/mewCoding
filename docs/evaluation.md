@@ -1,5 +1,7 @@
 # 评测反馈与经验提炼
 
+连续三轮的功能迭代、独立隐藏检查、模型对照和 Django 公开仓库任务，见[长任务代码评测](long-horizon-evaluation.md)。
+
 ## 从固定提交执行回归
 
 使用可信来源提供的 JSON 清单。每个用例包含唯一的 `case_id`、完整提交 SHA `revision`、`prompt`、操作员授权的 `allow_tools`，以及至少一条确定性验收命令 `checks`。

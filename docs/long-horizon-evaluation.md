@@ -1,0 +1,120 @@
+# 长任务代码评测
+
+这套评测回答三个问题。模型能否在同一个仓库连续接三次需求、在后续功能加入时保住旧行为，并在约定的调用预算里交付。另用两道公开 Django 问题检验大仓库定位和实际回归。
+
+## 题目和隔离
+
+| 分区 | 项目 | 三轮需求 | 最终检查 | 其中隐藏 |
+| --- | --- | --- | ---: | ---: |
+| 开发 | inventory | 库存预留、确认与取消、批量事务 | 17 | 10 |
+| 开发 | telemetry | 事件更正、带锚点的分窗、补空窗 | 18 | 11 |
+| 开发 | routes | 最低费用、禁行和步数限制、途经顺序 | 22 | 15 |
+| 保留 | invoice | 优惠分摊、整数计税、部分退货 | 26 | 19 |
+| 保留 | scheduler | 依赖调度、并发与优先级、失败重试 | 19 | 12 |
+| 保留 | catalog | 跨租户版本决议、补丁回放、游标分页 | 25 | 18 |
+| 保留 | notebook | 文档标题与围栏、锚点、跨页诊断 | 21 | 14 |
+| 保留 | patchset | 精确替换、跨文件原子变更、撤销重做 | 24 | 17 |
+
+这些是原创的 Python 小仓库，每个包含 3 至 7 个源码文件。每轮仅给出当前需求和之前的合同。新建对话，复用该题的真实文件状态和临时学习目录，不回滚前一轮失败。题目之间、对照组之间的源码和个人档案均隔离。开发集可以用于诊断，保留集用于冻结后的配对。读取保留集结果后再改框架，同题复跑只能算回归。
+
+每题的初始代码、参考实现、分阶段说明和检查都有同一个版本摘要。所有题目在运行前要求初始代码通过旧行为、每轮至少一个隐藏检查失败、参考实现全部通过。`tests/test_horizon_quality.py` 还在每题的参考实现里引入一个边界错误，验证公开检查全过时隐藏检查仍会失败。
+
+- 真实 `AgentLoop`、工具注册、权限决策、协同和学习参与作答。只开放题目文件和 `check`。测试程序不在模型的工作目录。`check` 只返回已公开的例子和错误，模型不能改变验收条件。
+- 评分走本地 Linux Docker，固定镜像 ID，禁止拉取、联网和挂载宿主目录。进程是非 root，根文件系统只读。每个输入使用独立子目录和新解释器。仅将源码与输入送入容器，在外部比较 JSON，`true` 与 `1` 分开。超时、错误返回、非有限数字和超限输出算该例失败。
+- 隐藏用例只在评分端使用。公开仓库里的题库对开发者可见，这种隔离只能防止评测期间的直接读取，无法证明模型从未接触过类似任务。容器负责限制正常评测的执行范围，面对蓄意对抗的代码仍应使用专用隔离主机。
+- 不加载工作区里的用户项目、个人笔记、私有技能或任意命令。原始归档含任务补丁、工具结果和临时路径，对外分享前应核对。建议优先分享比较器生成的统计文件。
+
+## 评分与报告
+
+首先看完整交付的项目数，再看按时交付轮数、最终的隐藏项和总检查数。单题胜负也用这个顺序逐项比较。最后一轮修复了前两轮的缺陷可以改善最终分，但无法补回已经错过的按时交付。
+
+| 字段 | 含义 |
+| --- | --- |
+| `completed` | 三轮循环都正常结束，不代表测试通过 |
+| `delivered_stages` | 本轮正常结束且该轮全部检查通过的次数 |
+| `checks_passed` | 最后一份代码通过所有累计检查 |
+| `accepted` | 三轮都按时交付，环境故障为 `null` |
+| `hidden / hidden_total` | 最终快照隐藏检查通过数和总数，每例只计一次 |
+| `stage_hidden / stage_hidden_total` | 各轮累计隐藏验收，含前序回归，不作为独立样本 |
+| `gained / lost` | 最终快照相对对照组新增通过或退化的检查 |
+| `attempts` | 两组实际模型请求次数，含不可用样本、调查、复核和重试 |
+
+总预算和每轮预算共享同一计数器，并发前先预占。`--connect-retries` 只允许连接尚未建立的错误重试，默认零次，最多两次。读写中断、HTTP 错误与缺少结束标识的流不重放。请求预算耗尽、输出截断或超时仍对留下的文件判分。环境不可用时停止该批，配对报告排除双方对应题并给出原因，缺题或版本不一致的批次拒绝比较。各模型的输入和输出令牌只按已回传的用量累加，不按推测的单价计算费用。
+
+## 复测原创任务
+
+使用 Python 3.11 以上、Git 和可运行 Linux 容器的 Docker。准备本地 Python 3.12 镜像，镜像标签可以替换为已有镜像 ID。下面是 PowerShell 命令，假设在项目根目录运行。
+
+```powershell
+python -m pip install -e ".[dev]"
+$image = "python:3.12-slim-bookworm"
+docker pull $image
+$run = Join-Path ([IO.Path]::GetTempPath()) ("mew-horizon-" + [guid]::NewGuid())
+New-Item -Type Directory -Path $run
+$cfg = Join-Path $run "local.yaml"
+@"
+protocol: openai
+model: Qwen3-4B-Instruct-2507-Q4_K_M
+base_url: http://127.0.0.1:18526/v1
+api_key: local
+"@ | Set-Content -LiteralPath $cfg -Encoding utf8
+python -m mewcode.evaluation.horizon.runner calibrate --split dev --image $image --output "$run/cal-dev"
+python -m mewcode.evaluation.horizon.runner calibrate --split holdout --image $image --output "$run/cal-holdout"
+$env:MEW_TEST_HORIZON_IMAGE = $image
+python -m pytest -q tests/test_horizon.py tests/test_horizon_report.py tests/test_horizon_quality.py
+```
+
+本地推理需提前启动兼容 Chat Completions 和工具调用的模型服务。实验使用 [Qwen3-4B-Instruct-2507 的 GGUF 量化版](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF)。权重文件 SHA-256 为 `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597`。对应的 llama.cpp 参数如下。
+
+```powershell
+llama-server -m Qwen3-4B-Instruct-2507-Q4_K_M.gguf -a Qwen3-4B-Instruct-2507-Q4_K_M --host 127.0.0.1 --port 18526 --jinja --reasoning off --no-webui -ngl 0 --fit off -c 24576 -np 1 --cache-ram 192 -ctk q8_0 -ctv q8_0 -fa on -t 6 --seed 42 --log-disable
+```
+
+将旧实现与当前评测器放到独立的 `PYTHONPATH` 目录。命令只读取已信任的 Git 提交，不切换分支。不同批次输出目录必须是新的。每次都用同一解释器，避免旧版启动脚本导入其他目录。以下示例是保留集，共五个项目，每组上限 180 次。开发集改用 `--split dev --max-calls 108`。可用重复的 `--case` 指定子集。
+
+```powershell
+python -m mewcode.evaluation.horizon.freeze 3c62457 "$run/control"
+python -m mewcode.evaluation.horizon.freeze HEAD "$run/candidate"
+$previous = $env:PYTHONPATH
+try {
+    foreach ($variant in "control", "candidate") {
+        $env:PYTHONPATH = Join-Path $run $variant
+        python -m mewcode.evaluation.horizon.runner run --config $cfg --split holdout --group auto --image $image --stage-calls 12 --max-calls 180 --max-tokens 2304 --worker-rounds 1 --timeout 900 --output "$run/result-$variant"
+        if ($LASTEXITCODE -gt 1) { throw "环境异常，检查归档" }
+    }
+} finally { $env:PYTHONPATH = $previous }
+mewcode-horizon-report "$run/result-control" --compare "$run/result-candidate"
+mewcode-horizon-report "$run/result-control" --regrade
+mewcode-horizon-report "$run/result-candidate" --regrade
+```
+
+默认拒绝外部地址。确实允许付费模型时，单独指定已有的 HTTPS 配置和 `--allow-remote`。本轮网关配对使用 `--split holdout --case invoice --stage-calls 12 --max-calls 36 --max-tokens 3000 --connect-retries 2`。保留相同的任务、镜像、模型和上限。`--group solo` 关闭自动分工及自适应学习，可用于单智能体对照。
+
+运行命令退出码 0 表示全通过，1 表示有未通过任务，2 表示参数或环境不可用。比较命令 0 表示比较成立，和胜负无关。每个批次的 `manifest.json`、`results.json`、各阶段文件、补丁及轨迹都可复查。`mewcode-eval --import <批次目录>` 可将结果导入[评测控制台](evaluation.md)。离线复判会重新跑所有快照，仅对比检查结果，不请求模型。
+
+## 两道公开真实仓库任务
+
+从 [SWE-bench Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified) 固定修订 `c104f840cc67f8b6eec6f759ebc8b2693d585d4a` 选择两道标注为 1–4 小时的任务。该标注来自数据集，不能用来推算智能体的工作时长。
+
+| 任务 | 代码版本 | 目标失败 | 既有回归 |
+| --- | --- | ---: | ---: |
+| `django__django-15268`，迁移操作合并 | [0ab58c1](https://github.com/django/django/tree/0ab58c120939093fea90822f376e1866fc714d1f) | 3 | 130 |
+| `django__django-16560`，约束验证的错误码 | [51c9bb7](https://github.com/django/django/tree/51c9bb7cd16081133af4f0ab6d06572660309730) | 8 | 66 |
+
+`prepare` 显式下载数据集、两份 Django GitHub 快照和四个纯 Python wheel。每份材料写入前校验固定摘要，已有文件不匹配时停止。命令需要约 23 MB 网络流量。DuckDB 仅用于准备数据，运行评测不需要它。
+
+```powershell
+uv run --with duckdb==1.4.4 python -m mewcode.evaluation.verified.prepare "$run/data"
+mewcode-verified calibrate --data "$run/data" --image $image --output "$run/django-calibration"
+$env:MEW_TEST_SWE_DATA = Join-Path $run "data"
+python -m pytest -q tests/test_verified.py
+mewcode-verified run --data "$run/data" --config $cfg --max-calls 48 --task-calls 24 --timeout 2400 --context-window 24576 --worker-rounds 2 --image $image --output "$run/django"
+```
+
+使用上面的 `PYTHONPATH` 切换方法可以分别运行两个版本。每个任务从独立目录开始，仅使用本机模型。工作区提供原始 Python、文本及配置文件，允许修改 `django/` 内的已有 Python 文件。模型看到原始问题和相关模块的原测试反馈，看不到参考修复、提示、测试补丁和评分清单。测试阶段在独立容器重建 Git 快照、叠加提交和数据集测试补丁。用 SQLite 运行对应模块，核对每个 `FAIL_TO_PASS` 和 `PASS_TO_PASS` 名称。未执行或跳过不算通过。额外记录进程退出码、是否正常交付、`model.patch` 和 `predictions.jsonl`。
+
+本地 Python 3.12、SQLite 和所选测试模块与[官方 SWE-bench 全量评测流程](https://www.swebench.com/SWE-bench/guides/evaluation/)存在区别。这里的数字只能描述这两道题和本地环境，禁止合并进原创题的通过率。若在官方环境运行，可直接使用 `predictions.jsonl` 重新判分。
+
+## 设计参考
+
+参考 [SWE-Bench Pro](https://proceedings.mlr.press/v306/deng26f.html) 的跨文件长程任务、[FeatureBench](https://github.com/EnvCommons/FeatureBench) 的完整功能交付和 [Terminal-Bench 4.1](https://www.tbench.ai/news/terminal-bench-4-1) 的隔离验证思路。原创任务没有使用这些项目的官方评分。[METR 时间跨度研究](https://metr.org/time-horizons/)要求独立的人类耗时标定，三轮交付不能换算为对应的人类小时数。

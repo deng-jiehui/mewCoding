@@ -7,6 +7,7 @@ MewCode 在终端和桌面端提供编程助手，支持 Anthropic 和 OpenAI �
 | 自动分工、代码修改和验证 | `mewcode` 或桌面版 | [任务调度、成本和权限](docs/adaptive-coding.md) |
 | 记忆用户偏好、查看和回退技能经验 | `/learn show` 或 `mewcode-learn show` | [学习与撤销](docs/adaptive-coding.md#技能如何迭代) |
 | 多租户对话、图片、流式输出和多源检索 | `mewcode-web` | [启动服务和接入网页](docs/web-assistant.md) |
+| 长任务对照、离线复判与真实仓库测试 | `mewcode-horizon`、`mewcode-verified` | [题库与复测命令](docs/long-horizon-evaluation.md) |
 
 [跨平台验收记录与复测方法](docs/assistant-validation.md)
 
