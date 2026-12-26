@@ -1,0 +1,5 @@
+# 与 compose.web.yaml 和 compose.search.yaml 叠加，复用访问控制、内存限制和回环网络。
+services:
+  search:
+    volumes:
+      - ./deploy/searxng-selected:/etc/searxng:ro

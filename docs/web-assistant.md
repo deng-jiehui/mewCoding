@@ -80,6 +80,12 @@ docker compose -f compose.web.yaml -f compose.search.yaml ps
 
 该选项用固定镜像摘要启动 [SearXNG](https://docs.searxng.org/admin/installation-docker.html)，共享 Web 容器的网络命名空间，只监听其中的 `127.0.0.1:8081`。搜索配置只读，缓存放在内存盘，不对宿主开放搜索端口。后端会通过该实例请求[多个公开引擎](https://docs.searxng.org/dev/search_api.html)，查询词会发往上游。该选项覆盖 `MEW_WEB_SEARXNG_URL`，其他已配置源仍会同时查询。受地区、网络和限流影响，部分上游可能无法应答。聚合引擎的上游请求超时为 8 秒。上游全部失败时会返回空证据和故障提示。需要在上游不可用时保留百科和项目库覆盖，可以同时设置 `MEW_WEB_PUBLIC_SEARCH=true`。健康检查只证明进程可用，可用下方 `--sites` 实测覆盖。停止时使用相同的两个 `-f` 参数和 `down`。
 
+如需限定 SearXNG 使用的服务，可以在启动、状态检查和停止命令中都追加第三份 Compose 文件。该选项用 [keep_only 配置](https://docs.searxng.org/admin/settings/settings.html) 固定普通网页源 Yahoo 和 Mwmbl，新闻源为 Bing News 和 Wikinews。只在允许向这些站点发送搜索词时选用。实际可用性受地域、语言、上游策略和查询类型影响。它不关闭在助手后端单独配置的百科、GitHub 或商业搜索源。
+
+```powershell
+docker compose -f compose.web.yaml -f compose.search.yaml -f compose.search.selected.yaml up -d --build --wait
+```
+
 ## 连接通用网页索引
 
 要检索公开网页，可以启动 [SearXNG 聚合服务](#同时启动通用网页检索)，或设置 Tavily、Brave、DeepSeek 其中之一。`MEW_WEB_PUBLIC_SEARCH=true` 只启用中英文维基百科和 GitHub，单独使用时覆盖有限。多种来源同时开启时会向这些服务并发发送查询。接口只使用已配置的服务，没有内置网页答案库。

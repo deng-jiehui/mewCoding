@@ -1,0 +1,23 @@
+# 只启用已选择的通用与新闻引擎。向外提交的搜索词将发给相应服务。
+use_default_settings:
+  engines:
+    keep_only:
+      - yahoo
+      - mwmbl
+      - bing news
+      - wikinews
+engines:
+  - name: yahoo
+    disabled: false
+  - name: mwmbl
+    disabled: false
+server:
+  limiter: false
+search:
+  formats:
+    - html
+    - json
+outgoing:
+  # 为后端的 10 秒读取超时留出响应处理时间。
+  request_timeout: 8.0
+  max_request_timeout: 9.0
