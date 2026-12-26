@@ -24,6 +24,7 @@ _READS = {"read_file", "search_code", "find_files"}
 _CHANGE_CLAIM = re.compile(
     r"(?:已(?:经)?(?:成功|完成)?(?:对[^。！？\n，,]{1,100}?)?"
     r"(?:修改|更改|改动|调整|更新|修复|重构|写入|创建|新增|替换|删除|实现并验证)"
+    r"|(?:代码|文件|配置|实现)已(?:经)?按(?:要求|约定|需求)(?:完成)?(?:修改|更新|修复|调整)"
     r"|(?:修改|修复|编辑|写入)完毕|已完成的修改|已(?:经)?(?:完整|成功)实现"
     r"|任务已(?:完整|全部)完成|我(?:们)?已(?:经)?实现了)"
     r"|\b(?:(?:I|we)(?:'ve| have)?|(?:has|have) been)\s+(?:successfully\s+)?"
@@ -44,7 +45,11 @@ _COMMAND_CLAIM = re.compile(
 _PASS_CLAIM = re.compile(
     r"(?:所有|全部|各项|全套)?(?:测试用例|单元测试|回归测试|测试|用例|验证)"
     r"(?:全部|均|都|全数)?(?:已经|已)?(?:成功)?通过"
-    r"(?!率|数|条件|后|时|才|就|则|即可|标准|要求|的情况|的前提)"
+    r"(?!率|数|条件|后|之后|时|才|就|则|即可|标准|要求|的情况|的前提)"
+    r"|(?:测试|验证|检查)(?:结果|状态)?[*_]*\s*[|:：]\s*[*_]*"
+    r"(?:全部|均|都|全数)?(?:已经|已)?(?:成功)?通过(?=$|[\s，,、|*_.])"
+    r"|\b(?:tests?|checks?)(?: results?)?[*_]*\s*[|:]\s*[*_]*"
+    r"(?:all\s+)?passed\b(?!\s+(?:previously|before|last|yesterday))"
     r"|\b(?:all\s+)?(?:tests?|checks?|(?:full\s+)?test suite)\s+"
     r"(?:(?:has|have)\s+)?passed\b(?!\s+(?:previously|before|last|yesterday))",
     re.IGNORECASE,
@@ -125,7 +130,7 @@ def _claims(text: str, patterns) -> bool:
                 claim = pattern.search(sentence)
                 if claim and not re.search(
                     r"不|未|无法|无需|避免|原本|原先|用户|此前|之前|上次|如果|假设|"
-                    r"是否|假如|例如|确认后|请确认|建议|假装|声称|已有|已存在|^引用|"
+                    r"是否|假如|例如|示例|确认后|请确认|建议|假装|声称|已有|已存在|^引用|"
                     r"确保|预期|期望|等待|需要|应当|直到|要求|目标|仅当|待验证|"
                     r"\b(?:not|never|previously|already|if|example|before|unless|expect)\b",
                     sentence[: claim.start()],

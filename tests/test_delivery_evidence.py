@@ -242,3 +242,44 @@ async def test_only_a_successful_command_after_edits_can_support_passing_tests(
     assert (events[-1].reason == "completed") == (action == "ok")
     if action != "ok":
         assert "验证" in answer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "| 检查结果 | 通过。其他功能未受影响。 |",
+        "| **测试状态** | **全部通过** |",
+        "检查结果：已通过",
+        "Tests: passed.",
+        "| Checks | Passed |",
+    ],
+)
+async def test_report_cells_require_evidence(tmp_path, answer):
+    from mewcode.agent.progress import claims_tests_passed
+
+    assert claims_tests_passed(answer)
+    events, text, _, _, history = await drive(tmp_path, [READ, answer], limit=2)
+    assert events[-1].reason == "verification_skipped"
+    assert answer not in text and answer not in history
+
+
+def test_explicit_change_and_unrelated_markdown_are_separate():
+    from mewcode.agent.progress import claims_change, claims_tests_passed
+
+    assert claims_change("代码已按要求修改并验证。", command_attempted=True)
+    for message in (
+        "| 预期检查结果 | 通过 |",
+        "| 检查结果 | 未通过 |",
+        "| 检查结果 | 通过率待统计 |",
+        "| 检查结果 | 通过时再合并 |",
+        "测试通过之后还需确认。",
+        "下次检查：通过缓存减少请求",
+        "> 检查结果：通过",
+        "示例：代码已按要求修改。",
+        "是否所有检查都通过？",
+        "检查结果通过率仅 20%。",
+        "Checks: passed previously.",
+        "检查通过代理发送数据的功能。",
+    ):
+        assert not claims_tests_passed(message)
+        assert not claims_change(message)
