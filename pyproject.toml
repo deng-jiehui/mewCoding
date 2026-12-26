@@ -23,6 +23,7 @@ web = [
     "SQLAlchemy>=2.0.36,<2.1",
     "psycopg[binary]>=3.2,<4",
     "pillow>=12.2,<14",
+    "PyJWT[crypto]>=2.12,<3",
 ]
 evaluation = [
     "fastapi>=0.115,<1",

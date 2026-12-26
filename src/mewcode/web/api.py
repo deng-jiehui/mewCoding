@@ -8,7 +8,6 @@ import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -24,12 +23,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from .assistant import Answer, Assistant, Chat, Model, UpstreamError
+from .identity import AccessTokens, AccountID
 from .research import Query, Report, Research
 from .sources import Sources
 from .store import Owner, ServiceError, Store
 
 _MAX_BODY = 9_000_000
-_ID = Annotated[str, Field(pattern=r"^[\w.-]{1,96}$")]
 
 
 class ChatResponse(Answer):
@@ -40,14 +39,15 @@ class ChatResponse(Answer):
 class Credential(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     token: SecretStr = Field(min_length=32, max_length=256)
-    tenant: _ID
-    user: _ID
+    tenant: AccountID
+    user: AccountID
 
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     database_url: str = Field(repr=False)
-    credentials: list[Credential] = Field(min_length=1, repr=False)
+    credentials: list[Credential] = Field(default_factory=list, repr=False)
+    jwt: AccessTokens | None = Field(default=None, repr=False)
     model_url: str = "https://api.openai.com/v1"
     text_model: str = ""
     vision_model: str = ""
@@ -64,6 +64,8 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def validate_server(self):
+        if bool(self.credentials) == bool(self.jwt):
+            raise ValueError("请在静态访问令牌与 JWT 验证中选用一种")
         tokens = [c.token.get_secret_value() for c in self.credentials]
         if len(set(tokens)) != len(tokens) or any(
             not (t.isascii() and t.isprintable()) or " " in t for t in tokens
@@ -102,10 +104,12 @@ class Settings(BaseModel):
         env = os.environ
         try:
             credentials = json.loads(env.get("MEW_WEB_CREDENTIALS", "[]"))
+            identity = json.loads(env.get("MEW_WEB_JWT", "null"))
         except ValueError:
-            raise ValueError("MEW_WEB_CREDENTIALS 必须是 JSON 数组") from None
+            raise ValueError("访问凭证配置必须是合法 JSON") from None
         return cls(
             credentials=credentials,
+            jwt=identity,
             database_url=env.get(
                 "MEW_WEB_DATABASE_URL", f"sqlite:///{Path.home() / '.mewcode-web.db'}"
             ),
@@ -160,9 +164,10 @@ class _LimitBody:
 
 
 def _failure(status, message):
-    return JSONResponse(
-        {"detail": message}, status_code=status, headers={"Cache-Control": "no-store"}
-    )
+    headers = {"Cache-Control": "no-store"}
+    if status == 401:
+        headers["WWW-Authenticate"] = "Bearer"
+    return JSONResponse({"detail": message}, status_code=status, headers=headers)
 
 
 def _hash(token: str) -> bytes:
@@ -198,7 +203,12 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
     async def authorized(
         response: Response, auth: HTTPAuthorizationCredentials | None = bearer
     ):
-        owner = identities.get(_hash(auth.credentials)) if auth else None
+        owner = None
+        if auth:
+            if cfg.jwt:
+                owner = await asyncio.to_thread(cfg.jwt.verify, auth.credentials)
+            else:
+                owner = identities.get(_hash(auth.credentials))
         if not owner:
             raise ServiceError(401, "访问令牌无效")
         response.headers["Cache-Control"] = "no-store"

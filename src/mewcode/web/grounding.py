@@ -7,7 +7,9 @@ import re
 from .research import Evidence
 
 CITE = re.compile(r"\[S(\d+)\]", re.IGNORECASE)
-_AFTER = re.compile(r"([。！？!?]|\.(?=\s|\[))[ \t]*((?:\[S\d+\][ \t]*)+)", re.IGNORECASE)
+_AFTER = re.compile(
+    r"([。！？!?]|\.(?=\s|\[))[ \t]*((?:\[S\d+\][ \t]*)+)", re.IGNORECASE
+)
 _DATE = re.compile(r"(?<!\d)(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日)?(?!\d)")
 _NUMBER = re.compile(
     r"(?<!\d)(?:\d+(?:\.\d+)*%|\d+(?:\.\d+){2,}|(?:1\d|20)\d\d|"
