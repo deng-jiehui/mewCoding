@@ -127,7 +127,7 @@ def score(rows: list[dict], *, split="dev") -> dict:
 
 def regrade(record: dict):
     if not isinstance(record, dict):
-        raise ValueError("无效站点记录")
+        raise TypeError("无效站点记录")
     split = "holdout" if record.get("schema") == "general-sites-holdout-1" else "dev"
     if score(record.get("rows"), split=split) != record:
         raise ValueError("复判与原始站点记录不一致")

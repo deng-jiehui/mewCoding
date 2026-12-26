@@ -449,6 +449,8 @@ class Research:
                 batches[pos] = (Batch(merged), "", False)
         records: dict[str, Evidence] = {}
         scores: dict[str, float] = {}
+        general_hits: set[tuple[int, str]] = set()
+        supplemental: dict[tuple[int, str], float] = {}
         today = datetime.now(UTC).date()
         keywords = [terms(q) for q in entities]
         topics = [subject_words(q) for q in entities]
@@ -527,7 +529,15 @@ class Research:
                     (".gov", ".gov.cn", ".edu")
                 ):
                     score *= 1.12
-                scores[url] = scores.get(url, 0) + score
+                # 站内索引和聚合搜索可能命中同一篇百科。普通问题不能把这视为两份独立证据。
+                key = (i, url)
+                if engine == "wikipedia" and not re.search(
+                    r"百科|维基|\bwiki(?:pedia)?\b", query.queries[i], re.IGNORECASE
+                ):
+                    supplemental[key] = score
+                else:
+                    scores[url] = scores.get(url, 0) + score
+                    general_hits.add(key)
                 record = records.setdefault(
                     url,
                     Evidence(
@@ -550,8 +560,14 @@ class Research:
                 elif len(excerpt) > len(record.excerpt):
                     record.excerpt = excerpt
 
+        for key, vote in supplemental.items():
+            if key not in general_hits:
+                _, url = key
+                scores[url] = scores.get(url, 0) + vote
+
         hosts: dict[str, int] = {}
         seen_text, covered = set(), set()
+        counts = {i: 0 for i in range(1, len(query.queries) + 1)}
         # 统筹元数据和证据的字节预算，预留覆盖缺口和告警空间。
         room = min(24500, 25000 - len(report.model_dump_json().encode()))
         while records and len(report.sources) < query.limit:
@@ -559,7 +575,15 @@ class Research:
             def priority(url):
                 item = records[url]
                 gain = len(set(item.matched) - covered)
-                return scores[url] * (1 + gain * 0.45) / (1 + hosts.get(item.host, 0))
+                # 有位置时先给尚未覆盖的子问题保留来源，同一来源可以支持多个问题。
+                quality = (
+                    scores[url] * (1 + gain * 0.45) / (1 + hosts.get(item.host, 0))
+                )
+                # 条数够每题两份时，再给每个问题留一次交叉核对的机会，之后只按质量竞争。
+                second = query.limit >= 2 * len(counts) and any(
+                    counts[i] < 2 for i in item.matched
+                )
+                return (gain > 0, second, quality)
 
             key = max(records, key=priority)
             item = records.pop(key)
@@ -574,6 +598,8 @@ class Research:
             report.sources.append(item)
             seen_text.add(fingerprint)
             covered.update(item.matched)
+            for i in item.matched:
+                counts[i] += 1
             hosts[item.host] = hosts.get(item.host, 0) + 1
         report.domains = len(hosts)
         report.uncovered = [
