@@ -433,10 +433,10 @@ class Research:
                 )
             )
 
-        async def run(engine, index, text=None):
-            transient = False
+        async def run(engine, index, text=None, *, timeout=None):
+            retry_timeout = 0.0
             try:
-                async with asyncio.timeout(self.timeout), gate:
+                async with asyncio.timeout(timeout or self.timeout), gate:
                     if (
                         engine == "wikipedia"
                         and text
@@ -447,36 +447,41 @@ class Research:
                         batch = await self.sources.fetch(
                             engine, text or lookup(engine, index), query
                         )
-                    return batch, "", False
+                    return batch, "", 0.0
             except httpx.HTTPStatusError as error:
-                transient = error.response.status_code in {502, 503, 504}
+                if error.response.status_code in {502, 503, 504}:
+                    retry_timeout = self.timeout
                 reason = f"HTTP {error.response.status_code}"
             except (TimeoutError, httpx.TimeoutException):
                 reason = "超时"
+                # 只有唯一的免密专用索引超时，才用剩余额度再等很短一次。
+                if len(names) == 1 and engine in {"wikipedia", "github"}:
+                    retry_timeout = min(self.timeout, 3.0)
             except httpx.HTTPError as error:
-                transient = isinstance(
-                    error, (httpx.NetworkError, httpx.RemoteProtocolError)
-                )
+                if isinstance(error, (httpx.NetworkError, httpx.RemoteProtocolError)):
+                    retry_timeout = self.timeout
                 reason = "连接失败"
             except (TypeError, ValueError):
                 reason = "响应无效"
-            return Batch([]), f"{engine} 查询{index + 1} {reason}", transient
+            return Batch([]), f"{engine} 查询{index + 1} {reason}", retry_timeout
 
         batches = await asyncio.gather(*(run(*job) for job in jobs))
         # 只对免密或自建源的瞬时故障重试一次，不重放外部计费请求或限流响应。
         retry = []
-        for pos, ((engine, i), (batch, warning, transient)) in enumerate(
+        for pos, ((engine, i), (batch, warning, retry_timeout)) in enumerate(
             zip(jobs, batches)
         ):
             record(engine, i, batch, warning)
-            if transient and engine in {"github", "wikipedia", "searxng"}:
-                retry.append(pos)
+            if retry_timeout and engine in {"github", "wikipedia", "searxng"}:
+                retry.append((pos, retry_timeout))
         retry = retry[: search_budget - len(jobs)]
         if retry:
             await asyncio.sleep(0.15)
-            again = await asyncio.gather(*(run(*jobs[pos]) for pos in retry))
+            again = await asyncio.gather(
+                *(run(*jobs[pos], timeout=seconds) for pos, seconds in retry)
+            )
             report.calls += len(retry)
-            for pos, batch in zip(retry, again):
+            for (pos, _), batch in zip(retry, again):
                 batches[pos] = batch
                 record(*jobs[pos], batch[0], batch[1])
         # 站点限定最终仍由本地核对。部分上游不识别 site:，不能据此放宽过滤。
@@ -497,7 +502,7 @@ class Research:
                     continue
                 # 同一问题、同一引擎的结果并在一起去重，不能为同一来源重复加权。
                 previous = batches[pos][0]
-                batches[pos] = (Batch([*previous.hits, *add.hits]), "", False)
+                batches[pos] = (Batch([*previous.hits, *add.hits]), "", 0.0)
         if query.depth == "deep" and query.topic == "general" and "wikipedia" in names:
             # 为导语、正文各留一次额度。只能使用已校验查询内的名称，不能借网页内容发起检索。
             extra = focus_queries(
@@ -528,7 +533,7 @@ class Research:
                     + original.hits
                     + [h for h in add.hits if h not in direct_hits]
                 )
-                batches[pos] = (Batch(merged), "", False)
+                batches[pos] = (Batch(merged), "", 0.0)
         records: dict[str, Evidence] = {}
         navigation: dict[str, PageLink] = {}
         scores: dict[str, float] = {}

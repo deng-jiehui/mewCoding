@@ -216,7 +216,14 @@ async def test_github_programming_language_is_first_party_structured_evidence():
 
 @pytest.mark.parametrize(
     "response,budget,expected",
-    [("connect", 2, 2), (503, 2, 2), (429, 2, 1), (503, 1, 1)],
+    [
+        ("connect", 2, 2),
+        ("timeout", 2, 2),
+        ("timeout", 1, 1),
+        (503, 2, 2),
+        (429, 2, 1),
+        (503, 1, 1),
+    ],
 )
 async def test_budgeted_transient_retry_for_public_lookups(response, budget, expected):
     calls = []
@@ -224,6 +231,8 @@ async def test_budgeted_transient_retry_for_public_lookups(response, budget, exp
     def receive(request):
         calls.append(request)
         if len(calls) == 1:
+            if response == "timeout":
+                raise httpx.ReadTimeout("private diagnostic")
             if response == "connect":
                 raise httpx.ConnectError("private diagnostic")
             return httpx.Response(response)
@@ -250,6 +259,32 @@ async def test_budgeted_transient_retry_for_public_lookups(response, budget, exp
     assert "diagnostic" not in report.model_dump_json()
     if expected == 2:
         assert report.attempts[1].status == "ok" and not report.uncovered
+
+
+@pytest.mark.parametrize(
+    "names,expected",
+    [
+        ({"public": True}, 2),
+        ({"searxng": "https://search.example.org"}, 1),
+        ({"tavily": "key", "public": True}, 2),
+        ({"tavily": "key"}, 1),
+    ],
+)
+async def test_short_timeout_retry_only_for_the_sole_free_specialist(names, expected):
+    seen = []
+
+    def upstream(request):
+        seen.append(request.url.host)
+        raise httpx.ReadTimeout("secret detail")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as h:
+        report = await Research(Sources(h, **names)).search(
+            Query(queries=["flask"], domains=["github.com"], topic="code")
+        )
+    assert report.calls == expected == len(seen)
+    assert report.unavailable and "secret" not in report.feedback()
+    if "public" in names and len(names) == 1:
+        assert seen == ["api.github.com", "api.github.com"]
 
 
 async def test_no_automatic_paid_retry_after_ambiguous_transport_failure():
