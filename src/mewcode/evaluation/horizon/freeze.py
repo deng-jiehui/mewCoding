@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
-_SUITE = "evaluation/horizon/"
+_SUITES = ("evaluation/horizon/", "evaluation/verified/")
 _HERE = Path(__file__).resolve().parent
 
 
@@ -38,7 +38,8 @@ def runtime_digest(package: Path | None = None) -> str:
     return _fingerprint(
         (p.relative_to(root).as_posix(), p.read_bytes())
         for p in root.rglob("*")
-        if p.suffix in {".py", ".md"} and not p.is_relative_to(root / _SUITE)
+        if p.suffix in {".py", ".md"}
+        and not p.relative_to(root).as_posix().startswith(_SUITES)
     )
 
 
@@ -66,7 +67,7 @@ def materialize(data: bytes, target: Path):
             ):
                 raise ValueError("非法源码归档路径")
             rel = path.relative_to("src/mewcode")
-            if rel.as_posix().startswith(_SUITE):
+            if rel.as_posix().startswith(_SUITES):
                 continue
             dest = package / rel
             dest.parent.mkdir(exist_ok=True, parents=True)
@@ -77,10 +78,12 @@ def materialize(data: bytes, target: Path):
         or not (package / "__init__.py").is_file()
     ):
         raise ValueError("此版本缺少可执行的 AgentLoop")
-    for path in _HERE.rglob("*.py"):
-        dest = package / _SUITE / path.relative_to(_HERE)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(path.read_bytes())
+    for suite in _SUITES:
+        parent = _HERE.parents[1] / suite
+        for path in parent.rglob("*.py"):
+            dest = package / suite / path.relative_to(parent)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(path.read_bytes())
 
 
 def main():
