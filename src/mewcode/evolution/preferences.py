@@ -186,6 +186,40 @@ def _matches(text: str) -> dict[str, str]:
     return result
 
 
+_REPORT_REQUEST = re.compile(
+    r"^\s*(?:(?:本项目|本仓库|下次起|以后|今后|最后|这次|本次|本轮|默认|请你?|最终)\s*){0,4}"
+    r"(?:改用|用|以|使用|采用)\s*(?:markdown\s*)?"
+    r"(?:表格|分点|分条|列表|段落)(?:形式|方式)?\s*(?:汇报|回答|回复|答复)"
+    r"|^\s*(?:please\s+)?(?:reply|respond|answer|report)\s+(?:in|with|as)\s+"
+    r"(?:bullet points|paragraphs|a table)\b",
+    re.IGNORECASE,
+)
+
+
+def requested_report(text: str) -> str:
+    """只用当轮给助手的明确汇报要求约束已学流程，不保存、拼接或复述用户原文。"""
+    if (
+        private(text)
+        or len(text) > 500
+        or _QUOTED.search(text)
+        or _EXACT_REPLY.search(text)
+        or re.search(
+            r"[?？]|忘记|忘掉|不要|不用|禁止|清除|别用|\b(?:not|never)\b",
+            text,
+            re.IGNORECASE,
+        )
+    ):
+        return ""
+    formats = set()
+    for sentence in _SENTENCE.split(text):
+        for clause in _style_clauses(sentence):
+            if clause and _REPORT_REQUEST.search(clause):
+                formats.add(_matches(clause).get("format"))
+    if len(formats) != 1:
+        return ""
+    return _PRESENTATION.get(formats.pop(), "")
+
+
 def preference_choices() -> dict[str, list[str]]:
     """前端只展示可枚举的表达习惯，不暴露本地委派策略。"""
     return {k: list(items) for k, items in _PATTERNS.items() if k != "delegation"}

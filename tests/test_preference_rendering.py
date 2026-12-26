@@ -68,3 +68,67 @@ def test_one_off_style_and_retraction_suppress_the_persistent_template():
     assert "表头" not in pref.hint("请忘记格式偏好")
     assert "表头" in pref.hint("后续工作")
     assert not pref.hint("这次不要记忆")
+
+
+@pytest.fixture
+def learned_workflow(tmp_path):
+    from mewcode.evolution.adaptation import LearningTurn, LocalLearning
+
+    store = LocalLearning(tmp_path, tmp_path)
+    skills = {"review": "7"}
+    for i in range(3):
+        store.complete(
+            str(i), f"评审模块 {i}", skills, ["read_file", "search_code"], True
+        )
+    assert "技能经验" in store.hint("评审", skills)
+
+    class Active:
+        def active_versions(self):
+            return skills
+
+    async def render(request):
+        turn = LearningTurn(store, request, Active())
+        await turn.refresh()
+        assert "本轮明确要求" not in turn.feedback
+        return turn.reminder()
+
+    return render
+
+
+@pytest.mark.parametrize(
+    "request_text,cue",
+    [
+        ("评审业务入口。最后请用表格汇报发现。", "表头"),
+        ("评审。以后改用分点回复检查结果。", "- "),
+        ("这次请用段落形式回答。", "自然段"),
+        ("Review the module. Please reply in bullet points.", "- "),
+    ],
+)
+async def test_learned_steps_preserve_this_turns_explicit_report(
+    learned_workflow, request_text, cue
+):
+    text = await learned_workflow(request_text)
+    assert "技能经验" in text and "最终答复" in text and cue in text
+    assert "用户习惯" not in text and "业务入口" not in text
+    assert "最终答复" not in await learned_workflow("继续评审")
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "修改 API，用表格形式输出内容。",
+        "实现客服用表格回复的功能。",
+        "不要用表格回复。",
+        "忘掉用表格汇报的偏好。",
+        "请用表格汇报，最后只返回 JSON。",
+        "评审。请用段落形式回答。请用表格汇报。",
+        "用户说请用分点回复。",
+        "请用表格汇报吗？",
+        "Translate: please reply in bullet points.",
+        "这次请用表格汇报。不要记住这些内容。",
+    ],
+)
+async def test_skill_cannot_infer_a_template_from_ambiguous_text(
+    learned_workflow, request_text
+):
+    assert "最终答复" not in await learned_workflow(request_text)

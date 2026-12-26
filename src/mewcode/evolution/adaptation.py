@@ -17,6 +17,7 @@ from mewcode.evolution.preferences import (
     Preferences,
     preference_signal,
     private,
+    requested_report,
     retractions,
     scenario,
 )
@@ -276,6 +277,16 @@ class LearningTurn:
             )
         except (OSError, sqlite3.Error, ValueError):
             self.error = "无法读取自适应经验，本次跳过学习"
+
+    def reminder(self) -> str:
+        """把当轮汇报要求与已学步骤一起展示，读取历史时仍只返回已学经验。"""
+        if not self.feedback or not self.versions:
+            return self.feedback
+        report = requested_report(self.text)
+        if not report:
+            return self.feedback
+        suffix = f"\n本轮明确要求：{report}"
+        return self.feedback[: 1200 - len(suffix)] + suffix
 
     def record_preload(self) -> None:
         """主任务首次看见获准的完整预读时，只记录步骤，不接收路径或文件内容。"""

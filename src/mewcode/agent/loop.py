@@ -259,7 +259,7 @@ class AgentLoop:
             )
             if self._learning:
                 await self._learning.refresh()
-                rtext = "\n\n".join(filter(None, (rtext, self._learning.feedback)))
+                rtext = "\n\n".join(filter(None, (rtext, self._learning.reminder())))
             round_tools = tools
             editing = False
             if self._team and self._team.tracks_progress:
