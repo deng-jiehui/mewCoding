@@ -50,6 +50,28 @@ _QUOTE = re.compile(
 _MENTION = re.compile(r"智能体|代理|分工|委派|并行|分头|agents?\b", re.IGNORECASE)
 
 
+def requested_line_edit(prompt: str) -> bool:
+    """用户限定一行时优先提供行号，避免用一行内容替换整个函数或配置块。"""
+    for clause in re.split(r"[。！？.!?\n,，;；]", prompt):
+        if re.search(
+            r"不要|禁止|无需|不必|不应|别|不能|不[只仅]|不限|\b(?:not|never|avoid|don['’]t)\b",
+            clause,
+            re.IGNORECASE,
+        ):
+            continue
+        if re.search(
+            r"(?:只(?:需|能)?|仅(?:需|能)?|限于)\s*(?:修改|改动?|更改|替换|更新)"
+            r"\s*(?:第\s*\d+|一|1)\s*行"
+            r"|\b(?:(?:only|just)\s+(?:edit|change|update|replace)"
+            r"|(?:edit|change|update|replace)\s+(?:only|just))"
+            r"\s+(?:(?:one|1|a single)\s+line|line\s+\d+)\b",
+            clause,
+            re.IGNORECASE,
+        ):
+            return True
+    return False
+
+
 def without_examples(text: str) -> str:
     """不让引文和代码里的分工命令申请额外调用，保留引号中的普通文件名。"""
 

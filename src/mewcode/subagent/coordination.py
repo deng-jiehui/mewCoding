@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from mewcode import delegation
 from mewcode.config import Config
 from mewcode.conversation import Conversation
+from mewcode.delegation import requested_line_edit
 from mewcode.evolution.preferences import private
 from mewcode.permission.rules import RuleSet
 from mewcode.providers.base import (
@@ -91,6 +92,15 @@ def _targets(text: str) -> tuple[str, ...]:
     return tuple(paths)
 
 
+_NO_PRELOAD = re.compile(
+    r"(?:不要|不用|无需|禁止|不许|不允许|不可|不能|不得|(?<![分识区])别|不必|暂不|不准|先不)"
+    r"(?:直接|自动|提前|调用|擅自|再|先|去|\s)*(?:预?读|查阅|查看|打开|访问文件|read_file)"
+    r"|\b(?:do not|don['’]t|never|avoid|without|no)\s+"
+    r"(?:(?:automatically|directly)\s+)?(?:read(?:ing|_file)?|open(?:ing)?|preload(?:ing)?)\b",
+    re.IGNORECASE,
+)
+
+
 _GENERIC = ("入口、依赖及最小改动边界", "失败路径、反例及回归测试")
 _PLANNER = (
     "你是代码任务调度器。判断是否存在两个以上能独立阅读代码、互不依赖的调查方向。"
@@ -122,6 +132,8 @@ def route(text: str) -> Decision:
     text = delegation.without_examples(text)
     if delegation.explanation_only(text):
         return Decision("solo", "解释或概念性问题", block=True)
+    if _NO_PRELOAD.search(text):
+        return Decision("solo", "用户限制读取，不自动调查", block=True)
     if delegation.requested(text):
         files = _targets(text)
         return Decision(
@@ -138,8 +150,13 @@ def route(text: str) -> Decision:
         re.IGNORECASE,
     ):
         return Decision("solo", "串行依赖或讲解", block=True)
+    if requested_line_edit(text):
+        files = _targets(text)
+        if len(files) == 1:
+            return Decision("solo", "指定文件的单行修改", files, preload=True)
+        return Decision("solo", "单行修改，位置待确认")
     if not _ACTION.search(text) or re.search(
-        r"错别字|拼写|typo\b|仅改一行", text, re.IGNORECASE
+        r"错别字|拼写|typo\b", text, re.IGNORECASE
     ):
         return Decision("solo", "无需额外调查")
     files = _targets(text)
@@ -490,7 +507,7 @@ class Collaboration:
             or "read_file" not in self.names
             or type(self.registry.get("read_file")) is not ReadFileTool
             or not any(t.name in {"edit_file", "write_file"} for t in tools)
-            or not 2 <= len(paths) <= 6
+            or not 1 <= len(paths) <= 6
             or any(private(p) or len(p) > 240 for p in paths)
         ):
             return
@@ -628,7 +645,7 @@ class Collaboration:
             return self.report
         tasks = await self._assess() if decision.mode == "assess" else decision.tasks
         self.reconsider = decision.reconsider
-        self._assign(tasks, decision.reason)
+        self._assign(() if decision.mode == "solo" else tasks, decision.reason)
         return self.report
 
     def _assign(self, tasks: tuple[str, ...], reason: str) -> None:

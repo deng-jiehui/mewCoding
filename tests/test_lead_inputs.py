@@ -1,4 +1,4 @@
-"""明确的多文件修改任务复用主任务真实读取，临时证据不进入会话。"""
+"""明确的修改任务复用主任务真实读取，临时证据不进入会话。"""
 
 import pytest
 
@@ -9,7 +9,7 @@ from mewcode.conversation import Conversation
 from mewcode.permission.engine import PermissionEngine
 from mewcode.providers.base import Done, TextDelta, ToolCallDone
 from mewcode.providers.openai import OpenAIProvider
-from mewcode.subagent.coordination import Collaboration
+from mewcode.subagent.coordination import Collaboration, route
 from mewcode.tools import ToolContext, default_registry
 
 TASK = "请修改 a.py 和 b.py 中的常量"
@@ -215,3 +215,46 @@ async def test_compaction_drops_preloaded_text_and_preloaded_edit_scope(project)
     assert "主任务已用 read_file" not in str(probe.lead)
     assert not ctx.read_spans
     assert (project / "a.py").read_bytes() == b"x = 1\n"
+
+
+def test_independent_reads_are_not_a_prohibition():
+    assert route("请分别读取 a.py 和 b.py 并修改").mode == "parallel"
+
+
+@pytest.mark.parametrize(
+    ("mode", "text"),
+    [
+        ("auto", "修复 a.py 的默认值。仅改一行并验证。"),
+        ("lead", "Update a.py. Only change one line."),
+    ],
+)
+async def test_single_named_line_uses_real_primary_read_and_no_agent(
+    project, mode, text
+):
+    probe, ctx, _, _ = await exercise(project, text, mode=mode, edit=True)
+    assert len(tool_results(probe.lead[0])) == 1
+    assert "x = 1" in tool_results(probe.lead[0])[0]
+    assert not probe.agents
+    assert (project / "a.py").read_bytes() == b"x = 3\n"
+    assert not ctx.read_spans
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "修改 a.py，仅改一行，不要读取文件。",
+        "Update a.py. Only change one line. Do not read files.",
+        "修改 a.py 和 b.py，禁止预读文件。",
+        "修改 a.py，仅改一行，不可先读代码。",
+        "先等我确认再修改 a.py，只改一行。",
+        "修改 a.py，不要只改一行。",
+        "修复 ../a.py，只改一行。",
+        "修复 https://example.org/a.py，只改一行。",
+        "修改 a.py 和 b.py，仅改一行。",
+        "修改代码，仅改一行，具体位置待定。",
+    ],
+)
+async def test_ambiguous_or_prohibited_read_is_never_implicit(project, text):
+    probe, ctx, _, _ = await exercise(project, text)
+    assert not tool_results(probe.lead[0])
+    assert not ctx.read_spans

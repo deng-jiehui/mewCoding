@@ -32,10 +32,10 @@ from mewcode.agent.progress import (
     claims_change,
     claims_tests_passed,
     requested_baseline,
-    requested_line_edit,
     with_note,
 )
 from mewcode.conversation import Conversation
+from mewcode.delegation import requested_line_edit
 from mewcode.errors import ProviderError
 from mewcode.providers.base import (
     TRUNCATED_STOP_REASONS,
