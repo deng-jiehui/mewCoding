@@ -272,3 +272,18 @@ python -m mewcode.evaluation.horizon.open_web --output .\open-web.json
 | 7 | 孙中山创办中山大学的年份 | [中山大学简介](https://www.sysu.edu.cn/xxg/zdjj1.htm) |
 
 允许同一发布域名下其他页面。响应必须包含搜索时间、成功或部分成功的搜索状态、非零的检索和模型调用次数。要求模型收到的官网材料同时包含指定对象与事实值，数字必须在摘录中。回答值须和引用同句出现，且所引证据要和送入模型的证据一致。请求失败也计入分母，用量未知单列。日期、计量单位和词句以固定模式检查，可能漏掉同义表述，也无法排除碰巧出现相同数字或其他语义错误。此项衡量引用和值的对应关系，不能替代逐项人工核实。
+
+
+## 首轮分工是否合适
+
+`d3e8f00` 固定了 20 道开发题与 12 道保留题。每组一半适合并行调查，一半先由主任务处理。题目覆盖中英文审查、单行修改、共享入口、串行条件、禁止读取、等待确认、用户独做偏好、明确要求协同和剩余请求不足。小型工程在临时目录生成，不访问实际业务项目。
+
+```powershell
+python -m mewcode.evaluation.horizon.routing --config .\local.yaml --split dev --output .\dispatch-dev.json
+python -m mewcode.evaluation.horizon.routing --config .\local.yaml --split holdout --output .\dispatch-holdout.json
+python -m mewcode.evaluation.horizon.routing --regrade .\dispatch-holdout.json
+```
+
+每题运行真实的 `Collaboration.plan`。只有进入规划分支才调用一次本机模型，模型不获得工具，最多生成 192 个令牌。其余决策由范围、权限、预算与依赖规则完成。只读预检可以读取临时文件。用最终首轮分工决定计分，另外核对禁止委派标记、不可读情形与规划请求中断。没有启动调查者或运行题目里的工作。请求计数只包含实际规划请求。复判从已归档的决策和题目重新计算各项分数，不请求模型。
+
+这里的适合分工是预先设定的工程偏好。任务里可能存在其他有效分工，能预测是否启动调查，也无法据此得出节省时间或提高代码质量的结论。实际交付效果另见[长任务对照](long-horizon-results.md#五道保留题与同版单智能体)。
