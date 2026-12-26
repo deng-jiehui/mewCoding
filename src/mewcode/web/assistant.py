@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from mewcode.evolution.preferences import Preferences, private, scenario
 from mewcode.providers.sse import iter_sse
 
+from .followup import contextual_query
 from .grounding import CITE, issue, validate_answer
 from .research import (
     Evidence,
@@ -295,6 +296,7 @@ class Assistant:
         chat: Chat,
         *,
         history: list[dict] | None = None,
+        search_focus: str = "",
         preferences: Preferences | None = None,
         progress: Callable[[dict], None] | None = None,
     ) -> Answer:
@@ -320,6 +322,8 @@ class Assistant:
         messages = [{"role": "system", "content": instruction}]
         if history and not chat.temporary:
             messages.extend(history)
+        if not history or chat.temporary or chat.images or mode == "off":
+            search_focus = ""
         prompt = chat.message.strip() or "请描述图片中的内容"
         if chat.images:
             parts = [{"type": "text", "text": prompt}]
@@ -474,6 +478,9 @@ class Assistant:
                 if not new:
                     continue
                 query = query.model_copy(update={"queries": new})
+                if not searches and search_focus:
+                    seen.update(q.casefold() for q in new)
+                    query = contextual_query(query, search_focus)
                 report = await lookup(query)
                 accepted.append(
                     {
@@ -505,6 +512,8 @@ class Assistant:
                     return result("请提供不含敏感信息的公开检索关键词。")
                 if exact_project:
                     query = query.model_copy(update={"topic": "code"})
+                elif search_focus:
+                    query = contextual_query(query, search_focus)
                 report = await lookup(query)
                 if exact_project and any(
                     "github" in source.engines
@@ -548,9 +557,11 @@ class Assistant:
                     "role": "user",
                     "content": (
                         f"上次未通过核对，原因是{issue(text, evidence, project=project)}。"
-                        "根据前述检索结果重新作答。只写证据明确支持的内容，每个事实后写 [S编号]。只允许引用 "
-                        + "、".join(s.id for s in evidence)
-                        + "，不输出网址。"
+                        "根据本轮证据重新回答用户原问题。简短答案也要在同一句末尾附上"
+                        "对应编号。只能选用以下编号中的实际支持者："
+                        + "、".join(f"[{s.id}]" for s in evidence)
+                        + "。不要输出网址或单列来源。若相关资料未给出所问信息，"
+                        "明确说无法确认，附上已查的相关资料编号，不要猜测。"
                     ),
                 }
             )

@@ -26,6 +26,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 from mewcode.evolution.preferences import Preferences, private
 
 from .assistant import Answer, Chat
+from .followup import public_focus
 
 
 class ServiceError(Exception):
@@ -103,6 +104,7 @@ class Ticket:
     history: list[dict] = field(default_factory=list)
     preferences: Preferences = field(default_factory=Preferences)
     cached: dict | None = None
+    search_focus: str = ""
 
 
 def fingerprint(chat: Chat) -> str:
@@ -178,6 +180,14 @@ class Store:
                     select(Active).where(Active.owned(who), Active.chat_id == cid)
                 ):
                     raise ServiceError(409, "当前会话正在生成回答")
+                if not chat.temporary and not chat.images and chat.search != "off":
+                    ticket.search_focus = public_focus(
+                        chat.message,
+                        [
+                            (e.question, e.result, bool(e.image_count))
+                            for e in entries[-4:]
+                        ],
+                    )
                 for entry in entries:
                     question = entry.question
                     if entry.image_count:

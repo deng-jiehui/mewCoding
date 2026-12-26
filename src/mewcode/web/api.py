@@ -372,6 +372,7 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
                 answer = await assistant.answer(
                     chat,
                     history=ticket.history,
+                    search_focus=ticket.search_focus,
                     preferences=ticket.preferences,
                     progress=progress,
                 )
