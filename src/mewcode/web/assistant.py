@@ -122,6 +122,18 @@ class Answer(BaseModel):
     citations: list[Evidence] = Field(default_factory=list)
     links: list[PageLink] = Field(default_factory=list)
     search_calls: int = 0
+    # 旧对话可能没有这些信息，不将未知值解释成未调用。
+    model_calls: int | None = Field(default=None, ge=0)
+    search_status: Literal[
+        "unknown",
+        "not_used",
+        "not_configured",
+        "unavailable",
+        "empty",
+        "links_only",
+        "partial",
+        "evidence",
+    ] = "unknown"
     warnings: list[str] = Field(default_factory=list)
     searched_at: str | None = None
 
@@ -415,15 +427,28 @@ class Assistant:
         links: dict[str, PageLink] = {}
         warnings: list[str] = []
         seen: set[str] = set()
-        calls, searches = 0, 0
+        calls, searches, model_calls = 0, 0, 0
         unavailable = True
+        partial = False
         last_search = None
         can_search = mode != "off" and bool(
             self.web.sources.names(Query(queries=["test"]))
         )
 
         def result(text: str, cited=None):
+            if not searches:
+                state = "not_used"
+            elif not calls:
+                state = "not_configured"
+            elif unavailable:
+                state = "unavailable"
+            elif not evidence:
+                state = "links_only" if links else "empty"
+            else:
+                state = "partial" if partial else "evidence"
             return Answer(
+                model_calls=model_calls,
+                search_status=state,
                 answer=text,
                 citations=cited or [],
                 links=list(links.values())[:3],
@@ -434,10 +459,15 @@ class Assistant:
 
         if mode == "required" and not can_search:
             warnings.append("未配置搜索源")
-            return result("当前没有可用的搜索服务，无法核实。")
+            return Answer(
+                answer="当前没有可用的搜索服务，无法核实。",
+                warnings=warnings,
+                model_calls=0,
+                search_status="not_configured",
+            )
 
         async def lookup(query: Query) -> Report:
-            nonlocal calls, searches, last_search, unavailable
+            nonlocal calls, searches, last_search, unavailable, partial
             # 用户显式限制优先于模型给的查询参数。
             query = query.model_copy(
                 update=chat.search_options.model_dump(exclude_unset=True)
@@ -486,6 +516,9 @@ class Assistant:
                     "使用该项目的第三方示例不构成证据。"
                 )
             unavailable = unavailable and report.unavailable
+            partial |= bool(report.uncovered) or any(
+                item.status in {"error", "partial"} for item in report.attempts
+            )
             evidence.extend(report.sources)
             links.update((item.url, item) for item in report.links)
             for item in evidence:
@@ -527,8 +560,10 @@ class Assistant:
             return report
 
         async def complete(tools=False):
+            nonlocal model_calls
             if progress:
                 progress({"stage": "model"})
+            model_calls += 1
             return await self.model.complete(
                 messages,
                 vision=bool(chat.images),
@@ -555,6 +590,9 @@ class Assistant:
             use_tools = (
                 can_search and self.model.tool_calling and searches < 2 and calls < 12
             )
+            if searches and not evidence and not use_tools:
+                # 已无补搜机会，也没有可用依据，不请求模型编写无法引用的答复。
+                break
             prefetch = (
                 (exact_project or not self.model.tool_calling)
                 and mode == "required"

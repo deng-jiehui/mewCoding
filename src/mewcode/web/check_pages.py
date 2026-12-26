@@ -157,6 +157,8 @@ def check_answer(index: int, data: dict) -> dict:
     answer = data["answer"]
     calls = data["search_calls"]
     searched_at = data.get("searched_at")
+    state = data.get("search_status", "unknown")
+    model_calls = data.get("model_calls")
     if not 0 <= calls <= 12:
         raise ValueError("检索调用次数无效")
     answer_hit = bool(re.search(_ANSWER[index], answer, re.IGNORECASE))
@@ -178,7 +180,16 @@ def check_answer(index: int, data: dict) -> dict:
         "answer_hit": answer_hit,
         "target_cited": target,
         "evidence_hit": evidence_hit,
-        "joint": bool(answer_hit and evidence_hit and calls and searched_at),
+        "search_status": state,
+        "model_calls": model_calls,
+        "joint": bool(
+            answer_hit
+            and evidence_hit
+            and calls
+            and searched_at
+            and (model_calls is None or model_calls > 0)
+            and state in {"unknown", "evidence", "partial"}
+        ),
         "kind": kind,
         "calls": calls,
         "searched_at": searched_at,
@@ -212,6 +223,10 @@ def probe_answers(client: httpx.Client, *, targeted: bool = False) -> dict:
     return {
         "total": len(rows),
         "failed": sum("error" in v for v in rows),
+        "unavailable": sum(v.get("search_status") == "unavailable" for v in rows),
+        "no_model": sum(v.get("model_calls") == 0 for v in rows),
+        "model_calls": sum(v.get("model_calls") or 0 for v in rows),
+        "unknown_calls": sum(v.get("model_calls") is None for v in rows),
         "upstream": sum(v.get("calls", 0) for v in rows),
         "rows": rows,
         **{
@@ -281,7 +296,9 @@ def main():
         print(
             f"共 {result['total']} 题，回答命中 {result['answer_hit']}，"
             f"引用目标页 {result['target_cited']}，引用有依据 {result['evidence_hit']}，"
-            f"三者同时通过 {result['joint']}，服务错误 {result['failed']}。"
+            f"三者同时通过 {result['joint']}，HTTP 错误或超时 {result['failed']}，"
+            f"搜索源不可用 {result['unavailable']}，未调用模型 {result['no_model']}，"
+            f"已记录模型请求 {result['model_calls']} 次，用量未知 {result['unknown_calls']} 题。"
         )
         return int(result["joint"] != result["total"])
     print(

@@ -253,3 +253,29 @@ def test_answer_probe_sends_only_six_temporary_public_questions():
         result = probe_answers(client)
     assert len(calls) == result["total"] == 6
     assert result["failed"] == 1 and result["joint"] == 0 and result["upstream"] == 5
+
+
+def test_answer_probe_counts_200_without_search_evidence_separately():
+    from mewcode.web.check_pages import probe_answers
+
+    def route(req):
+        return httpx.Response(
+            200,
+            json={
+                "answer": "暂时无法核实",
+                "search_status": "unavailable",
+                "model_calls": 0,
+                "search_calls": 1,
+                "citations": [],
+                "warnings": ["故障"],
+                "searched_at": "2026-01-02T03:04:05+00:00",
+            },
+        )
+
+    with httpx.Client(
+        transport=httpx.MockTransport(route), base_url="https://web.test"
+    ) as client:
+        result = probe_answers(client)
+    assert result["failed"] == 0 and result["unavailable"] == 6
+    assert result["no_model"] == 6 and result["model_calls"] == 0
+    assert result["upstream"] == 6 and result["joint"] == 0

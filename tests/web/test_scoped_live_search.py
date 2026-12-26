@@ -215,3 +215,95 @@ async def test_required_search_says_unavailable_without_inventing_an_answer():
         assert "不可用" in answer.answer and not answer.citations
         assert calls == ["search.example.org"] and answer.search_calls == 1
         assert "do not return" not in answer.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "response,state,model_calls",
+    [
+        (None, "unavailable", 0),
+        ({"results": []}, "empty", 0),
+        (
+            {"results": [{"title": "Alpha", "url": "https://docs.example.org/"}]},
+            "links_only",
+            0,
+        ),
+        (
+            {
+                "results": [
+                    {
+                        "title": "Alpha",
+                        "content": "Alpha manual",
+                        "url": "https://docs.example.org/",
+                    }
+                ]
+            },
+            "evidence",
+            1,
+        ),
+        (
+            {
+                "results": [
+                    {
+                        "title": "Alpha",
+                        "content": "Alpha manual",
+                        "url": "https://docs.example.org/",
+                    }
+                ],
+                "unresponsive_engines": [["other", "blocked"]],
+            },
+            "partial",
+            1,
+        ),
+    ],
+)
+async def test_report_search_status_distinct_from_http_success_and_generation(
+    response, state, model_calls
+):
+    from mewcode.web.assistant import Assistant, Chat, Model
+
+    from .test_assistant import reply
+
+    seen = []
+
+    def serve(req):
+        seen.append(req.url.host)
+        if req.url.host == "model.test":
+            return reply("Alpha manual [S1].")
+        return (
+            httpx.Response(200, json=response)
+            if response is not None
+            else httpx.Response(429)
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as http:
+        model = Model(http, "https://model.test/v1", "text", "", "", tool_calling=False)
+        research = Research(Sources(http, searxng="https://search.example.org"))
+        data = await Assistant(model, research).answer(
+            Chat(
+                message="Alpha",
+                search="required",
+                search_options={"domains": ["docs.example.org"]},
+            )
+        )
+    assert data.search_status == state
+    assert data.search_calls == seen.count("search.example.org") == 1
+    assert data.model_calls == seen.count("model.test") == model_calls
+    assert bool(data.citations) == bool(model_calls)
+
+
+async def test_missing_search_source_and_off_are_distinct():
+    from mewcode.web.assistant import Assistant, Chat, Model
+
+    from .test_assistant import reply
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: reply("没有检索"))
+    ) as http:
+        assistant = Assistant(
+            Model(http, "https://model.test/v1", "text", "", ""),
+            Research(Sources(http)),
+        )
+        missing = await assistant.answer(Chat(message="查证天气", search="required"))
+        offline = await assistant.answer(Chat(message="写诗", search="off"))
+        assert missing.search_status == "not_configured" and missing.model_calls == 0
+        assert offline.search_status == "not_used" and offline.model_calls == 1
