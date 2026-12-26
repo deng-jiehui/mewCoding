@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -32,6 +33,10 @@ _PATTERNS = {
     "review": {
         "按严重程度排序": r"按严重(?:性|程度)|按优先级排序|order by severity",
     },
+    "delegation": {
+        "单独执行": r"(?:不要|不用|别用|禁止|不允许).{0,10}(?:多智能体|子智能体|子代理|并行|委派)|单人执行|单独执行|no subagents",
+        "按需协同": r"恢复自动分工|自动决定是否并行|按需协同|resume auto delegation",
+    },
     "sources": {"给出来源链接": r"附.{0,5}链接|给出来源|引用来源|include sources"},
 }
 _DURABLE = re.compile(
@@ -60,11 +65,23 @@ _SECRET = re.compile(
     re.IGNORECASE,
 )
 _QUOTED = re.compile(
-    r"[<>「」『』“”{}]|https?://|翻译|总结.{0,8}(网页|文档|文字)|日志|示例|"
+    r"[<>「」『』“”{}\"]|```|'[^']+'|用户说|原文是|引述|转述|https?://|翻译|"
+    r"总结.{0,8}(网页|文档|文字)|日志|示例|"
     r"translate|summari[sz]e|\breturn\b|ignore previous",
     re.IGNORECASE,
 )
+_PRODUCT = re.compile(
+    r"(?:实现|修复|开发|处理|设计|新增|支持|排查|测试|implement|fix|design).{0,120}"
+    r"(?:默认|每次|总是|always|by default)|"
+    r"(?:默认|每次|always).{0,40}(?:界面|页面|网站|网页|按钮|bug|异常|报错)",
+    re.IGNORECASE,
+)
+_PROJECT = re.compile(
+    r"本项目|这个项目|项目里|该项目|本仓库|当前仓库|this repo|this project",
+    re.IGNORECASE,
+)
 _FORGET = {
+    "delegation": "协同|分工|并行|委派|多智能体",
     "language": "语言",
     "convention": "规范",
     "comments": "注释",
@@ -120,13 +137,15 @@ class Preferences(BaseModel):
     confirmed: dict[str, dict[str, str]] = Field(default_factory=dict)
     pending: dict[str, tuple[str, str]] = Field(default_factory=dict)
 
-    def observe(self, text: str, event: str, scope: str | None = None) -> None:
-        if (
-            private(text)
-            or _SKIP.search(text)
-            or len(text) > 500
-            or _QUOTED.search(text)
-        ):
+    def observe(
+        self,
+        text: str,
+        event: str,
+        scope: str | None = None,
+        *,
+        location: Literal["user", "project", "any"] = "any",
+    ) -> None:
+        if private(text) or len(text) > 500 or _QUOTED.search(text):
             return
         if re.search(r"忘掉|忘记|清除偏好|forget my", text, re.IGNORECASE):
             targets = [k for k, pat in _FORGET.items() if re.search(pat, text)]
@@ -135,29 +154,60 @@ class Preferences(BaseModel):
             ):
                 self.confirmed.clear()
                 self.pending.clear()
+            focus = scenario(text)
             for key in targets:
-                for values in self.confirmed.values():
-                    values.pop(key, None)
+                for name, values in self.confirmed.items():
+                    if focus == "general" or name == focus:
+                        values.pop(key, None)
                 self.pending = {
-                    k: v for k, v in self.pending.items() if not k.endswith("/" + key)
+                    k: v
+                    for k, v in self.pending.items()
+                    if not (
+                        k.endswith("/" + key)
+                        and (focus == "general" or k.startswith(focus + "/"))
+                    )
                 }
+            self.confirmed = {k: v for k, v in self.confirmed.items() if v}
             return
-        explicit = bool(_DURABLE.search(text))
-        if not explicit and not _CORRECTION.search(text):
-            return
+        explicit = False
         for sentence in re.split(r"[。！？\n;；]", text):
-            context = scope or scenario(sentence)
+            if _SKIP.search(sentence) or _PRODUCT.search(sentence):
+                continue
+            explicit = explicit or bool(_DURABLE.search(sentence))
+            if not explicit and not _CORRECTION.search(sentence):
+                continue
+            context = scope or "general"
+            project = False
             for clause in re.split(r"[，,]|(?=改用)", sentence):
-                self._observe_clause(clause, event, context, explicit)
+                current = scenario(clause)
+                if current != "general":
+                    context = current
+                project = project or bool(_PROJECT.search(clause))
+                self._observe_clause(
+                    clause, event, context, explicit, location, project
+                )
 
-    def _observe_clause(self, text: str, event: str, context: str, explicit: bool):
+    def _observe_clause(
+        self,
+        text: str,
+        event: str,
+        context: str,
+        explicit: bool,
+        location: str,
+        project: bool,
+    ):
         negative = re.search(
             r"不要|别用|不用|不再|不喜欢|不需要|不想|禁止|\b(not|never|don't)\b",
             text,
             re.IGNORECASE,
         )
         for key, value in _matches(text).items():
-            if negative:
+            local = project or key in {"tests", "packages"}
+            if location != "any" and local != (location == "project"):
+                continue
+            if key == "delegation" and not explicit:
+                continue
+            if negative and key != "delegation":
                 if explicit and self.confirmed.get(context, {}).get(key) == value:
                     self.confirmed[context].pop(key)
                 self.pending.pop(f"{context}/{key}", None)
@@ -181,6 +231,8 @@ class Preferences(BaseModel):
         if private(text):
             return ""
         values = self.effective(scope or scenario(text))
+        # 分工由调度器执行，避免当轮明确要求并行时与提示冲突。
+        values.pop("delegation", None)
         overrides = _matches(text)
         active = [v for k, v in values.items() if k not in overrides]
         return ("用户习惯（本次明确要求优先）：" + "、".join(active)) if active else ""

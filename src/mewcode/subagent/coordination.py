@@ -195,6 +195,8 @@ class Collaboration:
         registry: ToolRegistry,
         ctx: ToolContext,
         tools: list[ToolSpec],
+        *,
+        prefer_solo: bool = False,
     ) -> CoordinationReport:
         self.provider, self.registry, self.ctx = provider, registry, ctx
         self.report = ctx.turn.coordination = CoordinationReport()
@@ -206,6 +208,8 @@ class Collaboration:
             and (ctx.allowed_tools is None or t.name in ctx.allowed_tools)
         }
         decision = self.decision
+        if prefer_solo and decision.tasks != _GENERIC:
+            decision = Decision("solo", "遵循单独执行偏好", block=True)
         self.report.block_delegation = decision.block
         if self.options.mode == "off" or not self.names or ctx.subagent_kind:
             self.report.reason = "自动分工关闭或无可用读取权限"

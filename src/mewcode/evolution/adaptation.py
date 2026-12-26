@@ -157,8 +157,11 @@ class LocalLearning:
                         )
 
     def hint(self, text: str, skills: dict[str, str]) -> str:
+        return self.guidance(text, skills)[0]
+
+    def guidance(self, text: str, skills: dict[str, str]) -> tuple[str, bool]:
         if private(text):
-            return ""
+            return "", False
         scope = "review" if "code-review" in skills else scenario(text)
         with self._state() as (user, project):
             prefs = Preferences(
@@ -174,7 +177,8 @@ class LocalLearning:
                 recipe = project.recipes.get(f"{name}@{revision}")
                 if recipe and recipe.hint():
                     parts.append(f"/{name} {recipe.hint()}")
-            return "\n".join(filter(None, parts))[:1200]
+            solo = prefs.effective(scope).get("delegation") == "单独执行"
+            return "\n".join(filter(None, parts))[:1200], solo
 
     def complete(
         self,
@@ -187,19 +191,9 @@ class LocalLearning:
         if not text or private(text):
             return
         with self._state(write=True) as (user, project):
-            local = re.search(
-                r"项目|本仓库|this repo|\b(pytest|unittest|pnpm|npm|uv)\b",
-                text,
-                re.IGNORECASE,
-            )
             if verified is not False:
-                targets = (
-                    (user, project)
-                    if re.search(r"忘记|忘掉|清除偏好|forget my", text, re.IGNORECASE)
-                    else (project if local else user,)
-                )
-                for target in targets:
-                    target.preferences.observe(text, event)
+                user.preferences.observe(text, event, location="user")
+                project.preferences.observe(text, event, location="project")
             project.latest = None
             # 多个技能交叉执行时无法归因，跳过本次样本。
             if len(skills) == 1:
@@ -261,6 +255,7 @@ class LearningTurn:
         self.steps: list[str] = []
         self.feedback = ""
         self.error = ""
+        self.prefer_solo = False
         self.versions = {}
         self.dirty = True
 
@@ -284,8 +279,8 @@ class LearningTurn:
         self.dirty = False
         self.versions = self._versions()
         try:
-            self.feedback = await asyncio.to_thread(
-                self.store.hint, self.text, self.versions
+            self.feedback, self.prefer_solo = await asyncio.to_thread(
+                self.store.guidance, self.text, self.versions
             )
         except (OSError, sqlite3.Error, ValueError):
             self.error = "无法读取自适应经验，本次跳过学习"

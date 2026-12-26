@@ -111,7 +111,12 @@ class AgentLoop:
         reason: StopReason = "cancelled"
         try:
             if self._team:
-                plan = await self._team.plan(self._provider, self._reg, self._ctx, tools)
+                if self._learning:
+                    await self._learning.refresh()
+                plan = await self._team.plan(
+                    self._provider, self._reg, self._ctx, tools,
+                    prefer_solo=bool(self._learning and self._learning.prefer_solo),
+                )
                 if plan.block_delegation:
                     tools = [t for t in tools if t.name not in {"agent", "send_message"}]
                 if plan.mode == "parallel":
