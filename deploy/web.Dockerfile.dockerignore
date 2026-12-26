@@ -1,0 +1,14 @@
+**
+!pyproject.toml
+!src/
+!src/mewcode/
+!src/mewcode/**
+!README.md
+!config.example.yaml
+!tests/
+!tests/**
+**/__pycache__/
+**/*.pyc
+**/.mewcode/
+**/mewcode.yaml
+**/.env*

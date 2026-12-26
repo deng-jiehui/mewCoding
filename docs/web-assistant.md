@@ -1,0 +1,146 @@
+# 通用网页助手后端
+
+使用 FastAPI 提供 REST 和 SSE 接口，SQLite 可单机试用，PostgreSQL 支持多进程共享。服务独立运行，不加载本地编程助手的命令、读写文件、MCP、项目指令、技能脚本、对话或密钥。网页端只需要用户访问令牌。服务没有内置聊天页面，`/docs` 提供交互式接口文档。
+
+## 先跑一次搜索
+
+在项目目录的 PowerShell 中执行。无模型密钥也能使用免密的百科和代码库检索。以下示例生成临时访问令牌，不会修改其他进程的环境。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[web]"
+$token = .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))"
+$env:MEW_WEB_CREDENTIALS = ConvertTo-Json -InputObject @(@{token=$token;tenant="demo";user="alice"}) -Compress
+$env:MEW_WEB_PUBLIC_SEARCH = "true"
+$env:MEW_WEB_PORT = "8080"
+```
+
+在本机启动前，如需聊天和识图，设置以下服务器环境变量。模型服务应兼容 `POST {MEW_WEB_MODEL_URL}/chat/completions`。如使用本地、无需鉴权的模型可省略模型密钥。模型名称应使用实际服务提供的名称。
+
+```powershell
+$env:MEW_WEB_MODEL_URL = "https://api.openai.com/v1"
+$env:MEW_WEB_MODEL = "替换为文本模型名称"
+$env:MEW_WEB_VISION_MODEL = "替换为支持图片输入的模型名称"
+$env:MEW_WEB_MODEL_KEY = $env:OPENAI_API_KEY
+# 按需启用真正的网页搜索源
+$env:MEW_WEB_TAVILY_KEY = $env:TAVILY_API_KEY
+$env:MEW_WEB_BRAVE_KEY = $env:BRAVE_SEARCH_API_KEY
+# 模型不支持工具调用时设为 false，明确要求检索的提问会先搜后答
+$env:MEW_WEB_TOOL_CALLING = "true"
+```
+
+**本机开发**可选用以下后台启动方式，保留当前终端的 `$token`。也可直接前台运行 `.\.venv\Scripts\mewcode-web.exe`，按 Ctrl+C 结束。
+
+```powershell
+$job = Start-Process -FilePath ".\.venv\Scripts\mewcode-web.exe" -WindowStyle Hidden -PassThru
+$base = "http://127.0.0.1:$env:MEW_WEB_PORT"
+Start-Sleep -Seconds 3
+$headers = @{Authorization="Bearer $token"}
+Invoke-RestMethod "$base/healthz"
+Invoke-RestMethod "$base/v1/capabilities" -Headers $headers
+$payload = @{queries=@("FastAPI");topic="code";depth="deep";limit=3} | ConvertTo-Json
+$report = Invoke-RestMethod "$base/v1/search" -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($payload))
+$report.sources | Format-Table id, title, host, kind
+$report.warnings
+```
+
+启动需要几秒。默认数据文件为 `~/.mewcode-web.db`。自有 PostgreSQL 设置 `MEW_WEB_DATABASE_URL=postgresql+psycopg://用户:编码后的密码@主机:5432/数据库名`。首次单实例启动会建表，后续变更请先备份并执行迁移。`/healthz` 反映进程存活，`/v1/capabilities` 反映配置情况，二者都不证明上游模型或检索服务可用。
+
+### 使用 Docker Compose
+
+也可沿用上面的令牌与服务器配置，以容器方式代替本机启动。镜像内使用非 root 用户，Web 端口只绑定宿主机回环地址。数据库使用独立命名卷，不映射宿主端口。首次生成的数据库口令应由部署端安全保存，之后沿用同一口令，示例用十六进制避免 URL 转义问题。
+
+```powershell
+$env:MEW_WEB_DB_PASSWORD = [guid]::NewGuid().ToString("N")
+docker compose -f compose.web.yaml up -d --build --wait
+docker compose -f compose.web.yaml ps
+```
+
+停止可用 `docker compose -f compose.web.yaml down`，保留数据卷。`MEW_WEB_PYTHON_IMAGE` 可指定已信任的 Python 3.12 slim 基础镜像。容器内的 `127.0.0.1` 指向容器本身，外部上游需使用可达的 HTTPS 地址。生产还需部署 TLS 网关、密钥管理、备份、监控与网络出口策略。示例数据库账号适合开发验证，生产使用单独的建表账号和受限的业务账号。
+
+## 访问控制
+
+`/v1/*` 全部使用 `Authorization: Bearer <用户访问令牌>`。启动时二选一，未配置身份或同时启用两种模式会拒绝启动。
+
+- `MEW_WEB_CREDENTIALS` 是 JSON 数组。每个令牌为 32–256 位可打印、无空格的 ASCII 字符。给不同用户分配独立随机令牌，不在浏览器中保存整份配置。适合本地或受控试用。
+- `MEW_WEB_JWT` 适合接入已有身份平台。使用管理员配置的 RSA 公钥校验 RS256 访问令牌。把签发方、服务专用受众、租户白名单和多个 `kid` 对应的公钥放在服务器。下面假定签发方已经发布了公钥文件。轮换时先并存新旧公钥并重启，待旧令牌过期后移除旧公钥。
+
+```powershell
+$env:MEW_WEB_CREDENTIALS = $null
+$env:MEW_WEB_JWT = @{
+  issuer="https://id.example.org/realms/team"
+  audience="mew-api"
+  public_keys=@{"key-1"=(Get-Content -Raw -LiteralPath ".\public.pem")}
+  tenants=@("team-a","team-b")
+  scope="mew:chat"
+} | ConvertTo-Json -Depth 4 -Compress
+```
+
+令牌必须带有受信任的 `kid` 和 `typ`，载荷中包含 `iss`、`aud`、`exp`、`iat`、`sub`、`tenant_id` 和含指定权限的 `scope` 字符串。服务从签名后的 `tenant_id` 与 `sub` 获取身份，忽略请求中的租户或用户头。设置专用受众与作用域，身份平台须控制租户成员关系。这里提供资源服务器的验证能力，登录、发令牌、注销及吊销由接入方的身份平台负责。令牌验证参考 [PyJWT](https://pyjwt.readthedocs.io/en/stable/api.html) 和 [JWT 安全建议](https://www.rfc-editor.org/rfc/rfc8725.html)。
+
+会话、请求幂等和偏好均由租户与用户联合隔离。越权会话与不存在的会话同样返回 404。同租户用户共享 `MEW_WEB_RPM` 每分钟请求限额和 `MEW_WEB_CONCURRENCY` 并发限额，默认 30 和 4。数据库短事务预占名额，完成或失败后释放，异常退出后最长 180 秒回收。跨域应用配置 `MEW_WEB_ORIGINS=https://chat.example.org,http://localhost:5173`，来源不带路径或尾斜杠，不接受通配符。默认不开放跨域。
+
+## 对话和图片
+
+```json
+{
+  "message": "请核实 FastAPI 是用什么语言开发的，并引用依据",
+  "request_id": "31d70f14-e07d-4d18-b4fc-43b58e52837a",
+  "search": "required",
+  "search_options": {
+    "topic": "code",
+    "depth": "deep",
+    "domains": ["github.com", "wikipedia.org"],
+    "limit": 4
+  }
+}
+```
+
+`POST /v1/chat` 返回 `answer`、`citations`、`warnings`、`searched_at`、`search_calls`、`request_id` 和 `conversation_id`。按 `citations[].id` 映射正文中的 `[S1]`，用站点、标题和链接渲染来源卡片。摘要来自外界，展示文本需转义。将 `conversation_id` 带到下一轮以继续对话，使用新的 UUID 作为 `request_id`。同一用户对同一请求的成功重试复用结果，内容改变或同一会话正在生成返回 409。超过配额返回 429。模型错误或超时分别返回 502、504。
+
+`images` 接受最多三张 `data:image/png;base64,...`、`data:image/jpeg;base64,...` 或 `data:image/webp;base64,...`。每张最多 1200 万像素，单张编码串最多 560 万字符、合计最多 840 万字符，请求体不超过 900 万字节。仅接受静态图片，解码核验实际格式，纠正方向、缩至 2048 像素内、去元数据并重编码。禁止传任意远程 URL。图片送给视觉模型，历史只留图片数、提问和文字回答。追问需要查看原图时应重新上传。
+
+```powershell
+$data = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path ".\photo.png").Path))
+$payload = @{message="图中有什么？";images=@("data:image/png;base64,$data");search="off";temporary=$true} | ConvertTo-Json
+Invoke-RestMethod "$base/v1/chat" -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($payload))
+```
+
+`temporary: true` 禁止连接历史，不读写偏好，不保存问答，也不持久缓存响应。临时请求仍受限额约束并会调用上游，不能保证上游不留存。普通对话读取最近 10 轮的有限文本，默认保留本地历史。删除偏好与删除会话相互独立。
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /v1/conversations` | 按最近更新时间列出会话 |
+| `GET /v1/conversations/{id}` | 从最新记录起分页，页内按时间正序，列表与详情都支持 `offset`、`limit` |
+| `DELETE /v1/conversations/{id}` | 删除本人的会话及其已保存回答 |
+| `GET /v1/preferences`、`DELETE /v1/preferences` | 查看与清除本人的结构化偏好 |
+
+`POST /v1/chat/stream` 接受同一请求体，返回 `text/event-stream`。浏览器通过 `fetch` 发送 POST 与令牌，按空行组装 SSE 帧后解析 `data:` 中的 JSON，忽略冒号开头的保活行。可能的 `stage` 包括 `model`、`search`、`evidence`、`citation_check`、`delta`、`done`、`error`。禁用搜索时支持 `delta.text` 增量。联网回答在校验完成前只给进度。收到 `done` 后用 `data.answer` 覆盖草稿，勿拼接两遍。若收到 `error`，读取事件内的 `status` 和 `detail`，丢弃草稿。反向代理应关闭缓冲并允许足够的超时时间。
+
+## 搜索与证据
+
+`POST /v1/search` 可独立使用，无需先发起对话。下例只向配置过的检索服务发送公开检索词。
+
+```json
+{
+  "queries": ["FastAPI lifespan", "FastAPI 启动和关闭事件"],
+  "topic": "code",
+  "domains": ["fastapi.tiangolo.com", "github.com"],
+  "depth": "deep",
+  "limit": 6
+}
+```
+
+| 变量 | 来源与用途 |
+| --- | --- |
+| `MEW_WEB_TAVILY_KEY` | [Tavily 高级检索](https://docs.tavily.com/documentation/api-reference/endpoint/search) 与[相关段落提取](https://docs.tavily.com/documentation/api-reference/endpoint/extract)，按上游计费 |
+| `MEW_WEB_BRAVE_KEY` | [Brave Web Search](https://api-dashboard.search.brave.com/documentation/services/web-search) 与扩展摘要 |
+| `MEW_WEB_DEEPSEEK_SEARCH_KEY` | [DeepSeek Search](https://api-docs.deepseek.com/guides/search/)，单个查询按 128 字符截断 |
+| `MEW_WEB_SEARXNG_URL` | 由管理员配置的 [SearXNG](https://docs.searxng.org/dev/search_api.html) 根地址，需开放 JSON 格式 |
+| `MEW_WEB_PUBLIC_SEARCH=true` | 免密中英文百科与项目库。百科可取[正文导语](https://www.mediawiki.org/wiki/Extension:TextExtracts)，GitHub 用于代码或项目查询。这两项覆盖有限，不能代替通用网页索引 |
+
+默认不启用外部搜索。聊天可选 `auto`、`required`、`off`。时效性、明确查证等会要求检索，常规写作、普通看图、明确禁止联网或检测到敏感信号时限制外查。其余问题可由支持工具的模型选择检索。查询过滤无法识别所有秘密，不应提交个人凭证。显式的 `search_options` 优先于模型参数。
+
+一次工具请求支持 1–3 个互补查询，主题 `general`、`news`、`code`，可限制最多 8 个公开域名和日期范围 `day`、`week`、`month`、`year`，每轮 1–10 条。域名按完整域名和子域匹配。过滤明确过期的结果，缺日期的资料带警告，不能据此推断发布日期。`snippets` 使用摘要，`deep` 在预算内补取已命中网页的相关段落。后端不直接请求检索结果或模型提供的任意链接。不同引擎并发请求、去除跟踪参数、合并多源排名和重复片段，兼顾子问题覆盖与站点多样性。聊天最多两轮检索，每次对话请求合计最多 12 次检索及提取请求，单批并发上限 4。单一来源失败可返回部分结果。
+
+工具反馈的 `attempts` 显示各引擎的检索词摘要、状态和命中数，`sources` 保留编号、摘录、域名、URL、来源引擎、查询编号、可用的发布日期和 `snippet/passage` 类型。`uncovered`、`warnings` 与 `guidance` 帮助模型判断是否补查。回答检查本轮引用编号、常见技术实体、日期、部分带单位的数字、百分比及版本号。失败后给模型一次纠正机会，仍失败则返回证据不足的说明。校验无法确认每句的语义蕴含、来源独立性或事实真伪，重要结论应点开原始资料复核。

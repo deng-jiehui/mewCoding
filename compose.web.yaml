@@ -1,0 +1,53 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: mew
+      POSTGRES_USER: mew
+      POSTGRES_PASSWORD: ${MEW_WEB_DB_PASSWORD:?请设置随机的十六进制数据库口令}
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mew -d mew"]
+      interval: 4s
+      timeout: 3s
+      retries: 12
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/web.Dockerfile
+      target: service
+      args:
+        PYTHON_IMAGE: ${MEW_WEB_PYTHON_IMAGE:-python:3.12-slim-bookworm}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${MEW_WEB_PORT:-8080}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+    environment:
+      - MEW_WEB_DATABASE_URL=postgresql+psycopg://mew:${MEW_WEB_DB_PASSWORD:?缺少口令}@db:5432/mew
+      - MEW_WEB_CREDENTIALS
+      - MEW_WEB_JWT
+      - MEW_WEB_MODEL_URL
+      - MEW_WEB_MODEL
+      - MEW_WEB_VISION_MODEL
+      - MEW_WEB_MODEL_KEY
+      - MEW_WEB_TOOL_CALLING
+      - MEW_WEB_TAVILY_KEY
+      - MEW_WEB_BRAVE_KEY
+      - MEW_WEB_DEEPSEEK_SEARCH_KEY
+      - MEW_WEB_SEARXNG_URL
+      - MEW_WEB_PUBLIC_SEARCH
+      - MEW_WEB_ORIGINS
+      - MEW_WEB_RPM
+      - MEW_WEB_CONCURRENCY
+
+volumes:
+  data:

@@ -1,6 +1,12 @@
 # MewCode
 
-MewCode 是一个运行在终端里的 AI 编程助手。它通过对话理解开发任务，调用本地工具读取、搜索和修改代码，并在执行工具前经过权限检查。项目目前支持 Anthropic 和 OpenAI 协议的模型接口。
+MewCode 在终端和桌面端提供编程助手，支持 Anthropic 和 OpenAI 协议。独立的网页后端面向通用问答、看图和联网研究。
+
+| 使用场景 | 入口 | 说明 |
+| --- | --- | --- |
+| 自动分工、代码修改和验证 | `mewcode` 或桌面版 | [任务调度、成本和权限](docs/adaptive-coding.md) |
+| 记忆用户偏好、查看和回退技能经验 | `/learn show` 或 `mewcode-learn show` | [学习与撤销](docs/adaptive-coding.md#技能如何迭代) |
+| 多租户对话、图片、流式输出和多源检索 | `mewcode-web` | [启动服务和接入网页](docs/web-assistant.md) |
 
 ## 主要功能
 
@@ -54,6 +60,8 @@ mewcode --config mewcode.yaml
 
 ## 网页搜索
 
+本节配置本地编程助手。通用网页后端使用单独的服务端配置，见[网页后端的检索设置](docs/web-assistant.md#搜索与证据)。
+
 在当前使用的 YAML 配置中添加 `web_search`，重启后就可以让 Agent 搜索公开网页，例如「查 Python 官方文档，给出 asyncio.TaskGroup 的用法和来源」。命令行版使用正常的配置文件查找顺序。桌面版读取 `~/.mewcode/config.yaml` 和工作目录下的 `mewcode.yaml`，项目配置优先。
 
 ```yaml
@@ -81,11 +89,12 @@ web_search:
 | `/help` | 查看内置帮助 |
 | `/plan` / `/do` | 进入只读计划模式 / 返回执行模式 |
 | `/mode [strict\|default\|permissive]` | 查看或切换权限模式；输入时也可按 Shift+Tab 切换 |
+| `/learn show` | 查看当前偏好和技能经验，支持 `good`、`bad`、`rollback`、`forget` |
 | `/compact` | 手动尝试压缩上下文 |
 | `/clear` | 清空当前对话历史 |
 | `/exit` 或 `/quit` | 退出程序 |
 
-流式输出期间可按 Esc 或 Ctrl+C 中断当前任务；Ctrl+D 可退出输入界面。对话历史仅保存在当前进程内，重启后不会恢复；输入历史另存于 `~/.mewcode/history`。
+流式输出期间可按 Esc 或 Ctrl+C 中断当前任务；Ctrl+D 可退出输入界面。默认开启会话存档，可通过 `/resume` 恢复。输入历史另存于 `~/.mewcode/history`。
 
 ## 配置与安全
 
@@ -119,6 +128,6 @@ CLI 支持 `mewcode --prompt "查找入口文件" --plan --allow-tool find_files
 安装开发依赖并运行测试：
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,evaluation,web]"
 python -m pytest
 ```

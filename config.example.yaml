@@ -19,6 +19,14 @@ api_key: ${ANTHROPIC_API_KEY}          # 支持 ${ENV_VAR} 展开，也可直接
 # permission_mode: default             # 权限模式：strict | default | permissive（默认 default）
 # context_window: 200000               # 模型上下文窗口（压缩触发基准），默认 200000
 # memory_enabled: true                 # 指令文件 + 自动笔记 + 记忆索引注入（默认开）
+# adaptive_learning: true              # 用户和项目偏好、技能经验。/learn show 查看
+# collaboration:                       # 设为 false 可关闭自动分工
+#   mode: auto                         # auto | "off"
+#   workers: 3                         # 2–4 名并行只读调查者，由主任务统一写入
+#   max_rounds: 4                      # 每人 1–8 轮
+#   timeout_seconds: 60                # 每个调查组的最长等待时间，0.1–300 秒
+#   review: true                       # 首次文件变更后独立复核一次
+#   repair_once: true                  # 仅可信项目的并行任务，在原预算内尝试一次返修
 # session_persist: true                # 会话 JSONL 存档与 /resume（默认开）
 # enable_subagent_background: true     # false 时 Fork/后台子 Agent 调用报错（默认开）
 # model_tiers:                         # SubAgent 角色 model 档位映射
