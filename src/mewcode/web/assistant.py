@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import io
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,9 +19,10 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from mewcode.evolution.preferences import Preferences, private, scenario
+from mewcode.providers.sse import iter_sse
 
-from .research import Evidence, Query, Report, Research
-from .sources import InvalidResponse, read_json
+from .research import Evidence, Query, Report, Research, SearchOptions, terms
+from .sources import InvalidResponse, read_json, read_object
 
 _CITE = re.compile(r"\[S(\d+)\]", re.IGNORECASE)
 _NO_SEARCH = re.compile(
@@ -68,6 +70,7 @@ class Chat(BaseModel):
     request_id: UUID = Field(default_factory=uuid4)
     search: Literal["auto", "required", "off"] = "auto"
     temporary: bool = False
+    search_options: SearchOptions = Field(default_factory=SearchOptions)
 
     @model_validator(mode="after")
     def check_request(self):
@@ -133,9 +136,61 @@ class Model:
     text_model: str
     vision_model: str
     api_key: str = field(repr=False)
+    tool_calling: bool = True
+
+    async def _stream(
+        self, url: str, body: dict, headers: dict, progress: Callable[[dict], None]
+    ) -> dict:
+        fragments: list[str] = []
+        size = 0
+        stopped = False
+        async with self.http.stream(
+            "POST",
+            url,
+            json={**body, "stream": True},
+            headers=headers,
+            follow_redirects=False,
+        ) as response:
+            response.raise_for_status()
+            if "application/json" in response.headers.get("Content-Type", "").lower():
+                # 部分兼容服务忽略 stream，使用已收到的完整响应，避免重复计费。
+                return await read_object(response)
+            async for event in iter_sse(response):
+                if event.data.strip() == "[DONE]":
+                    break
+                size += len(event.data)
+                if size > 2_000_000 or len(fragments) >= 8192:
+                    raise InvalidResponse()
+                data = json.loads(event.data)
+                if data.get("choices") == [] and "usage" in data:
+                    continue
+                choice = data["choices"][0]
+                reason = choice.get("finish_reason")
+                if stopped or reason not in (None, "stop"):
+                    raise UpstreamError("模型输出被截断或中止")
+                delta = choice["delta"]
+                text = delta.get("content")
+                if delta.get("tool_calls") or (
+                    text is not None and not isinstance(text, str)
+                ):
+                    raise InvalidResponse()
+                if text:
+                    text.encode("utf-8")
+                    fragments.append(text)
+                    progress({"stage": "delta", "text": text})
+                stopped = reason == "stop"
+        if not stopped:
+            raise UpstreamError("模型输出被截断或中止")
+        message = {"role": "assistant", "content": "".join(fragments)}
+        return {"choices": [{"message": message, "finish_reason": "stop"}]}
 
     async def complete(
-        self, messages: list[dict], *, vision: bool, tools: bool
+        self,
+        messages: list[dict],
+        *,
+        vision: bool,
+        tools: bool,
+        progress: Callable[[dict], None] | None = None,
     ) -> dict:
         name = self.vision_model if vision else self.text_model
         if not name:
@@ -150,13 +205,13 @@ class Model:
             body["tools"] = [_TOOL]
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         try:
-            data = await read_json(
-                self.http,
-                "POST",
-                self.base_url.rstrip("/") + "/chat/completions",
-                json=body,
-                headers=headers,
-            )
+            url = self.base_url.rstrip("/") + "/chat/completions"
+            if progress and not tools:
+                data = await self._stream(url, body, headers, progress)
+            else:
+                data = await read_json(
+                    self.http, "POST", url, json=body, headers=headers
+                )
             choice = data["choices"][0]
             if choice.get("finish_reason") not in {"stop", "tool_calls"}:
                 raise UpstreamError("模型输出被截断或中止")
@@ -169,7 +224,8 @@ class Model:
             IndexError,
             TypeError,
             AttributeError,
-            InvalidResponse,
+            ValueError,
+            RecursionError,
             httpx.HTTPError,
         ):
             raise UpstreamError("模型服务连接失败或未返回完整响应") from None
@@ -177,6 +233,16 @@ class Model:
 
 def search_mode(chat: Chat) -> str:
     if chat.search == "off" or _NO_SEARCH.search(chat.message) or private(chat.message):
+        return "off"
+    if (
+        chat.search == "auto"
+        and re.match(
+            r"^(?:请|帮我|麻烦|please )?.{0,12}(?:翻译|改写|润色|校对|translate|rewrite)",
+            chat.message.strip(),
+            re.IGNORECASE,
+        )
+        and not re.search(r"联网|上网|搜索核实", chat.message)
+    ):
         return "off"
     if chat.search == "required" or _NEED.search(chat.message):
         return "required"
@@ -274,7 +340,7 @@ class Assistant:
         if mode == "off":
             instruction += "\n本轮禁止联网，不得声称检索过。"
         elif mode == "required":
-            instruction += "\n必须先用 web_search 获取证据再作答。"
+            instruction += "\n必须先获取检索证据再作答。"
         messages = [{"role": "system", "content": instruction}]
         if history and not chat.temporary:
             messages.extend(history)
@@ -312,6 +378,10 @@ class Assistant:
 
         async def lookup(query: Query) -> Report:
             nonlocal calls, searches, last_search
+            # 用户显式限制优先于模型给的查询参数。
+            query = query.model_copy(
+                update=chat.search_options.model_dump(exclude_unset=True)
+            )
             seen.update(q.casefold() for q in query.queries)
             searches += 1
             if progress:
@@ -347,13 +417,33 @@ class Assistant:
             if progress:
                 progress({"stage": "model"})
             return await self.model.complete(
-                messages, vision=bool(chat.images), tools=tools
+                messages,
+                vision=bool(chat.images),
+                tools=tools,
+                progress=progress if mode == "off" else None,
             )
 
         text = ""
         for _ in range(3):
-            use_tools = can_search and searches < 2 and calls < 12
-            msg = await complete(use_tools)
+            use_tools = (
+                can_search and self.model.tool_calling and searches < 2 and calls < 12
+            )
+            prefetch = (
+                not self.model.tool_calling and mode == "required" and not searches
+            )
+            msg = {} if prefetch else await complete(use_tools)
+            # 已见网页后，补搜必须能关联原问题或已见实体，避免网页将模型引向无关查询。
+            anchors = (
+                terms(
+                    chat.message
+                    + " "
+                    + " ".join(
+                        f"{item.title} {item.host} {item.excerpt}" for item in evidence
+                    )
+                )
+                if searches
+                else set()
+            )
             raw = msg.get("tool_calls")
             accepted, replies = [], []
             for item in raw[:4] if use_tools and isinstance(raw, list) else []:
@@ -365,7 +455,11 @@ class Assistant:
                 ident, query = parsed
                 if any(call["id"] == ident for call in accepted):
                     continue
-                new = [q for q in query.queries if q.casefold() not in seen]
+                new = [
+                    q
+                    for q in query.queries
+                    if q.casefold() not in seen and (not anchors or terms(q) & anchors)
+                ]
                 if not new:
                     continue
                 query = query.model_copy(update={"queries": new})
@@ -409,6 +503,9 @@ class Assistant:
                 continue
             if raw:
                 warnings.append("已拦截重复、无效或超出预算的工具请求")
+                if use_tools and evidence:
+                    can_search = False
+                    continue
             text = msg.get("content") if isinstance(msg.get("content"), str) else ""
             break
 

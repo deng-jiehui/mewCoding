@@ -71,11 +71,8 @@ def canonical(url: str) -> tuple[str, str] | None:
         return None
 
 
-class Query(BaseModel):
+class SearchOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    queries: list[str] = Field(
-        min_length=1, max_length=3, description="1 至 3 个互补的公开查询词，可跨语言"
-    )
     domains: list[str] = Field(
         default_factory=list, max_length=8, description="限定公开域名及其子域名"
     )
@@ -90,6 +87,12 @@ class Query(BaseModel):
     @classmethod
     def _domains(cls, values):
         return list(dict.fromkeys(domain(v) for v in values))
+
+
+class Query(SearchOptions):
+    queries: list[str] = Field(
+        min_length=1, max_length=3, description="1 至 3 个互补的公开查询词，可跨语言"
+    )
 
     @field_validator("queries")
     @classmethod

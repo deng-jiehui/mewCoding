@@ -17,6 +17,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi import Query as Param
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -56,6 +57,8 @@ class Settings(BaseModel):
     deepseek: str = Field(default="", repr=False)
     searxng: str = ""
     public_search: bool = False
+    tool_calling: bool = True
+    origins: list[str] = Field(default_factory=list)
     rpm: int = Field(default=30, ge=1, le=10000)
     concurrency: int = Field(default=4, ge=1, le=128)
 
@@ -66,7 +69,16 @@ class Settings(BaseModel):
             not (t.isascii() and t.isprintable()) or " " in t for t in tokens
         ):
             raise ValueError("访问令牌必须唯一且不含空格")
-        for endpoint in (self.model_url, self.searxng):
+        for origin in self.origins:
+            parsed = urlsplit(origin)
+            if (
+                parsed.path
+                or not parsed.netloc
+                or "*" in origin
+                or origin != f"{parsed.scheme}://{parsed.netloc}"
+            ):
+                raise ValueError("浏览器来源必须是明确的协议、主机和端口")
+        for endpoint in (self.model_url, self.searxng, *self.origins):
             if not endpoint:
                 continue
             loc = urlsplit(endpoint)
@@ -105,6 +117,12 @@ class Settings(BaseModel):
             brave=env.get("MEW_WEB_BRAVE_KEY", ""),
             deepseek=env.get("MEW_WEB_DEEPSEEK_SEARCH_KEY", ""),
             searxng=env.get("MEW_WEB_SEARXNG_URL", ""),
+            origins=[
+                s.strip()
+                for s in env.get("MEW_WEB_ORIGINS", "").split(",")
+                if s.strip()
+            ],
+            tool_calling=env.get("MEW_WEB_TOOL_CALLING", "true"),
             public_search=env.get("MEW_WEB_PUBLIC_SEARCH", "false"),
             rpm=env.get("MEW_WEB_RPM", "30"),
             concurrency=env.get("MEW_WEB_CONCURRENCY", "4"),
@@ -168,6 +186,13 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
 
     app = FastAPI(title="Mew 通用助手", version="1.0", lifespan=lifespan)
     app.add_middleware(_LimitBody)
+    if cfg.origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.origins,
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
     bearer = Depends(HTTPBearer(auto_error=False))
 
     async def authorized(
@@ -292,7 +317,12 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
                 httpx.AsyncClient(transport=transport, timeout=10) as search_http,
             ):
                 model = Model(
-                    http, cfg.model_url, cfg.text_model, cfg.vision_model, cfg.api_key
+                    http,
+                    cfg.model_url,
+                    cfg.text_model,
+                    cfg.vision_model,
+                    cfg.api_key,
+                    cfg.tool_calling,
                 )
                 assistant = Assistant(model, make_research(search_http))
                 answer = await assistant.answer(

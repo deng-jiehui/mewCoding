@@ -24,11 +24,15 @@ class InvalidResponse(ValueError):
 async def read_json(http: httpx.AsyncClient, method: str, url: str, **kwargs) -> dict:
     async with http.stream(method, url, follow_redirects=False, **kwargs) as response:
         response.raise_for_status()
-        body = bytearray()
-        async for chunk in response.aiter_bytes():
-            if len(body) + len(chunk) > 2_000_000:
-                raise InvalidResponse()
-            body.extend(chunk)
+        return await read_object(response)
+
+
+async def read_object(response: httpx.Response) -> dict:
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(body) + len(chunk) > 2_000_000:
+            raise InvalidResponse()
+        body.extend(chunk)
     try:
         payload = json.loads(body)
     except (ValueError, RecursionError):

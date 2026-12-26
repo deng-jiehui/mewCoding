@@ -85,7 +85,9 @@ async def test_two_step_research_feedback_and_repair_unseen_citation():
         assert not body.get("tools")
         return reply("FastAPI [S1] 和 Starlette [S2] 都支持异步。")
 
-    result = await run(respond, message="联网核实异步支持", search="required")
+    result = await run(
+        respond, message="联网核实 FastAPI 和 Starlette 的异步支持", search="required"
+    )
     assert len(rounds) == 4
     assert result.answer.endswith("都支持异步。")
     assert [s.id for s in result.citations] == ["S1", "S2"]
