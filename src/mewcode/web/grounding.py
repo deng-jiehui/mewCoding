@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .research import Evidence
+from .research import Evidence, disagreements
 
 CITE = re.compile(r"\[S(\d+)\]", re.IGNORECASE)
 _AFTER = re.compile(
@@ -104,6 +104,16 @@ def issue(text: str, evidence: list[Evidence]) -> str:
         date_stamps = " ".join(s.published or "" for s in samples)
         if _numbers(claim) - _numbers(source + " " + date_stamps):
             return "同句引用无法核对日期、比例、数值或版本号"
+    # 跨轮汇总后重新对比，防止补搜中出现的新证据被遗漏。
+    mentioned = _numbers(CITE.sub("", text))
+    for gap in disagreements(evidence):
+        cited_values = {gap.values[i] for i in ids if i in gap.values}
+        if (
+            cited_values
+            and len(cited_values) < 2
+            and any(_numbers(v) & mentioned for v in gap.values.values())
+        ):
+            return "不同站点给出的数值不一致，请同时引用差异来源并解释口径"
     if not CITE.sub("", text).strip(" .。，\n"):
         return "没有引用对应的正文"
     return ""
