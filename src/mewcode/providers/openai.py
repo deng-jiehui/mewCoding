@@ -149,8 +149,9 @@ class OpenAIProvider(Provider):
                 and isinstance(tools, ActionTools)
                 and all(t.name != _REPLY.name for t in tools)
             ):
+                explicit = tools.require_choice and self._native_tools
                 tools = tools.choices()
-                if self._native_tools:
+                if explicit:
                     tools = [*tools, _REPLY]
                     body["tool_choice"] = "required"
             body["tools"] = [

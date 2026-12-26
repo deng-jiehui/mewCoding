@@ -263,3 +263,80 @@ async def test_choice_does_not_convert_incomplete_edit_to_full_write(tmp_path):
     )
     assert result.is_error and target.read_text() == "original"
     await ctx.session.aclose()
+
+
+@pytest.mark.parametrize(
+    "url,enabled", [(URL, True), ("https://remote.example/v1", False)]
+)
+async def test_local_line_fields_remain_required_between_edits_and_after_a_rejection(
+    tmp_path, url, enabled
+):
+    from mewcode.agent.loop import AgentLoop
+    from mewcode.conversation import Conversation
+    from mewcode.subagent.coordination import Collaboration
+    from mewcode.tools import ToolContext, default_registry
+
+    def edit(path):
+        return (
+            "edit_file",
+            {"path": path, "start_line": 1, "end_line": 1, "new_string": "n = 2"},
+        )
+
+    # 复现小模型第一次遗漏两项定位参数、随后依次修改两份文件的情况。
+    actions = [
+        [("read_file", {"path": name}) for name in ("a.py", "b.py")],
+        [("edit_file", {"path": "a.py", "new_string": "n = 99"})],
+        [edit("a.py")],
+        [edit("b.py")],
+    ]
+    bodies = []
+
+    def serve(req):
+        bodies.append(json.loads(req.read()))
+        index = len(bodies) - 1
+        if index < len(actions):
+            if index == 2:
+                assert (tmp_path / "a.py").read_text() == "n = 1\n"
+            body = frame(actions[index])
+        else:
+            body = (
+                b'data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}'
+                b"\n\ndata: [DONE]\n\n"
+            )
+        return httpx.Response(200, content=body, headers={"server": "llama.cpp"})
+
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_text("n = 1\n")
+    cfg = Config("openai", "m", url, "k")
+    ctx = ToolContext(tmp_path)
+    registry = default_registry()
+    conv = Conversation()
+    task = "修复程序"
+    conv.add("user", task)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        loop = AgentLoop(
+            OpenAIProvider(cfg, client),
+            registry,
+            ctx,
+            collaboration=Collaboration(cfg, task),
+        )
+        try:
+            async for _ in loop.run(conv, system="lead", tools=registry.specs()):
+                pass
+        finally:
+            await ctx.session.aclose()
+
+    def required(body):
+        return next(
+            t["function"]["parameters"]["required"]
+            for t in body["tools"]
+            if t["function"]["name"] == "edit_file"
+        )
+
+    assert len(bodies) == 5
+    for body in bodies[1:4]:
+        assert ("start_line" in required(body)) == enabled
+        assert ("end_line" in required(body)) == enabled
+        assert "tool_choice" not in body
+    assert "start_line" not in required(bodies[4])
+    assert all((tmp_path / p).read_text() == "n = 2\n" for p in ("a.py", "b.py"))

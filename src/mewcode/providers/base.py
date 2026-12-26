@@ -113,9 +113,13 @@ class ToolSpec:
 class ActionTools(list[ToolSpec]):
     """本轮适合明确选择下一步。后端不支持时可直接按普通工具列表处理。"""
 
-    def __init__(self, tools: list[ToolSpec], *, focused: ToolSpec | None = None):
+    def __init__(
+        self, tools: list[ToolSpec], *,
+        focused: ToolSpec | None = None, require_choice: bool = True,
+    ):
         super().__init__(tools)
         self.focused = focused
+        self.require_choice = require_choice
 
     def choices(self) -> list[ToolSpec]:
         # 只允许收窄已提供的工具参数，不能通过这个视图增加权限或注册新工具。

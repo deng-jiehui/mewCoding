@@ -164,6 +164,22 @@ class AgentLoop:
                 options["restore"] = self._restore_read
         return await self._compactor.before_request(conv, self._provider, **options)
 
+    def _action_tools(self, tools, progress, editing, remaining):
+        if not editing or getattr(self._provider, "local_actions", False) is not True:
+            return tools
+        choose = progress.needs_action(
+            editing, remaining,
+            repairing=self._team.repairing and not self._team.repaired,
+        )
+        if not choose and not self._ctx.read_spans:
+            return tools
+        editor = self._reg.get("edit_file")
+        focused = None
+        if type(editor) is EditFileTool and editor.spec() in tools:
+            focused = editor.action_spec(self._ctx)
+        # 行号必填与要求模型做出明确选择是两件事。编辑失败后仍可主动说明障碍。
+        return ActionTools(tools, focused=focused, require_choice=choose)
+
     async def _run_steps(
         self, conv: Conversation, *, system: str | list[SystemBlock], tools: list[ToolSpec],
     ) -> AsyncIterator[AgentEvent]:
@@ -206,18 +222,8 @@ class AgentLoop:
                 remaining = self.max_iterations - n + 1
                 if (capacity := self._team.remaining_requests()) is not None:
                     remaining = min(remaining, capacity)
-                if progress.needs_action(
-                    editing, remaining,
-                    repairing=self._team.repairing and not self._team.repaired,
-                ):
-                    editor = self._reg.get("edit_file")
-                    round_tools = ActionTools(
-                        round_tools,
-                        focused=(
-                            editor.action_spec(self._ctx)
-                            if isinstance(editor, EditFileTool) else None
-                        ),
-                    )
+                allowed = round_tools
+                round_tools = self._action_tools(allowed, progress, editing, remaining)
                 hint = progress.hint(editing, remaining)
                 rtext = "\n\n".join(filter(None, (rtext, hint)))
             if rtext:
@@ -261,6 +267,9 @@ class AgentLoop:
                             yield ce
                         if self._team and self._team.tracks_progress:
                             msgs = progress.view(msgs, "")
+                            if (capacity := self._team.remaining_requests()) is not None:
+                                remaining = min(remaining, capacity)
+                            round_tools = self._action_tools(allowed, progress, editing, remaining)
                         if rtext:
                             msgs = _with_reminder(msgs, rtext)
                         continue
