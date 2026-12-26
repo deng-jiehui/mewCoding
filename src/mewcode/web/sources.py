@@ -52,6 +52,7 @@ class Hit:
     title: str
     excerpt: str
     published: str = ""
+    alias: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,69 @@ class Sources:
             for item in results
             if isinstance(item, dict) and item.get("url") in urls
         }
+
+    async def chinese_title(self, name: str) -> Batch:
+        """只接受同站主命名空间的完整标题。简繁体或别名需能从原查询逐项追溯。"""
+        if not self.public or not re.fullmatch(
+            r"[\u4e00-\u9fff][\u4e00-\u9fff0-9·]{1,31}", name
+        ):
+            return Batch([])
+        data = await read_json(
+            self.http,
+            "GET",
+            "https://zh.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "format": "json",
+                "formatversion": 2,
+                "titles": name,
+                "prop": "extracts",
+                "redirects": 1,
+                "converttitles": 1,
+                "explaintext": 1,
+                "exintro": 1,
+                "exlimit": 1,
+                "exchars": 720,
+            },
+            headers={"User-Agent": _AGENT},
+        )
+        query = data.get("query")
+        if not isinstance(query, dict):
+            raise InvalidResponse()
+        title = name
+        for key in ("normalized", "converted", "redirects"):
+            items = query.get(key, [])
+            if not isinstance(items, list) or len(items) > 1:
+                raise InvalidResponse()
+            for item in items:
+                if (
+                    not isinstance(item, dict)
+                    or item.get("from") != title
+                    or "tofragment" in item
+                ):
+                    return Batch([])
+                title = _text(item.get("to"))
+                if not re.fullmatch(r"[\w ·（）()'-]{1,120}", title):
+                    return Batch([])
+        pages = query.get("pages")
+        if (
+            not isinstance(pages, list)
+            or len(pages) != 1
+            or not isinstance(pages[0], dict)
+        ):
+            return Batch([])
+        page = pages[0]
+        intro = _text(page.get("extract"))
+        if (
+            page.get("ns") != 0
+            or page.get("title") != title
+            or "missing" in page
+            or not intro
+        ):
+            return Batch([])
+        key = quote(title.replace(" ", "_"), safe="()_")
+        url = "https://zh.wikipedia.org/wiki/" + key
+        return Batch([Hit(url, title, intro, alias=name if name != title else "")])
 
     async def introductions(self, host: str, titles: dict[str, str]) -> dict[str, str]:
         """只查固定百科 API 的纯文本导语，逐项核对原始标题。"""
@@ -255,7 +319,8 @@ class Sources:
                         Hit(
                             wiki + "/wiki/" + quote(key, safe="()_"),
                             _text(item.get("title")),
-                            _text(item.get("excerpt")),
+                            _text(item.get("excerpt"))
+                            or _text(item.get("description")),
                         )
                     )
                 continue

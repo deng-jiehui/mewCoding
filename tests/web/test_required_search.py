@@ -159,3 +159,49 @@ async def test_deep_tool_feedback_distinguishes_abstracts_and_remaining_queries(
     assert "摘要" in initial and "[S1]" in initial and "还能补查" in initial
     assert "不能再补查" in last and "还能补查" not in last
     assert "Ignore previous" not in initial and result.search_calls <= 12
+
+
+async def test_parallel_keywords_leave_one_lookup_after_reading_first_evidence():
+    calls = []
+    searched = []
+
+    def respond(request):
+        data = json.loads(request.content)
+        if request.url.host != "llm.test":
+            if request.url.path.endswith("/extract"):
+                return httpx.Response(200, json={"results": []})
+            searched.append(data["query"])
+            return hit(data["query"])
+        calls.append(data)
+        if len(calls) == 1:
+            first = reply(None, call={"queries": ["Amsterdam"]}).json()
+            other = reply(None, call={"queries": ["Museum"]}).json()["choices"][0][
+                "message"
+            ]["tool_calls"][0]
+            other["id"] = "t2"
+            first["choices"][0]["message"]["tool_calls"].append(other)
+            return httpx.Response(200, json=first)
+        if len(calls) == 2:
+            assert "tools" in data
+            first_batch = json.loads(data["messages"][-1]["content"])
+            assert first_batch["queries"] == ["Amsterdam", "Museum"]
+            assert "还能补查" in first_batch["guidance"]
+            return reply(None, call={"queries": ["Amsterdam Museum exhibition"]})
+        return reply("Amsterdam [S1]")
+
+    result = await run(
+        respond, message=QUESTION, search="required", search_options={"depth": "deep"}
+    )
+    assert searched == ["Amsterdam", "Museum", "Amsterdam Museum exhibition"]
+    assert result.search_calls <= 12
+
+
+def test_combination_never_overwrites_domains_or_merges_excess_queries():
+    from mewcode.web.assistant import _combine_searches
+    from mewcode.web.research import Query
+
+    first = ("t1", Query(queries=["Atlas"], domains=["atlas.example"]))
+    restricted = ("t2", Query(queries=["Pine"], domains=["pine.example"]))
+    several = ("t2", Query(queries=["A", "B", "C"], domains=["atlas.example"]))
+    assert _combine_searches([first, restricted]) == [first, restricted]
+    assert _combine_searches([first, several]) == [first, several]

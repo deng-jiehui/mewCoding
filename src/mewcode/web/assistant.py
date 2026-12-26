@@ -301,6 +301,23 @@ def _tool_call(value: object) -> tuple[str, Query] | None:
         return None
 
 
+def _combine_searches(calls: list[tuple[str, Query]]) -> list[tuple[str, Query]]:
+    """原生并列查询可使用一次同条件的批量搜索，留一次机会根据结果追问。"""
+    if len(calls) < 2:
+        return calls
+    ident, first = calls[0]
+    settings = first.model_dump(exclude={"queries"})
+    unique = {}
+    for _, query in calls:
+        if query.model_dump(exclude={"queries"}) != settings:
+            return calls
+        for term in query.queries:
+            unique.setdefault(term.casefold(), term)
+    if len(unique) > 3:
+        return calls
+    return [(ident, first.model_copy(update={"queries": list(unique.values())}))]
+
+
 class Assistant:
     def __init__(self, model: Model, web: Research):
         self.model, self.web = model, web
@@ -508,15 +525,16 @@ class Assistant:
             )
             raw = msg.get("tool_calls")
             accepted, replies = [], []
+            pending = {}
             for item in raw[:4] if use_tools and isinstance(raw, list) else []:
+                if parsed := _tool_call(item):
+                    pending.setdefault(*parsed)
+            valid = list(pending.items())
+            if not searches and chat.search_options.depth == "deep":
+                valid = _combine_searches(valid)
+            for ident, query in valid:
                 if searches >= 2 or calls >= 12:
                     break
-                parsed = _tool_call(item)
-                if not parsed:
-                    continue
-                ident, query = parsed
-                if any(call["id"] == ident for call in accepted):
-                    continue
                 new = [
                     q
                     for q in query.queries
