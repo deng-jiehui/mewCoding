@@ -113,6 +113,21 @@ mewcode-continuity --regrade "$run/preferences"
 
 两组在同一运行时中只切换 `adaptive_learning`。费率检查由 Docker 评分，首重公开、续重隐藏。`implicit_format` 分别检查第 2、4、6 轮实际最终答复的 Markdown 结构。`implicit_delivered` 同时要求对应代码通过当时的全部累计检查并按时交付。`skill_seen` 和 `preference_seen` 标记主任务请求中实际出现过经验或偏好的轮次。`isolated` 检查同一临时账号的另一个项目是否收到本项目的提示。当前测的是工作流经验与展示偏好，格式匹配不说明回复语义一定正确。离线复判重跑代码、重新识别已保存的最终答复格式，不重放模型推理或历史提示。
 
+## 多轮网页检索
+
+[FRAMES](https://arxiv.org/abs/2409.12941) 将检索和跨资料推理放进同一任务。这里采用两个原创的四轮对话，分别涉及科学节和软件插件。前一问找到的场馆或插件是追问中的省略对象。检索索引只按真实收到的关键词返回固定的虚构网页，混入往届公告、文档版本、容易混淆的金额和网页内的干扰指令。模型只能看到问题、历史和后端实际提供的材料。
+
+路径经过 FastAPI、临时 SQLite、历史读取、模型工具选择、SearXNG 适配、排序和引用核对。HTTP 层在进程内替换搜索索引，只将对话请求发往显式指定的本机模型。使用 `web` 可选依赖。它不测试真实互联网覆盖率、生产模型成本或网络时延。
+
+```powershell
+mewcode-research-trial --config $cfg --max-calls 32 --output "$run/web-dialogs"
+mewcode-research-trial --regrade "$run/web-dialogs"
+```
+
+- 每轮最多 4 次模型请求，单次上限 300 输出令牌，温度 0，沿用服务本来的检索限制。持续使用同一会话 ID。每段最后检查原租户可见四轮记录，另一租户同名用户访问得到 404。
+- `retrieved` 只计确实进入模型输入的目标来源。`supported` 要求同一句里有对应事实和当前轮正确出处。对比题要求两句各有独立引用。`passed` 还要排除旧数据、捏造链接和干扰指令。不足以作答的两问须检索相应对象，确实拿到相关资料，并明确不作无依据的数字推断。单纯返回空搜索或通用失败信息不得分。
+- `followups` 给出首问以外通过的轮数，共 6 轮。`complete` 是四轮全部通过的会话数。脚本化模型只用于校准，`tests/test_horizon_research.py` 还包含错配出处、金额反置、否定陈述及篡改结果的反例。评分为针对这组问题的保守规则，可能漏掉正确的同义表达。归档只保存虚构场景的答案、检索词、编号、出处和统计，复判重新核对这些记录，不回放模型。
+
 ## 两道公开真实仓库任务
 
 从 [SWE-bench Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified) 固定修订 `c104f840cc67f8b6eec6f759ebc8b2693d585d4a` 选择两道标注为 1–4 小时的任务。该标注来自数据集，不能用来推算智能体的工作时长。

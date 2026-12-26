@@ -44,6 +44,7 @@ mewcode-horizon-report = "mewcode.evaluation.horizon.report:main"
 mewcode-verified = "mewcode.evaluation.verified.driver:main"
 mewcode-verified-replay = "mewcode.evaluation.horizon.replay_verified:main"
 mewcode-continuity = "mewcode.evaluation.horizon.continuity:main"
+mewcode-research-trial = "mewcode.evaluation.horizon.research_trial:main"
 mewcode-regression = "mewcode.evaluation.regression:main"
 
 [tool.hatch.version]

@@ -174,6 +174,8 @@ Invoke-RestMethod "$base/v1/chat" -Method Post -Headers $headers -ContentType "a
 
 ## 验证实际接入的服务
 
+不依赖公网的连续追问、交叉引用和租户隔离评测见[多轮网页检索](long-horizon-evaluation.md#多轮网页检索)。
+
 使用独立的测试账号。检查只发送内置公开问题和程序生成的图片，问答均为临时请求。搜索和模型调用仍可能计费。默认只检查健康、能力和一次检索。`--sites` 追加 8 条中英文检索，检查预设官网在不限制域名时的排名。`--questions` 追加 3 道公开题，`--vision` 追加 1 次蓝色图片识别。`--charts` 追加 3 个临时请求，分别检查条件计数、柱状图读数和双图增量比较。各选项均可单独使用。
 
 ```powershell
