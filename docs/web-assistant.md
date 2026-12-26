@@ -80,6 +80,46 @@ docker compose -f compose.web.yaml -f compose.search.yaml ps
 
 该选项用固定镜像摘要启动 [SearXNG](https://docs.searxng.org/admin/installation-docker.html)，共享 Web 容器的网络命名空间，只监听其中的 `127.0.0.1:8081`。搜索配置只读，缓存放在内存盘，不对宿主开放搜索端口。后端会通过该实例请求[多个公开引擎](https://docs.searxng.org/dev/search_api.html)，查询词会发往上游。该选项覆盖 `MEW_WEB_SEARXNG_URL`，其他已配置源仍会同时查询。受地区、网络和限流影响，部分上游可能无法应答。聚合引擎的上游请求超时为 8 秒。上游全部失败时会返回空证据和故障提示。需要在上游不可用时保留百科和项目库覆盖，可以同时设置 `MEW_WEB_PUBLIC_SEARCH=true`。健康检查只证明进程可用，可用下方 `--sites` 实测覆盖。停止时使用相同的两个 `-f` 参数和 `down`。
 
+## 连接通用网页索引
+
+要检索公开网页，可以启动 [SearXNG 聚合服务](#同时启动通用网页检索)，或设置 Tavily、Brave、DeepSeek 其中之一。`MEW_WEB_PUBLIC_SEARCH=true` 只启用中英文维基百科和 GitHub，单独使用时覆盖有限。多种来源同时开启时会向这些服务并发发送查询。接口只使用已配置的服务，没有内置网页答案库。
+
+每次 `POST /v1/search` 都执行一次新的检索流程。`retrieved_at` 是本次检索时间，`published` 是上游报告的发布日期，可能为空。搜索引擎本身有索引延迟和缓存。接口不会根据标题推断文章日期，也不保证触达刚发布的页面。
+
+```powershell
+$env:MEW_WEB_BASE_URL = "http://127.0.0.1:8080"
+$env:MEW_WEB_USER_TOKEN = $token
+$headers = @{Authorization = "Bearer $token"}
+$body = @{queries=@("Python tomllib added in version", "MDN HTTP status code 429"); depth="deep"; limit=6} | ConvertTo-Json
+$batch = Invoke-RestMethod -Method Post -Uri "$env:MEW_WEB_BASE_URL/v1/search" -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
+$batch.retrieved_at
+$batch.attempts | Format-Table engine, index, status, returned, unavailable
+$batch.sources | Format-Table id, host, url, matched, published
+$batch.links
+$batch.uncovered
+$batch.warnings
+```
+
+### 编程端复用同一后端
+
+命令行和桌面版可在当前配置文件中选择下方提供方。将 `MEW_WEB_BASE_URL` 和 `MEW_WEB_USER_TOKEN` 传给编程端进程，分别为服务根地址和当前用户访问令牌。地址只接受 HTTPS 或回环 HTTP。后端令牌不会转发到聚合搜索或语言模型。配置文件不能指定此提供方的访问地址或令牌。
+
+```yaml
+web_search:
+  provider: mewcode
+```
+
+编程端 `web_search` 经过原有权限和技能白名单检查。它接收一条 `query`，可以指定 `max_results`、`domains`、`topic`、`freshness` 和 `depth`。工具仅向 `/v1/search` 提交公开检索问题和这些选项，不提交文件、对话历史或图片。返回 `results` 内的标题、网址、摘录、检索源和证据编号，保留 `attempts`、`warnings` 与 `guidance`。模型应优先根据实际摘录引用来源。查询本身仍会发给外部服务，请勿在公开关键词中包含项目秘密。
+
+### 核对实际网页
+
+下列两个命令各调用后端 8 次，不调用模型。按完整的目标网址检查，官网内其他页面和转载均不计。带摘录的结果、只有标题的链接和上游不可用分别统计。前者不指定任何目标域名，后者使用指定域名和深度检索。若有页面缺少摘录，退出码为 1。不同时间的实网结果不可视为同一输入。
+
+```powershell
+.\.venv\Scripts\python.exe -m mewcode.web.check_pages --output open-pages.json
+.\.venv\Scripts\python.exe -m mewcode.web.check_pages --targeted --output scoped-pages.json
+```
+
 ## 访问控制
 
 `/v1/*` 全部使用 `Authorization: Bearer <用户访问令牌>`。启动时二选一，未配置身份或同时启用两种模式会拒绝启动。
@@ -171,6 +211,8 @@ Invoke-RestMethod "$base/v1/chat" -Method Post -Headers $headers -ContentType "a
 | `MEW_WEB_DEEPSEEK_SEARCH_KEY` | [DeepSeek Search](https://api-docs.deepseek.com/guides/search/)，单个查询按 128 字符截断 |
 | `MEW_WEB_SEARXNG_URL` | 由管理员配置的 [SearXNG](https://docs.searxng.org/dev/search_api.html) 根地址，需开放 JSON 格式 |
 | `MEW_WEB_PUBLIC_SEARCH=true` | 免密中英文百科与项目库。百科可用 [TextExtracts](https://www.mediawiki.org/wiki/Extension%3ATextExtracts) 取导语与正文，GitHub 用于代码或项目查询。这两项覆盖有限，不能代替通用网页索引 |
+
+自建聚合搜索在 `deep` 模式下会对首轮漏掉的指定域名做至多三次补查。只向配置的 SearXNG 发送显式查询词和已验证的 `site:` 限制，仍在本地核对域名。上游可能忽略该语法，详见 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)。只返回标题、缺少摘要时，按指定域名保留最多三条相关入口到 `links`，不分配证据编号，不计入事实覆盖，也不可用来验证答案。要求日期范围时不会返回这种链接。所有上游不可用时明确提示检索故障，禁止把故障推断成事实不存在。
 
 默认不启用外部搜索。聊天可选 `auto`、`required`、`off`。时效性、明确查证等会要求检索，常规写作、普通看图、明确禁止联网或检测到敏感信号时限制外查。其余问题可由支持工具的模型选择检索。查询过滤无法识别所有秘密，不应提交个人凭证。显式的 `search_options` 优先于模型参数。
 

@@ -43,6 +43,9 @@ api_key: ${ANTHROPIC_API_KEY}          # 支持 ${ENV_VAR} 展开，也可直接
 #   provider: deepseek                # deepseek | tavily，可独立于对话模型选择
 #   api_key: ${DEEPSEEK_API_KEY}        # 改用 tavily 时填 ${TAVILY_API_KEY}
 # 省略 api_key 时读取对应服务的环境变量。用 web_search: false 关闭。
+# 复用已部署的网页搜索后端时，改用下面一行，令牌和地址只从启动进程的环境读取。
+# web_search: {provider: mewcode}
+# 需要 MEW_WEB_BASE_URL 与 MEW_WEB_USER_TOKEN，见 docs/web-assistant.md。
 
 # ===== Worktree 隔离（可选）=====
 # worktrees:

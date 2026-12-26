@@ -75,6 +75,8 @@ web_search:
 
 切换到 Tavily 时，把 `provider` 改为 `tavily`，并使用 `${TAVILY_API_KEY}`。省略 `api_key` 时会读取对应名称的环境变量。桌面版使用环境变量时，启动应用的环境需要提供该变量。未配置时工具默认关闭，也可显式设置 `web_search: false`。
 
+也可以用 `web_search: {provider: mewcode}` 连接[本项目的在线搜索后端](docs/web-assistant.md#连接通用网页索引)。在进程环境设置 `MEW_WEB_BASE_URL` 和 `MEW_WEB_USER_TOKEN`，由后端调用真实搜索服务，返回访问时间、来源与覆盖缺口。通用网页索引可以使用[随附的 SearXNG 配置](compose.search.yaml)。
+
 `web_search` 可在计划模式中使用，并沿用现有的权限规则与交互确认。查询发送给选定的服务，每次默认返回最多 5 条结果，最多可请求 10 条。结果包含标题、链接、摘要和可用的日期。
 
 | 方案 | 适用场景 |
