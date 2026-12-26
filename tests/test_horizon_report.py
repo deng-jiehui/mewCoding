@@ -239,3 +239,90 @@ def test_unavailable_pair_has_no_retention_denominator(tmp_path):
     assert result["after"]["previous_passed"] == 0
     assert result["before"]["retained"] == 0
     assert not sum(result["outcomes"].values())
+
+
+async def test_lead_keeps_learning_and_requests_without_workers(tmp_path, monkeypatch):
+    from mewcode.evaluation.horizon import lead
+    from mewcode.evaluation.horizon.freeze import evaluator_digest, runtime_digest
+    from mewcode.evaluation.horizon.runner import POLICY
+
+    auto = batch(tmp_path / "auto")
+    auto.manifest.update(
+        policy_version=POLICY,
+        runtime_sha256=runtime_digest(),
+        evaluator_sha256=evaluator_digest(),
+    )
+    write(auto.root / "manifest.json", auto.manifest)
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "model: fixture\nprotocol: openai\napi_key: test\nbase_url: http://127.0.0.1/v1\n"
+    )
+    out = tmp_path / "lead"
+    attempts = []
+
+    async def trial(project, group, cfg, limits, directory, image, timeout, retries):
+        assert cfg.collaboration.mode == "lead" and cfg.adaptive_learning
+        assert cfg.max_iterations == 10 and cfg.max_tokens == 900
+        assert cfg.collaboration.max_rounds == 1
+        assert limits.total == 30 and limits.per_stage == 10
+        assert timeout == 90 and not retries and group == "lead"
+        attempts.append(project.name)
+        row = deepcopy(auto.rows[project.name])
+        row.update(group=group, artifact_path=f"{project.name}-{group}")
+        for stage in row["stages"]:
+            stage["coordination"]["mode"] = "solo"
+        return row
+
+    monkeypatch.setattr(lead, "trial", trial)
+    monkeypatch.setattr(lead, "resolve_image", lambda x: x)
+    with pytest.raises(ValueError):
+        await lead.run(auto.root, config, out, 29)
+    assert not out.exists() and not attempts
+    assert await lead.run(auto.root, config, out, 30) == 1
+    assert attempts == ["inventory"]
+    control = read_batch(out)
+    assert control.manifest["group"] == "lead"
+    assert compare(control, auto)["before"]["parallel"] == 0
+    control.manifest["runtime_sha256"] = "c" * 64
+    with pytest.raises(ValueError):
+        compare(control, auto)
+
+    edited = deepcopy(control.rows["inventory"])
+    edited["stages"][0]["calls"][0]["kind"] = "planner"
+    write(out / "results.json", [edited])
+    with pytest.raises(ValueError):
+        read_batch(out)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("runtime_sha256", "0" * 64),
+        ("evaluator_sha256", "0" * 64),
+        ("endpoint_type", "remote"),
+        ("temperature", 1),
+        ("connect_retries", 10),
+        ("policy_version", "old"),
+        ("model", "unmatched"),
+    ],
+)
+async def test_lead_rejects_unmatched_protocol_before_model(tmp_path, field, value):
+    from mewcode.evaluation.horizon import lead
+    from mewcode.evaluation.horizon.freeze import evaluator_digest, runtime_digest
+    from mewcode.evaluation.horizon.runner import POLICY
+
+    auto = batch(tmp_path / "auto")
+    auto.manifest.update(
+        policy_version=POLICY,
+        runtime_sha256=runtime_digest(),
+        evaluator_sha256=evaluator_digest(),
+    )
+    auto.manifest[field] = value
+    write(auto.root / "manifest.json", auto.manifest)
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "model: fixture\nprotocol: openai\napi_key: test\nbase_url: http://127.0.0.1/v1\n"
+    )
+    with pytest.raises(ValueError):
+        await lead.run(auto.root, config, tmp_path / "lead", 30)
+    assert not (tmp_path / "lead").exists()

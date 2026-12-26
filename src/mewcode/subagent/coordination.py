@@ -392,6 +392,11 @@ class Collaboration:
             and registry.is_read_only(t.name)
             and (ctx.allowed_tools is None or t.name in ctx.allowed_tools)
         }
+        if self.options.mode == "lead":
+            # 保留主任务的进度、验证和学习，但不让规划器或手动工具委派。
+            self.report.reason = "单智能体模式，禁用委派"
+            self.report.block_delegation = True
+            return self.report
         decision = self.decision
         if prefer_solo and not decision.explicit:
             decision = Decision("solo", "遵循单独执行偏好", block=True)

@@ -59,6 +59,12 @@ def _verify_row(row, manifest, project):
     for index, stage in enumerate(stages, 1):
         if stage["stage"] != index or len(stage["calls"]) > manifest["stage_calls"]:
             raise ValueError("交付顺序错误或超出单轮预算")
+        if group == "lead" and (
+            stage["coordination"]["mode"] != "solo"
+            or stage["coordination"]["workers"]
+            or any(call.get("kind") != "lead" for call in stage["calls"])
+        ):
+            raise ValueError("单智能体对照中出现了额外模型调用")
         if not math.isfinite(stage["elapsed"]) or stage["elapsed"] < 0:
             raise ValueError("阶段耗时无效")
         if stage["reason"] == "unavailable":
@@ -95,7 +101,7 @@ def _verify_row(row, manifest, project):
 def read_batch(path: Path) -> Batch:
     root = path.resolve(strict=True)
     manifest = _load(root, "manifest.json")
-    if manifest.get("group") not in {"auto", "solo"} or any(
+    if manifest.get("group") not in {"auto", "solo", "lead"} or any(
         k not in manifest for k in _LOCKED
     ):
         raise ValueError("缺少配对所需元数据")
@@ -190,6 +196,12 @@ def _timeline(stages):
 
 
 def compare(before: Batch, after: Batch):
+    groups = {before.manifest["group"], after.manifest["group"]}
+    if "lead" in groups and (
+        groups != {"auto", "lead"}
+        or before.manifest["runtime_sha256"] != after.manifest["runtime_sha256"]
+    ):
+        raise ValueError("单智能体对照只能和同一运行时代码的自动组比较")
     for name in _LOCKED:
         if before.manifest[name] != after.manifest[name]:
             raise ValueError(f"不可比较，{name} 不一致")

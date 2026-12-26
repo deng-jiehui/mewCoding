@@ -853,3 +853,23 @@ async def test_solo_edits_get_budget_guidance_without_dispatch(
     assert len(model.prompts) == 2
     assert ("剩余 1" in model.prompts[-1]) == reminded
     assert "剩余 1" not in str(conv.messages)
+
+
+async def test_lead_mode_retains_progress_and_prevents_delegation(tmp_path):
+    from mewcode.subagent.coordination import Collaboration
+
+    task = "请修改 app.py、core.py 两个模块"
+    model = Probe()
+    turn, _, _ = await drive(tmp_path, model, task, mode="lead")
+    assert turn.coordination.mode == "solo"
+    assert turn.coordination.block_delegation
+    assert not turn.coordination.workers and model.peak == 0
+    cfg = config()
+    cfg.collaboration = cfg.collaboration.model_copy(update={"mode": "lead"})
+    collab = Collaboration(cfg, task)
+    reg = default_registry()
+    ctx = ToolContext(tmp_path, turn=turn)
+    await collab.plan(model, reg, ctx, reg.specs())
+    assert collab.tracks_progress
+    assert not collab.reconsider
+    await ctx.session.aclose()

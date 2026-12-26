@@ -33,7 +33,7 @@ class CollaborationConfig(BaseModel):
     """单轮自动协同预算，显式后台任务仍由原管理器管理。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    mode: Literal["auto", "off"] = "auto"
+    mode: Literal["auto", "lead", "off"] = "auto"
     workers: int = Field(default=3, ge=2, le=4)
     max_rounds: int = Field(default=4, ge=1, le=8)
     timeout_seconds: float = Field(default=60, ge=0.1, le=300)
