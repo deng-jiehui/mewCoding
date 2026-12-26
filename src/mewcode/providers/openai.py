@@ -71,11 +71,11 @@ def _serialize(m: Message) -> list[dict]:
                 ],
             }
         )
-    elif texts:
-        out.append({"role": m.role, "content": "".join(texts)})
-    # ToolResultBlock 逐条展开为 role:"tool" 消息
+    # 一个批次的所有工具结果必须紧跟调用，不能被偏好、计划或复核提示隔开。
     for r in results:
         out.append({"role": "tool", "tool_call_id": r.tool_use_id, "content": r.content})
+    if texts and not uses:
+        out.append({"role": m.role, "content": "".join(texts)})
     return out
 
 

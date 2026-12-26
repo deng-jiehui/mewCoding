@@ -157,3 +157,17 @@ def test_normalize_usage_maps_cached_tokens():
     # 无映射字段时原样返回
     assert _normalize_usage({"total_tokens": 9}) == {"total_tokens": 9}
     assert _normalize_usage(None) is None
+
+
+def test_feedback_follows_all_tool_results_in_an_openai_batch():
+    from mewcode.providers.base import ToolResultBlock
+
+    batch = Message("user", [
+        ToolResultBlock("a", "代码片段"),
+        ToolResultBlock("b", "搜索结果"),
+        ReminderBlock("复核意见与用户习惯"),
+    ])
+    rows = _serialize(batch)
+    assert [item["role"] for item in rows] == ["tool", "tool", "user"]
+    assert [item["tool_call_id"] for item in rows[:2]] == ["a", "b"]
+    assert "复核意见" in rows[-1]["content"]
