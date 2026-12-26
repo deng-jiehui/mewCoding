@@ -1,4 +1,4 @@
-"""用真实 AgentLoop 处理公开仓库问题。基准材料不离开本地，不在宿主执行被测源码。"""
+"""用真实 AgentLoop 处理公开仓库问题。默认本机推理，不在宿主执行被测源码。"""
 
 from __future__ import annotations
 
@@ -11,12 +11,13 @@ from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from time import monotonic
+from urllib.parse import urlsplit
 
 from mewcode.agent.events import AgentDone, TextOut, ThinkOut
 from mewcode.agent.loop import AgentLoop
 from mewcode.compaction import Compactor
 from mewcode.conversation import Conversation
-from mewcode.evaluation.horizon.freeze import runtime_digest
+from mewcode.evaluation.horizon.freeze import endpoint_type, runtime_digest
 from mewcode.evaluation.horizon.runner import (
     CheckArgs,
     Limits,
@@ -184,7 +185,13 @@ async def solve(task, config, limits, image, options, folder):
         system = build_system(config, env=env)
         reason = "error"
         async with model_client(config) as client:
-            model = Metered(config, client, limits, root)
+            model = Metered(
+                config,
+                client,
+                limits,
+                root,
+                connect_retries=getattr(options, "connect_retries", 0),
+            )
             loop = AgentLoop(
                 model,
                 registry,
@@ -304,7 +311,18 @@ def arguments(argv=None):
     parser.add_argument("--context-window", type=int, default=24576)
     parser.add_argument("--timeout", type=int, default=2400)
     parser.add_argument("--worker-rounds", type=int, default=2)
-    parser.set_defaults(allow_remote=False)
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="显式允许通过指定 HTTPS 网关处理公开问题、源码片段及公开测试反馈，可能产生费用",
+    )
+    parser.add_argument(
+        "--connect-retries",
+        type=int,
+        choices=(0, 1, 2),
+        default=0,
+        help="只重试建连失败，重试仍占用总预算",
+    )
     return parser.parse_args(argv)
 
 
@@ -335,6 +353,14 @@ async def run(options):
     }
     if options.action == "run":
         cfg = configuration(options, options.group)
+        endpoint = endpoint_type(cfg.base_url)
+        if urlsplit(cfg.base_url).username is not None:
+            raise ValueError("模型端点不得内嵌凭证")
+        if endpoint == "remote":
+            manifest["policy_version"] = manifest["policy_version"].replace(
+                "-local-", "-remote-"
+            )
+        manifest.update(endpoint_type=endpoint, connect_retries=options.connect_retries)
         if (
             options.max_calls < len(names) * options.stage_calls
             or options.context_window <= options.max_tokens

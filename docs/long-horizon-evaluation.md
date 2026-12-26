@@ -194,7 +194,7 @@ mewcode-verified run --data "$run/data" --config $cfg --max-calls 48 --task-call
 mewcode-verified-replay "$run/django" --data "$run/data"
 ```
 
-使用上面的 `PYTHONPATH` 切换方法可以分别运行两个版本。每个任务从独立目录开始，仅使用本机模型。工作区提供原始 Python、文本及配置文件，允许修改 `django/` 内的已有 Python 文件。模型看到原始问题和相关模块的原测试反馈，看不到参考修复、提示、测试补丁和评分清单。测试阶段在独立容器重建 Git 快照、叠加提交和数据集测试补丁。用 SQLite 运行对应模块，核对每个 `FAIL_TO_PASS` 和 `PASS_TO_PASS` 名称。未执行或跳过不算通过。额外记录进程退出码、是否正常交付、`model.patch` 和 `predictions.jsonl`。
+使用上面的 `PYTHONPATH` 切换方法可以分别运行两个版本。每个任务从独立目录开始，默认使用本机模型。远程开关、公开片段范围与重试预算见[真实仓库约束](verified-long.md#准备和复测)。工作区提供原始 Python、文本及配置文件，允许修改 `django/` 内的已有 Python 文件。模型看到原始问题和相关模块的原测试反馈，看不到参考修复、提示、测试补丁和评分清单。测试阶段在独立容器重建 Git 快照、叠加提交和数据集测试补丁。用 SQLite 运行对应模块，核对每个 `FAIL_TO_PASS` 和 `PASS_TO_PASS` 名称。未执行或跳过不算通过。额外记录进程退出码、是否正常交付、`model.patch` 和 `predictions.jsonl`。
 
 复判只需原归档、已校验数据和同一镜像，无需模型或网关密钥。对比两个批次时加 `--compare "$run/django-new"`。它会核对预算、任务版本、请求序号、测试环境和预测文件，按行校验原文并在内存重建补丁，再独立执行测试。`identical` 表示复判分数与归档相符，`resolved` 看修复和回归，`accepted` 还要求模型在预算内正常交付。缺题、不可用记录或混用评测条件会报错。
 

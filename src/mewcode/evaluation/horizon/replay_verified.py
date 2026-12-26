@@ -107,9 +107,19 @@ def metadata(root):
     pins = {
         "swe-verified-django-local-1": CASES,
         "swe-verified-long-local-1": LONG,
+        "swe-verified-django-remote-1": CASES,
+        "swe-verified-long-remote-1": LONG,
     }.get(manifest.get("policy_version"))
+    remote = "-remote-" in manifest.get("policy_version", "")
+    # 早期仅支持本机的归档没有端点和重试字段。
+    if not remote:
+        manifest.setdefault("endpoint_type", "local")
+        manifest.setdefault("connect_retries", 0)
     if (
         not pins
+        or manifest.get("endpoint_type") != ("remote" if remote else "local")
+        or type(manifest.get("connect_retries")) is not int
+        or manifest["connect_retries"] not in range(3)
         or manifest.get("group") not in ("auto", "solo")
         or not manifest.get("cases")
         or any(k not in manifest for k in _LOCKED)
@@ -217,7 +227,9 @@ def replay(path: Path, data: Path):
 def compare(first: Path, second: Path, data: Path):
     before = metadata(first.resolve(strict=True))
     after = metadata(second.resolve(strict=True))
-    if any(before[k] != after[k] for k in _LOCKED):
+    if any(
+        before[k] != after[k] for k in (*_LOCKED, "endpoint_type", "connect_retries")
+    ):
         raise ValueError("题目、模型、环境或运行参数不同")
     a, b = replay(first, data), replay(second, data)
     return {"identical": a["identical"] and b["identical"], "before": a, "after": b}

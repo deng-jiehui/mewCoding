@@ -13,14 +13,14 @@
 ## 判断标准
 
 - 校准时，原版必须复现全部目标失败并保留全部旧检查。参考补丁须在相同镜像内通过全部检查。还要求不带测试补丁的公开测试通过。不能将校准得分列为模型成绩。
-- 受测模型用本机推理端点。它只看到原始问题和仓库中的源码、说明与配置，只能改对应源码包内已有的 Python 实现。测试文件只读，唯一允许的命令 `check` 运行原始回归，不包含测试补丁。模型运行中的检查和最终评分均在新建的非 root、禁网、只读根文件系统的容器内执行，不挂载宿主目录。
+- 受测模型默认用本机推理端点。它只看到原始问题和仓库中的源码、说明与配置，只能改对应源码包内已有的 Python 实现。测试文件只读，唯一允许的命令 `check` 运行原始回归，不包含测试补丁。模型运行中的检查和最终评分均在新建的非 root、禁网、只读根文件系统的容器内执行，不挂载宿主目录。
 - 在独立评分阶段加入测试补丁，按完整测试标识记录 setup、call、teardown 三个结果。任何缺失、跳过、异常或重复记录均不计为通过。xarray 三个参数化名称在发布数据里截于空格，在[精确映射表](../src/mewcode/evaluation/verified/pytest_results.py)逐条补全。另一个旧行为检查 `test_set_index_deindexed_coords` 仅在测试补丁里出现，最终验收仍保留这项。
 - 固定扩展实例测试进程的 `PYTHONHASHSEED=0`，容器限时 300 秒。旧版 SymPy 还会独立随机初始化符号编号，实测原版积分耗时波动较大。SymPy 每条测试调用统一限时 60 秒，超时记录在 `timed_out` 中并计为失败，后续用例继续。`failed_tests` 列出全部未通过项，`invalid_tests` 单列跳过、阶段缺失等异常。
 - 校准原版时，只有目标超时且旧检查全过、没有缺失或无效项时才重试，最多四次，保留 `timeout_attempts`。仅当目标真实执行失败时才接受校准。模型补丁评分不重试。复判严格比较失败项和超时标记，耗时波动若改变失败类型也会显示不一致。
 
 ## 准备和复测
 
-先按[评测说明](long-horizon-evaluation.md)准备 `$run`、`$cfg` 和本地模型。仅下载数据和依赖时需要外网。依赖锁包含 27 个 Python 3.9 轮子、186 个 Conda 包和一个离线安装器，均按 [SHA-256 清单](../src/mewcode/evaluation/verified/long-dependencies.json)验证。数据下载、基础镜像、构建缓存和解包额外占用磁盘。构建上下文只包含清单里的包和固定脚本。
+先按[评测说明](long-horizon-evaluation.md)准备 `$run`、`$cfg` 和本地模型。使用本机模型时，下载数据、镜像和依赖需要外网。依赖锁包含 27 个 Python 3.9 轮子、186 个 Conda 包和一个离线安装器，均按 [SHA-256 清单](../src/mewcode/evaluation/verified/long-dependencies.json)验证。数据下载、基础镜像、构建缓存和解包额外占用磁盘。构建上下文只包含清单里的包和固定脚本。
 
 ```powershell
 $data = Join-Path $run "verified-long"
@@ -53,5 +53,9 @@ if ($LASTEXITCODE -gt 1) { throw "3.10 执行环境异常" }
 mewcode-verified-replay "$run/long-39" --data $data
 mewcode-verified-replay "$run/long-310" --data $data
 ```
+
+需要用指定 HTTPS 网关时，仅在 `run` 命令中显式加入 `--allow-remote`，并把 `--config` 指向相应配置。发往上游的内容包括公开问题、原仓库中模型读取的源码或测试、它自己生成的补丁内容和公开检查反馈。评测目录由校验过的发布归档临时生成。不会加载用户工作区、个人技能、私有系统提示或参考补丁。评分仍由本机容器完成，模型请求可能计费。
+
+`--connect-retries 2` 允许对未建连的请求最多重试两次，默认不重试。每次都占用预算。响应中断、HTTP 错误和评分失败不会自动重新提交模型请求。远程和本机、不同重试设置或不同评测协议的结果必须分开比较。复判不会再次请求模型。
 
 若要在本地集成测试中复查相同的校准及补丁还原，设置 `MEW_TEST_LONG_DATA`、`MEW_TEST_LONG_IMAGE_39` 和 `MEW_TEST_LONG_IMAGE_310`，运行 `python -m pytest -q tests/test_verified_long.py`。每组重新建容器，耗时受 CPU、依赖和缓存影响。将 `--compare` 指向同套测试条件下的另一份模型归档可做离线对照。得到的是选定版本和任务的配对记录，不能外推到 500 题、其他模型或官方榜单。

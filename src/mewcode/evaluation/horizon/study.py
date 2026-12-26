@@ -188,7 +188,7 @@ def build(
             first = _child(root, item["before"])
             second = _child(root, item["after"])
             policy = replay_verified.metadata(first)["policy_version"]
-            source = long_data if policy == "swe-verified-long-local-1" else data
+            source = long_data if policy.startswith("swe-verified-long-") else data
             if not source:
                 raise ValueError("缺少公开仓库数据目录")
             result = replay_verified.compare(first, second, source)
