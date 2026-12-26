@@ -297,6 +297,12 @@ class AgentLoop:
             # ---- 工具执行（分批：只读并发段 / 非只读串行）----
             results: dict[str, ToolResult] = {}
             interrupted = False
+            targets = {
+                call.id: str(self._ctx.cwd / call.input["path"])
+                for call in collector.calls
+                if self._learning and call.name in {"read_file", "edit_file"}
+                and isinstance(call.input, dict) and isinstance(call.input.get("path"), str)
+            }
             try:
                 async for out in self._execute(collector.calls):
                     yield out
@@ -309,7 +315,9 @@ class AgentLoop:
                             if out.name in {"write_file", "edit_file"} or (tool and tool.may_change_workspace):
                                 self._team.repaired = True
                         if self._learning:
-                            self._learning.record(out.name, out.result)
+                            self._learning.record(
+                                out.name, out.result, target=targets.get(out.id, "")
+                            )
                         if out.name == "skill" and self._ctx.allowed_tools is not None:
                             tools = self._reg.specs_filtered(
                                 read_only_only=self._ctx.allow_read_only,

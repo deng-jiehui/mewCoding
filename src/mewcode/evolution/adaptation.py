@@ -244,8 +244,8 @@ class LearningTurn:
         except (OSError, sqlite3.Error, ValueError):
             self.error = "无法读取自适应经验，本次跳过学习"
 
-    def record(self, name, result):
-        self.trace.record(name, result)
+    def record(self, name, result, *, target=""):
+        self.trace.record(name, result, target=target)
         if not result.is_error:
             if name == "skill":
                 self.dirty = True
@@ -260,8 +260,18 @@ class LearningTurn:
         verified = None
         if reason == "verification_failed":
             verified = False
-        elif turn.verification and all(v.status == "passed" for v in turn.verification):
-            verified = True
+        elif turn.verification:
+            # 修复后同一工作区重跑同一条验证可以恢复。其他工作区或命令不能代替。
+            latest = {(v.workspace, v.command): v.status for v in turn.verification}
+            if "failed" in latest.values():
+                verified = False
+            elif all(value == "passed" for value in latest.values()):
+                verified = True
+                if any(v.status == "failed" for v in turn.verification) and {
+                    "edit_file",
+                    "write_file",
+                }.intersection(self.steps):
+                    self.trace.recovered.add("verification_repair")
         try:
             await asyncio.to_thread(
                 self.store.complete,

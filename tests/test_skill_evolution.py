@@ -87,3 +87,59 @@ def test_feedback_cannot_learn_from_another_session_or_interrupted_task(tmp_path
             "x", "这次的做法很好，以后沿用", {}, [], None, previous="different"
         )
     assert not json.loads(store.control("show"))["技能"]
+
+
+async def test_final_verified_repair_is_eligible_but_different_commands_cannot_cover_failure(
+    tmp_path,
+):
+    store = LocalLearning(tmp_path, tmp_path)
+    for i in range(3):
+        learning = LearningTurn(store, f"修复跨模块问题 {i}")
+        await learning.refresh()
+        learning.record("read_file", ToolResult("ok"))
+        learning.record("edit_file", ToolResult("ok"))
+        turn = TurnState(
+            verification=[
+                VerificationOut("check", "failed", 1, "private stderr", "workspace"),
+                VerificationOut("lint", "passed", 0, "", "workspace"),
+                VerificationOut("check", "passed", 0, "", "workspace"),
+            ]
+        )
+        await learning.finish(turn, "completed")
+    guidance = store.hint("修复问题", {"workflow-fix": "1"})
+    assert "相同工作区" in guidance and "原验证命令" in guidance
+    assert "private stderr" not in store.file.read_bytes().decode(
+        "utf-8", errors="ignore"
+    )
+
+    other = LocalLearning(tmp_path / "other", tmp_path)
+    for i in range(3):
+        learning = LearningTurn(other, f"修复跨模块问题 {i}")
+        await learning.refresh()
+        learning.record("read_file", ToolResult("ok"))
+        learning.record("edit_file", ToolResult("ok"))
+        turn = TurnState(
+            verification=[
+                VerificationOut("check", "failed", 1, "failure", "workspace"),
+                VerificationOut("lint", "passed", 0, "", "workspace"),
+                VerificationOut("check", "passed", 0, "", "other"),
+            ]
+        )
+        await learning.finish(turn, "completed")
+    assert not other.hint("修复问题", {"workflow-fix": "1"})
+
+
+def test_unrelated_edit_or_read_cannot_teach_an_edit_recovery(tmp_path):
+    learning = LearningTurn(LocalLearning(tmp_path, tmp_path), "修复回归")
+    error = ToolResult("未找到原文：old_string", is_error=True)
+    learning.record("edit_file", error, target="src/private-feature.py")
+    learning.record("read_file", ToolResult("ok"), target="src/other.py")
+    learning.record("edit_file", ToolResult("ok"), target="src/private-feature.py")
+    assert not learning.trace.recovered
+    learning.record("edit_file", error, target="src/private-feature.py")
+    learning.record("read_file", ToolResult("ok"), target="src/private-feature.py")
+    learning.record("edit_file", ToolResult("ok"), target="src/other.py")
+    assert not learning.trace.recovered
+    learning.record("edit_file", ToolResult("ok"), target="./src/private-feature.py")
+    assert learning.trace.recovered == {"edit_context"}
+    assert "private-feature" not in repr(vars(learning.trace))

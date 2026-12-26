@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+
 from pydantic import BaseModel, Field
 
 STEPS = {
@@ -14,7 +17,8 @@ STEPS = {
 }
 _RECOVERIES = {
     "empty_search": "查不到符号时，先缩短关键词，再核对文件类型与搜索范围。",
-    "edit_context": "编辑前重读目标文件，选取唯一上下文并核对空白，匹配失败就停止替换。",
+    "edit_context": "原文不匹配时重读同一文件，选唯一上下文或准确的已读行范围再改，避免原样重试。",
+    "verification_repair": "验证失败时定位原因并修复，在相同工作区重跑原验证命令，不能改用更宽松的检查。",
     "path_lookup": "路径不存在时，先定位实际文件，再按项目根目录核对相对路径。",
 }
 
@@ -26,18 +30,28 @@ class RecoveryTrace:
         self.recovered: set[str] = set()
         self._waiting: set[str] = set()
         self._ready: set[str] = set()
+        # 只在本轮用摘要关联同一路径，既不记文件名也不保存工具输出。
+        self._edits: dict[bytes, bool] = {}
 
-    def record(self, name, result):
+    def record(self, name, result, *, target=""):
         if name not in STEPS:
             return
+        location = os.path.normcase(os.path.normpath(target or "."))
+        key = hashlib.sha256(location.encode("utf-8", errors="surrogatepass")).digest()
         if result.is_error:
-            if (
-                name == "edit_file"
-                and "old_string" in result.content
-                and ("未找到原文" in result.content or "请增加上下文" in result.content)
+            if name == "edit_file" and (
+                (
+                    "old_string" in result.content
+                    and (
+                        "未找到原文" in result.content
+                        or "请增加上下文" in result.content
+                    )
+                )
+                or result.content.startswith(
+                    ("文件已变化，拒绝覆盖", "行号超出本轮最近一次读取范围")
+                )
             ):
-                self._waiting.add("edit_context")
-                self._ready.discard("edit_context")
+                self._edits[key] = False
             if name == "read_file" and "不存在" in result.content:
                 self._waiting.add("path_lookup")
                 self._ready.discard("path_lookup")
@@ -53,11 +67,11 @@ class RecoveryTrace:
             if "path_lookup" in self._waiting:
                 self._ready.add("path_lookup")
         if name == "read_file":
-            if "edit_context" in self._waiting:
-                self._ready.add("edit_context")
+            if key in self._edits:
+                self._edits[key] = True
             if "path_lookup" in self._ready:
                 self.recovered.add("path_lookup")
-        if name == "edit_file" and "edit_context" in self._ready:
+        if name == "edit_file" and self._edits.pop(key, False):
             self.recovered.add("edit_context")
 
 
