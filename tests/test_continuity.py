@@ -230,7 +230,16 @@ async def test_two_independent_profiles_and_real_lead_tool_traffic(
         i = count // 3 % 8 + 1
         n = count % 3
         count += 1
-        assert sum(m["role"] == "tool" for m in messages) == n
+        # 完整预读也是主任务的真实工具回执。它不消耗模型调用，需单独校验配对。
+        results = [m for m in messages if m["role"] == "tool"]
+        assert len(results) == n + 1
+        first = results[0]
+        assert first["tool_call_id"].startswith("preload_")
+        assert first["content"].startswith("app.py\n")
+        calls = [call for m in messages for call in m.get("tool_calls", [])]
+        assert [c["id"] for c in calls] == [m["tool_call_id"] for m in results]
+        assert calls[0]["function"]["name"] == "read_file"
+        assert all(not m["tool_call_id"].startswith("preload_") for m in results[1:])
         if n == 0:
             delta = call("read_file", path="app.py")
         elif n == 1:
