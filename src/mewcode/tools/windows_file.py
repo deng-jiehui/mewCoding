@@ -76,9 +76,16 @@ def _checked_handle(path: Path, access: int, *, directory=False, create=False) -
         raise
 
 
+def _reserved(part: str) -> bool:
+    # Python 3.13 起使用 Windows 原生路径规则，旧版本保留兼容实现。
+    if hasattr(os.path, "isreserved"):
+        return os.path.isreserved(part)
+    return Path(part).is_reserved()
+
+
 def open_file(path: Path, writable: bool, create: bool, stack: ExitStack) -> tuple[int, bool]:
     """锁住已核验的目录，创建或打开终端文件后再次核验句柄。"""
-    if any(":" in part or part.endswith((" ", ".")) or Path(part).is_reserved()
+    if any(":" in part or part.endswith((" ", ".")) or _reserved(part)
            for part in path.parts[1:]):
         raise PermissionError(f"沙箱：不支持的 Windows 路径 {path}")
     directory = Path(path.anchor)
