@@ -426,9 +426,16 @@ class Assistant:
                 progress(
                     {"stage": "search", "round": searches, "queries": query.queries}
                 )
+            # 多引擎展开不能用尽后续追查的预算。无补查能力时不预留。
+            followup = (
+                searches == 1
+                and query.depth == "deep"
+                and can_search
+                and self.model.tool_calling
+            )
             report = await self.web.search(
                 query,
-                budget=12 - calls,
+                budget=12 - calls - (4 if followup else 0),
                 offset=len(evidence),
                 exclude=frozenset(s.url for s in evidence),
             )

@@ -206,10 +206,22 @@ class Sources:
             n for n in ("tavily", "brave", "searxng", "deepseek") if getattr(self, n)
         ]
         if self.public:
-            names.append("wikipedia")
-            if query.topic == "code" or any(
-                re.search(r"github|开源|代码库|repository", q, re.IGNORECASE)
-                for q in query.queries
+            allowed = set(query.domains)
+            if not allowed or allowed & {
+                "wikipedia.org",
+                "en.wikipedia.org",
+                "zh.wikipedia.org",
+            }:
+                names.append("wikipedia")
+            if "github.com" in allowed or (
+                not allowed
+                and (
+                    query.topic == "code"
+                    or any(
+                        re.search(r"github|开源|代码库|repository", q, re.IGNORECASE)
+                        for q in query.queries
+                    )
+                )
             ):
                 names.append("github")
         return names
@@ -279,6 +291,12 @@ class Sources:
             items = data.get("results")
         elif name == "wikipedia":
             lang = "zh" if re.search(r"[\u4e00-\u9fff]", text) else "en"
+            if query.domains and "wikipedia.org" not in query.domains:
+                # 仅能切换到已支持且在允许范围内的语言，不接收任意上游地址。
+                if f"{lang}.wikipedia.org" not in query.domains:
+                    lang = "zh" if lang == "en" else "en"
+                if f"{lang}.wikipedia.org" not in query.domains:
+                    return Batch([])
             wiki = f"https://{lang}.wikipedia.org"
             data = await read_json(
                 self.http,
