@@ -83,14 +83,14 @@ try {
         if ($LASTEXITCODE -gt 1) { throw "环境异常，检查归档" }
     }
 } finally { $env:PYTHONPATH = $previous }
-mewcode-horizon-report "$run/result-control" --compare "$run/result-candidate"
+mewcode-horizon-report "$run/result-control" --compare "$run/result-candidate" --html "$run/report.html"
 mewcode-horizon-report "$run/result-control" --regrade
 mewcode-horizon-report "$run/result-candidate" --regrade
 ```
 
 默认拒绝外部地址。确实允许付费模型时，单独指定已有的 HTTPS 配置和 `--allow-remote`。本轮网关配对使用 `--split holdout --case invoice --stage-calls 12 --max-calls 36 --max-tokens 3000 --connect-retries 2`。保留相同的任务、镜像、模型和上限。`--group solo` 关闭自动分工及自适应学习，可用于单智能体对照。
 
-运行命令退出码 0 表示全通过，1 表示有未通过任务，2 表示参数或环境不可用。比较命令 0 表示比较成立，和胜负无关。每个批次的 `manifest.json`、`results.json`、各阶段文件、补丁及轨迹都可复查。`mewcode-eval --import <批次目录>` 可将结果导入[评测控制台](evaluation.md)。离线复判会重新跑所有快照，仅对比检查结果，不请求模型。
+运行命令退出码 0 表示全通过，1 表示有未通过任务，2 表示参数或环境不可用。比较命令 0 表示比较成立，和胜负无关。可选的 `--html` 生成离线报告，点击项目可以展开三轮结果和退化清单。页面无需脚本和外部服务。每个批次的 `manifest.json`、`results.json`、各阶段文件、补丁及轨迹都可复查。`mewcode-eval --import <批次目录>` 可将结果导入[评测控制台](evaluation.md)。离线复判会重新跑所有快照，仅对比检查结果，不请求模型。
 
 ## 两道公开真实仓库任务
 

@@ -176,3 +176,39 @@ def test_regrade_requires_exact_source_set_and_detects_drift(tmp_path, monkeypat
     write(path, {"secret.py": "extra"})
     with pytest.raises(ValueError):
         regrade(archive)
+
+
+def test_dashboard_has_all_stages_and_never_interpolates_markup(tmp_path):
+    from mewcode.evaluation.horizon.dashboard import render
+
+    before = batch(tmp_path / "a")
+    after = batch(tmp_path / "b", passed=True)
+    before.manifest["model"] = after.manifest["model"] = "<script>bad()</script>"
+    report = compare(before, after)
+    assert len(report["pairs"][0]["stages"]) == 3
+    assert report["pairs"][0]["stages"][1]["before"]["hidden"] == 0
+    assert report["after"]["workers_completed"] == 0
+    page = render([report])
+    assert "<script" not in page and "&lt;script&gt;" in page
+    assert "inventory" in page and "第 3 轮" in page
+    assert "新增通过" in page and "退化" in page
+    assert "private" not in page and "tool_evidence" not in page
+
+
+def test_report_command_exports_html_once(tmp_path):
+    from mewcode.evaluation.horizon.report import main
+
+    batch(tmp_path / "a")
+    batch(tmp_path / "b", passed=True)
+    target = tmp_path / "index.html"
+    args = [
+        str(tmp_path / "a"),
+        "--compare",
+        str(tmp_path / "b"),
+        "--html",
+        str(target),
+    ]
+    assert main(args) == 0
+    assert target.read_text("utf-8").startswith("<!doctype html>")
+    with pytest.raises(SystemExit):
+        main(args)

@@ -134,6 +134,17 @@ def _summary(rows):
         "stage_hidden": sum(c["passed"] for c in all_hidden),
         "stage_hidden_total": len(all_hidden),
         "requests": len(calls),
+        "retries": sum(bool(c.get("retried")) for c in calls),
+        "workers_completed": sum(
+            w["status"] == "completed"
+            for s in stages
+            for w in s["coordination"]["workers"]
+        ),
+        "findings": sum(
+            int(w.get("verified_findings", 0))
+            for s in stages
+            for w in s["coordination"]["workers"]
+        ),
         "elapsed": round(sum(s["elapsed"] for s in stages), 2),
         "usage_missing": sum(
             "input_tokens" not in c or "output_tokens" not in c for c in calls
@@ -142,6 +153,21 @@ def _summary(rows):
             k: sum(c.get(k, 0) for c in calls)
             for k in ("input_tokens", "output_tokens", "cache_read_input_tokens")
         },
+    }
+
+
+def _stage(stage):
+    checks = stage["checks"]
+    hidden = [c for c in checks if not c["public"]]
+    return {
+        "reason": stage["reason"],
+        "requests": len(stage["calls"]),
+        "passed": sum(c["passed"] for c in checks),
+        "total": len(checks),
+        "hidden": sum(c["passed"] for c in hidden),
+        "hidden_total": len(hidden),
+        "delivered": stage["reason"] == "completed"
+        and all(c["passed"] for c in checks),
     }
 
 
@@ -177,6 +203,12 @@ def compare(before: Batch, after: Batch):
                 else "tie",
                 "gained": sorted(last - first),
                 "lost": sorted(first - last),
+                "stages": [
+                    {"before": _stage(earlier), "after": _stage(later)}
+                    for earlier, later in zip(
+                        left["stages"], right["stages"], strict=True
+                    )
+                ],
                 "reasons": [
                     [s["reason"] for s in row["stages"]] for row in (left, right)
                 ],
@@ -245,7 +277,12 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--compare", type=Path)
     group.add_argument("--regrade", action="store_true")
+    parser.add_argument(
+        "--html", type=Path, help="输出独立离线配对报告，不覆盖已有文件"
+    )
     args = parser.parse_args(argv)
+    if args.html and not args.compare:
+        parser.error("--html 仅支持配对比较")
     try:
         first = read_batch(args.archive)
         if args.regrade:
@@ -254,6 +291,12 @@ def main(argv=None):
         else:
             result = compare(first, read_batch(args.compare))
             ok = bool(result["paired"]) and not result["unavailable"]
+            if args.html:
+                from .dashboard import render
+
+                page = render([result])
+                with args.html.open("x", encoding="utf-8") as stream:
+                    stream.write(page)
     except (OSError, ValueError, KeyError, TypeError, InfrastructureError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2))
