@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from mewcode.providers.base import ToolSpec
 from mewcode.tools.base import Tool, ToolContext, ToolResult
-from mewcode.tools.definitions import definition_edit, definitions
+from mewcode.tools.definitions import check_definition, definition_edit, definitions
 from mewcode.tools.diagnostics import feedback
 from mewcode.tools.registry import truncate
 from mewcode.tools.source_page import page
@@ -241,6 +241,11 @@ class EditFileTool(Tool):
                         end_line,
                         new_string,
                     )
+                    if ctx.guard_definitions and any(
+                        (first, last) == (start_line, end_line)
+                        for _, first, last in span.definitions
+                    ):
+                        check_definition(updated)
                 if before == updated.encode("utf-8"):
                     return ToolResult("替换前后内容相同，无变化。", is_error=True)
                 _write_text(ctx, file, updated, before)

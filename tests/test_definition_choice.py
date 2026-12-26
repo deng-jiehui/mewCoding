@@ -229,3 +229,80 @@ async def test_a_combined_read_and_write_cannot_expand_visible_lines(tmp_path, b
         retry = [event async for event in loop._execute(calls[1:])]
         assert not retry[-1].result.is_error
     await ctx.session.aclose()
+
+
+@pytest.mark.parametrize(
+    ("bad", "kind"),
+    [
+        ("def run(n):    a = n\n    return a", "缩进"),
+        ("def run(n)\n    return private_marker", "语法"),
+        ("def run(n):\n    return (n +", "语法"),
+    ],
+)
+async def test_local_definition_edit_preserves_the_read_version_on_bad_syntax(
+    tmp_path, bad, kind
+):
+    source = FIRST.replace("\n", "\r\n").encode()
+    path = tmp_path / "job.py"
+    path.write_bytes(source)
+    ctx = ToolContext(tmp_path)
+    reg = default_registry()
+
+    class Model(OpenAIProvider):
+        step = 0
+
+        async def stream(self, messages, *, system=None, tools=None):
+            self.step += 1
+            if self.step == 1:
+                yield ToolCallDone("open", "read_file", {"path": "job.py"})
+            elif self.step <= 3:
+                if self.step == 3:
+                    assert path.read_bytes() == source
+                edit = tools.focused
+                assert targets(edit) == ["job.py::run [4-5]"]
+                code = bad if self.step == 2 else "def run(n):\n    return n + 1"
+                yield ToolCallDone(
+                    str(self.step),
+                    "edit_file",
+                    {"target": targets(edit)[0], "new_string": code},
+                )
+            else:
+                yield TextDelta("已处理")
+                yield Done("stop", None)
+                return
+            yield Done("tool_calls", None)
+
+    cfg = Config(
+        "openai",
+        "local",
+        "http://127.0.0.1:8000/v1",
+        "local",
+        collaboration=CollaborationConfig(mode="lead"),
+    )
+    model = Model(cfg)
+    task = "修改 job.py 中的函数"
+    conv = Conversation()
+    conv.add("user", task)
+    loop = AgentLoop(
+        model, reg, ctx, max_iterations=4, collaboration=Collaboration(cfg, task)
+    )
+    try:
+        events = [e async for e in loop.run(conv, system="test", tools=reg.specs())]
+    finally:
+        await model._client.aclose()
+    first, second = [
+        e.result for e in events if isinstance(e, ToolCallEnd) and e.name == "edit_file"
+    ]
+    assert first.is_error and "未写入" in first.content and kind in first.content
+    assert "private_marker" not in first.content
+    assert not second.is_error
+    assert path.read_bytes() == source.replace(b"return go(n)", b"return n + 1")
+
+
+async def test_plain_line_edit_can_still_stage_incomplete_syntax(tmp_path):
+    ctx, _ = await focus(tmp_path)
+    result = await EditFileTool().run(
+        ctx, path="job.py", start_line=4, end_line=5, new_string="def partial("
+    )
+    assert not result.is_error and "语法" in result.content
+    assert (tmp_path / "job.py").read_bytes().endswith(b"def partial(\n")

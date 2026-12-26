@@ -307,9 +307,10 @@ class AgentLoop:
                 yield AgentDone("error")
                 return
 
-            if isinstance(round_tools, ActionTools) and isinstance(
+            by_definition = isinstance(round_tools, ActionTools) and isinstance(
                 round_tools.focused, DefinitionEdit
-            ):
+            )
+            if by_definition:
                 collector.calls = [round_tools.focused.expand(c) for c in collector.calls]
 
             if self._compactor and collector.usage:
@@ -458,7 +459,9 @@ class AgentLoop:
                 and isinstance(call.input, dict) and isinstance(call.input.get("path"), str)
             }
             try:
-                async for out in self._execute(collector.calls):
+                async for out in self._execute(
+                    collector.calls, guard_definitions=by_definition
+                ):
                     yield out
                     if isinstance(out, ToolCallEnd):
                         results[out.id] = out.result
@@ -551,7 +554,9 @@ class AgentLoop:
                 status = "failed"
             yield VerificationOut(command, status, result.exit_code, result.content, str(workspace))
 
-    async def _execute(self, calls) -> AsyncIterator[AgentEvent]:
+    async def _execute(
+        self, calls, *, guard_definitions=False
+    ) -> AsyncIterator[AgentEvent]:
         """按调用序分批执行：连续 read_only 段 TaskGroup，非只读串行。
 
         is_read_only 对未知工具返回 False，未知名自动归入串行段，
@@ -559,8 +564,12 @@ class AgentLoop:
         """
         n, i = len(calls), 0
         edit_ctx = self._ctx
-        if {"read_file", "edit_file"} <= {c.name for c in calls}:
-            edit_ctx = replace(self._ctx, visible_reads=self._ctx.read_spans.copy())
+        if guard_definitions or {"read_file", "edit_file"} <= {c.name for c in calls}:
+            edit_ctx = replace(
+                self._ctx,
+                visible_reads=self._ctx.read_spans.copy(),
+                guard_definitions=guard_definitions,
+            )
         while i < n:
             if self._reg.is_read_only(calls[i].name):
                 # 收集连续只读段

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 Definition = tuple[str, int, int]
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w{0,63}", re.ASCII)
 _PATH = re.compile(r"[\w./-]{1,120}", re.ASCII)
+_PUNCTUATION = re.compile(r"[+\-*/~^@&|%<>()[\]{}:]")
 
 
 def definitions(data: bytes) -> tuple[Definition, ...]:
@@ -27,7 +28,7 @@ def definitions(data: bytes) -> tuple[Definition, ...]:
         # ast 行号只认常规换行，必须与 read_file 的行号相符。
         if re.search(r"[\v\f\x1c-\x1e\x85\u2028\u2029]", source):
             return ()
-        if len(re.findall(r"[+\-*/~^@&|%<>()[\]{}:]", source)) > 512:
+        if len(_PUNCTUATION.findall(source)) > 512:
             return ()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -71,6 +72,26 @@ def definitions(data: bytes) -> tuple[Definition, ...]:
     if not has_function or len(found) > 12:
         return ()
     return tuple(found)
+
+
+def check_definition(source: str) -> None:
+    """只对小模块的整段替换做解析，错误只报告位置和类型，绝不执行代码。"""
+    if len(source) > 32768 or len(_PUNCTUATION.findall(source)) > 2048:
+        return
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ast.parse(source)
+    except SyntaxError as error:
+        kind = "缩进" if isinstance(error, IndentationError) else "语法"
+        raise ValueError(
+            f"定义预检未写入，当前 Python 在替换后第 {error.lineno or '?'} 行"
+            f"发现{kind}问题。原定义未变，可重选同一 target。"
+            "检查函数头末尾的冒号、换行和函数体缩进，括号应成对闭合。"
+        ) from None
+    except (ValueError, RecursionError, OverflowError, MemoryError):
+        # 预检无法给出可靠语法结论时，保留原有工具的写入和静态提示语义。
+        return
 
 
 @dataclass(frozen=True)
