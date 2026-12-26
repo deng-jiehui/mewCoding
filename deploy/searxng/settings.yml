@@ -7,5 +7,6 @@ search:
     - html
     - json
 outgoing:
-  request_timeout: 5
-  max_request_timeout: 7
+  # 给跨区域检索留出时间，低于后端连接搜索服务所用的 10 秒读取超时。
+  request_timeout: 8.0
+  max_request_timeout: 9.0
