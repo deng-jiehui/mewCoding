@@ -109,13 +109,13 @@ mewcode-horizon-report "$run/lead" --compare "$run/result-candidate" --html "$ru
 
 ## 整批复判
 
-解压实验资料后，可以一次校验整组实验，不需要模型密钥。只对可信来源的本地归档操作，确认 Docker 中已有各批次记录的固定镜像。若清单中只有原创题，省略后两个数据目录参数即可。真实仓库的准备方式见下文及[超四小时实例](verified-long.md)。
+解压实验资料后，可以一次校验整组实验，不需要模型密钥。只对可信来源的本地归档操作，确认 Docker 中已有各批次记录的固定镜像。仅需提供清单涉及的数据源。若只有原创题，省略下面的 `--data`、`--long-data`、`--frames-data`。真实仓库的准备方式见下文及[超四小时实例](verified-long.md)。
 
 ```powershell
-python -m mewcode.evaluation.horizon.study .\results --output .\replayed --data .\django-data --long-data .\long-data
+python -m mewcode.evaluation.horizon.study .\results --output .\replayed --data .\django-data --long-data .\long-data --frames-data .\frames-test.tsv
 ```
 
-`results/study.json` 里列出要比较的批次目录。下面展示支持的四类，目录名可替换。`coding` 必须使用当前 H2 评测器，`verified` 根据任务选择相应数据目录。`continuity` 从两组会话文件重复判题和格式匹配。`research` 用归档内容检查引用和评分，不复现上游访问。一个批次可参与不同配对，原创代码快照在同次命令中只复判一次。系统按同镜像、同题目单独运行初始代码，核对实际变更清单，并逐题列出相对起始代码新增和丢失的通过项。实验组若只保住原有行为，仍可能在对照组写坏代码时胜出，不能视为完成需求。
+`results/study.json` 里列出要比较的批次目录。下面列出四种常用类型，目录名可替换。另支持 `frames` 真实网页和 `examples` 公开题面示例，后者的配置见[真实长任务](verified-long.md#题面示例的独立复现)。`coding` 必须使用当前 H2 评测器，`verified` 根据任务选择相应数据目录。`continuity` 从两组会话文件重复判题和格式匹配。`research` 用归档内容检查引用和评分，不复现上游访问。一个批次可参与不同配对，原创代码快照在同次命令中只复判一次。系统按同镜像、同题目单独运行初始代码，核对实际变更清单，并逐题列出相对起始代码新增和丢失的通过项。实验组若只保住原有行为，仍可能在对照组写坏代码时胜出，不能视为完成需求。
 
 ```json
 {
@@ -129,7 +129,7 @@ python -m mewcode.evaluation.horizon.study .\results --output .\replayed --data 
 }
 ```
 
-输出目录必须是新目录。`verification.json` 保存逐批次复判记录和差异，`report.html` 是无脚本、无需联网的对照页面。退出码 0 表示复判一致，1 表示有差异或未判分，2 表示归档或环境有误。复判一致不代表模型完成任务。源码与补丁可以重跑验收，模型内部过程、远端实际成本和墙钟耗时无法从快照还原。报告会核对原始的请求号、用量总数和分轮计时，单列缺少用量的请求。真实仓库还会列出有补丁的题数，便于识别只读调查后直接结束的情况。
+输出目录必须是新目录。`verification.json` 保存逐批次复判记录和差异，`report.html` 是无脚本、无需联网的对照页面。至少五组对照时，顶部按任务类型列出核心指标，点击任一组查看证据和细项。多个对照可以共享同一批次，不能把各行任务数或请求数相加。退出码 0 表示复判一致，1 表示有差异或未判分，2 表示归档或环境有误。复判一致不代表模型完成任务。源码与补丁可以重跑验收，模型内部过程、远端实际成本和墙钟耗时无法从快照还原。报告会核对原始的请求号、用量总数和分轮计时，单列缺少用量的请求。真实仓库还会列出有补丁的题数，便于识别只读调查后直接结束的情况。
 
 ## 跨会话技能和用户偏好
 
@@ -162,12 +162,15 @@ mewcode-research-trial --regrade "$run/web-dialogs"
 
 以 [Google FRAMES 原始数据](https://huggingface.co/datasets/google/frames-benchmark)和[论文](https://arxiv.org/abs/2409.12941)为来源。从固定版本挑选英文短实体问题，各标注两个不同的英文维基词条。选择过程不使用模型分数。只取 60 到 275 字符、答案含 1 至 4 个英文词且至少 5 字符、首字母大写、题干不直接包含答案的题，排除空答案、否定和未知等项，过滤带查询串或片段的链接。符合本次筛选的 63 道题按字符串 `mew-frames-v1|` 加题号的 SHA-256 升序排列。首四道 493、818、672、569 用于开发，接着四道 167、670、709、693 用于保留。程序固定了题号和整份 TSV 摘要。
 
+首次比较开发组和保留组后，在 `cb7697d` 追加了独立盲测。`blind_order` 先排除已有八题，再对短英文答案、链接和题长重新做显式格式校验。57 个合格题号以 `mew-frames-blind-1|` 加题号的 SHA-256 升序排列，取 320、488、568、814。两个筛选器的正则和排除词表有差别，不能按原先的 63 减 8 计算。本批次冻结题号后仅检查汇总表现，未将保留问题或参考答案用于改写提示。再次使用同组时应视为回归。
+
 ```powershell
 $frames = Join-Path $run 'frames-test.tsv'
 Invoke-WebRequest -Uri 'https://huggingface.co/datasets/google/frames-benchmark/resolve/01448f9500f3a1d19d442c74b5c0f18b63bc7abc/test.tsv' -OutFile $frames
 # 每批 4 题，下面使用本机模型。检索关键词通过 HTTPS 发给英文维基。
 mewcode-frames --data $frames --split dev --config $cfg --max-calls 16 --output "$run/frames-dev"
 mewcode-frames --data $frames --split holdout --config $cfg --max-calls 16 --output "$run/frames-holdout"
+mewcode-frames --data $frames --split blind --config $cfg --max-calls 16 --output "$run/frames-blind"
 mewcode-frames --data $frames --regrade "$run/frames-dev"
 ```
 
@@ -197,6 +200,8 @@ python -m pytest -q tests/test_verified.py
 mewcode-verified run --data "$run/data" --config $cfg --max-calls 48 --task-calls 24 --timeout 2400 --context-window 24576 --worker-rounds 2 --image $image --output "$run/django"
 mewcode-verified-replay "$run/django" --data "$run/data"
 ```
+
+最初的可见检查运行整个原测试模块。第一题有三项旧断言与新契约冲突，会导致参考补丁通过正式测试却被拦在交付前。`a0aaa7a` 起的 Django 第二版只在未修改的原测试中选择需保留的方法，同名方法全部保留。两道题的公开回归分别有 137、66 项，初始代码和参考实现均须通过。数据集新增的目标测试仍只参与提交后的正式评分。旧版归档仍可复判，两种公开检查协议不可直接配对。首判与复判不一致时，`differences` 保存差异供复查。
 
 使用上面的 `PYTHONPATH` 切换方法可以分别运行两个版本。每个任务从独立目录开始，默认使用本机模型。远程开关、公开片段范围与重试预算见[真实仓库约束](verified-long.md#准备和复测)。工作区提供原始 Python、文本及配置文件，允许修改 `django/` 内的已有 Python 文件。模型看到原始问题和相关模块的原测试反馈，看不到参考修复、提示、测试补丁和评分清单。测试阶段在独立容器重建 Git 快照、叠加提交和数据集测试补丁。用 SQLite 运行对应模块，核对每个 `FAIL_TO_PASS` 和 `PASS_TO_PASS` 名称。未执行或跳过不算通过。额外记录进程退出码、是否正常交付、`model.patch` 和 `predictions.jsonl`。
 
