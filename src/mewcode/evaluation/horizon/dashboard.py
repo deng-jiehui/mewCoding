@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from html import escape
 
+from .overview import index
+
 _CSS = """
 *{box-sizing:border-box}
 body{--paper:#f7f8f5;--ink:#152e2b;--muted:#536862;--sea:#006857;--slate:#8695a0;
@@ -67,7 +69,26 @@ footer{color:var(--muted);font-size:13px;border-top:1px solid var(--border);padd
 @media(max-width:770px){main{padding:23px 16px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
  .metric{padding:12px}.metric strong{font-size:22px}.sheet{padding:12px}.stagegrid{grid-template-columns:1fr}
  table{font-size:13px}th,td{padding:6px 2px}summary strong{margin:0 5px}summary span.desc{display:block;margin:6px 0 0 18px}h2{font-size:19px}}
-@media print{body{background:white}nav{display:none}section,.sheet{break-inside:avoid}details>*{display:block}}
+.digest{padding:20px 0}
+.digest .sheet{padding:10px 18px;margin-bottom:0}
+.digest th:first-child{width:35%}
+.digest td{font-size:13px}
+.digest tbody a:hover{text-decoration:underline}
+.digest tbody tr:hover{background:#f3f8f4}
+.drift{display:block;font-size:12px;color:var(--loss)}
+.back{display:block;width:max-content;padding:6px 0 12px;margin-left:auto;font-size:13px}
+@media(max-width:850px){
+ .digest table,.digest tbody{display:block}
+ .digest .sheet{padding:6px 12px}
+ .digest thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .digest tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 9px;border-bottom:1px solid var(--border);padding:10px 0}
+ .digest tr:last-child{border:0}
+ .digest th:first-child{grid-column:1/-1;width:auto;padding:0 0 6px;font-size:14px}
+ .digest tbody td,.digest tbody th{text-align:left;border:0}
+ .digest tbody td{padding:2px 0 5px}
+ .digest td:before{content:attr(data-label);color:var(--muted);font-weight:400;display:block;font-size:12px}
+}
+@media print{.back{display:none}body{background:white}nav{display:none}section,.sheet{break-inside:avoid}details>*{display:block}}
 """
 
 _STATUS = {
@@ -262,7 +283,11 @@ class Table:
 
 
 def render(
-    reports: list[dict], *, tables: list[Table] | None = None, notice: str = ""
+    reports: list[dict],
+    *,
+    tables: list[Table] | None = None,
+    notice: str = "",
+    trials: list[dict] | None = None,
 ) -> str:
     if not reports and not tables:
         raise ValueError("无报告可展示")
@@ -274,8 +299,12 @@ def render(
         f'<a href="#table-{i}">{escape(table.label)}</a>'
         for i, table in enumerate(tables or [], 1)
     )
-    body = "".join(_panel(r, i) for i, r in enumerate(reports, 1))
-    body += "".join(table.panel(i) for i, table in enumerate(tables or [], 1))
+    summary = back = ""
+    if trials and len(trials) >= 5:
+        links, summary = index(trials)
+        back = '<a class="back" href="#summary">返回总览 ↑</a>'
+    body = "".join(_panel(r, i) + back for i, r in enumerate(reports, 1))
+    body += "".join(table.panel(i) + back for i, table in enumerate(tables or [], 1))
     warning = f'<p class="note">{escape(notice)}</p>' if notice else ""
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -284,7 +313,7 @@ def render(
 <body><main><header><b>MewCode</b><small>代码交付评测　/　离线报告</small></header>
 <h1>长任务对照报告</h1>
 <p class="muted">编程对照使用相同的模型、题目和预算。每轮正常结束且通过当轮全部检查，才算按时交付。</p>
-{warning}<nav aria-label="实验组别">{links}</nav>{body}
+{warning}<nav id="summary" aria-label="实验组别">{links}</nav>{summary}{body}
 <footer><p>按完整交付、按时交付轮数、最终隐藏通过数和最终通过总数的顺序比较。正常结束时仍可能有未通过的检查。</p>
 <p>令牌按已返回的用量累加。耗时包含模型响应和评分，受网络、排队和缓存影响。行级观察已核对文件、行号与原文，观点仍需复核。</p></footer>
 </main></body></html>"""

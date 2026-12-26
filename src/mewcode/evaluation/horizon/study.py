@@ -323,7 +323,7 @@ def build(
         json.dumps(report_json, ensure_ascii=False, indent=2), encoding="utf8"
     )
     (output / "report.html").write_text(
-        render(panels, tables=tables, notice=notice), encoding="utf8"
+        render(panels, tables=tables, notice=notice, trials=replays), encoding="utf8"
     )
     return not differences
 
