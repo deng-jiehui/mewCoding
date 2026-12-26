@@ -8,7 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import continuity, replay_verified, report, research_trial
+from . import continuity, frames, replay_verified, report, research_trial
 from .dashboard import Table, render
 from .freeze import evaluator_digest
 from .scoring import InfrastructureError
@@ -122,7 +122,30 @@ def _web(label, note, result):
     )
 
 
-def build(root: Path, output: Path, *, data=None, long_data=None) -> bool:
+def _frames(label, note, result):
+    def fraction(key, total):
+        return f"{result[key]} / {result[total]}"
+
+    return Table(
+        label,
+        note + " 英文维基实网子集。严格通过需同时匹配短答案，并在正文引用两篇标注页。"
+        "页面命中不能证明每个推理步骤都正确。",
+        ("FRAMES 子集", "结果"),
+        [
+            ("严格通过", fraction("passed", "total")),
+            ("短答案匹配", fraction("exact", "total")),
+            ("参考页召回", fraction("retrieved", "references")),
+            ("参考页被引用", fraction("cited", "references")),
+            ("检索完全不可用的题数", result["unavailable"]),
+            ("模型请求", result["requests"]),
+            ("百科请求", result["web_calls"]),
+        ],
+    )
+
+
+def build(
+    root: Path, output: Path, *, data=None, long_data=None, frames_data=None
+) -> bool:
     root = root.resolve(strict=True)
     manifest = json.loads(_child(root, "study.json").read_text("utf8"))
     trials = manifest["trials"]
@@ -175,6 +198,12 @@ def build(root: Path, output: Path, *, data=None, long_data=None) -> bool:
             result = continuity.replay(_child(root, item["archive"]))
             ok = all(group["identical"] for group in result.values())
             tables.append(_learning(label, note, result))
+        elif kind == "frames":
+            if not frames_data:
+                raise ValueError("缺少 FRAMES test.tsv 路径")
+            result = frames.replay(_child(root, item["archive"]), frames_data)
+            ok = True
+            tables.append(_frames(label, note, result))
         elif kind == "research":
             result = research_trial.replay(_child(root, item["archive"]))
             ok = True
@@ -206,9 +235,18 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="新报告目录")
     parser.add_argument("--data", type=Path, help="Django 数据目录")
     parser.add_argument("--long-data", type=Path, help="超过四小时的仓库数据目录")
+    parser.add_argument(
+        "--frames-data", type=Path, help="公开 FRAMES test.tsv 的本地路径"
+    )
     args = parser.parse_args()
     try:
-        ok = build(args.root, args.output, data=args.data, long_data=args.long_data)
+        ok = build(
+            args.root,
+            args.output,
+            data=args.data,
+            long_data=args.long_data,
+            frames_data=args.frames_data,
+        )
     except (
         OSError,
         ValueError,

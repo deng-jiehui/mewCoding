@@ -154,6 +154,26 @@ mewcode-research-trial --regrade "$run/web-dialogs"
 - `retrieved` 只计确实进入模型输入的目标来源。`supported` 要求同一句里有对应事实和当前轮正确出处。对比题要求两句各有独立引用。`passed` 还要排除旧数据、捏造链接和干扰指令。不足以作答的两问须检索相应对象，确实拿到相关资料，并明确不作无依据的数字推断。单纯返回空搜索或通用失败信息不得分。
 - `followups` 给出首问以外通过的轮数，共 6 轮。`complete` 是四轮全部通过的会话数。脚本化模型只用于校准，`tests/test_horizon_research.py` 还包含错配出处、金额反置、否定陈述及篡改结果的反例。评分为针对这组问题的保守规则，可能漏掉正确的同义表达。归档只保存虚构场景的答案、检索词、编号、出处和统计，复判重新核对这些记录，不回放模型。
 
+## FRAMES 公开网页多跳子集
+
+以 [Google FRAMES 原始数据](https://huggingface.co/datasets/google/frames-benchmark)和[论文](https://arxiv.org/abs/2409.12941)为来源。从固定版本挑选英文短实体问题，各标注两个不同的英文维基词条。选择过程不使用模型分数。只取 60 到 275 字符、答案含 1 至 4 个英文词且至少 5 字符、首字母大写、题干不直接包含答案的题，排除空答案、否定和未知等项，过滤带查询串或片段的链接。符合本次筛选的 63 道题按字符串 `mew-frames-v1|` 加题号的 SHA-256 升序排列。首四道 493、818、672、569 用于开发，接着四道 167、670、709、693 用于保留。程序固定了题号和整份 TSV 摘要。
+
+```powershell
+$frames = Join-Path $run 'frames-test.tsv'
+Invoke-WebRequest -Uri 'https://huggingface.co/datasets/google/frames-benchmark/resolve/01448f9500f3a1d19d442c74b5c0f18b63bc7abc/test.tsv' -OutFile $frames
+# 每批 4 题，只允许使用本机模型。检索关键词通过 HTTPS 发给英文维基。
+mewcode-frames --data $frames --split dev --config $cfg --max-calls 16 --output "$run/frames-dev"
+mewcode-frames --data $frames --split holdout --config $cfg --max-calls 16 --output "$run/frames-holdout"
+mewcode-frames --data $frames --regrade "$run/frames-dev"
+```
+
+每道题独立发给 `/v1/chat` 临时会话，不提供答案、词条标题和地址。问题后只加统一的简短作答及引用要求。使用真实后端和 SQLite，限定英文维基、最多两轮搜索、单轮最多返回八条、每题合计不超过 12 次搜索与提取。最多四次模型请求，每次至多生成 300 个令牌，温度 0。连接故障仍计请求，所有检索都不可用的题单列，保留在端到端总分母里。模型服务中断的批次停止并标明不可判。
+
+- 短答案匹配会忽略正文中的引用、首尾常见标点、大小写和多余空白。额外解释、别名或另一种写法可能导致失分。
+- 参考页召回按实际送给模型的词条计算。参考页被引用还要核对正文编号、服务返回的 URL 和送达模型的地址。两个指标均按题内去重，不跨题合并。
+- 严格通过要求短答案匹配，且两篇标注文章均被引用。没有用大模型裁判，无法证明所有推理过程成立。其他可靠网页、词条重定向和同义名称可能不被认可。此分数与官方 FRAMES 全量分数不可比较。
+- 整批复判可在清单中加入 `{"kind":"frames","archive":"frames-dev","label":"公开百科开发集"}`，并给 `study` 传入 `--frames-data $frames`。复判仅读取存档和 TSV，不再次访问网页。实网结果会随时间变化。
+
 ## 两道公开真实仓库任务
 
 从 [SWE-bench Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified) 固定修订 `c104f840cc67f8b6eec6f759ebc8b2693d585d4a` 选择两道标注为 1–4 小时的任务。该标注来自数据集，不能用来推算智能体的工作时长。
