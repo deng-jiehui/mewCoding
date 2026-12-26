@@ -41,6 +41,7 @@ def align_seed(msgs: list[Message], n: int) -> list[Message]:
 class Conversation:
     def __init__(self, listener=None) -> None:
         self._messages: list[Message] = []
+        self.last_learning_event = ""
         self.listener = listener  # 可选观察者：message_added / history_rebuilt
 
     def _notify_added(self, m: Message) -> None:
@@ -90,4 +91,5 @@ class Conversation:
 
     def clear(self) -> None:
         self._messages.clear()
+        self.last_learning_event = ""
         self._notify_rebuilt()

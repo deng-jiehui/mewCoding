@@ -91,6 +91,8 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
         host.show(f"已恢复会话 {path.stem}（{len(msgs)} 条消息）", "dim")
 
     async def learn(host: CommandHost, args: str) -> None:
+        import sqlite3
+
         from mewcode.evolution.adaptation import LocalLearning
 
         cwd = env.tool_ctx.cwd if env.tool_ctx else Path.cwd()
@@ -99,7 +101,7 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
             return
         try:
             host.show(LocalLearning(Path.home(), cwd).control(args))
-        except (OSError, ValueError) as error:
+        except (OSError, sqlite3.Error, ValueError) as error:
             host.show(str(error), "warn")
 
     async def memory(host: CommandHost, args: str) -> None:

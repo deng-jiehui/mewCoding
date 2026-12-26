@@ -106,6 +106,9 @@ class AgentLoop:
     ) -> AsyncIterator[AgentEvent]:
         if self._ctx.turn is None and not self._ctx.subagent_kind:
             self._ctx.turn = TurnState()
+        if self._learning:
+            self._learning.previous = conv.last_learning_event
+        conv.last_learning_event = self._ctx.turn.id if self._learning else ""
         run = self._ctx.run = RunContext(self._ctx.session, self._ctx.cwd)
         await run.start()
         reason: StopReason = "cancelled"

@@ -19,79 +19,18 @@ from mewcode.evolution.preferences import (
     private,
     scenario,
 )
+from mewcode.evolution.recipe import STEPS, Recipe, RecoveryTrace
 
-_STEPS = {
-    "find_files",
-    "search_code",
-    "read_file",
-    "update_plan",
-    "edit_file",
-    "write_file",
-}
+_GOOD = re.compile(
+    r"(?:这次|上次|刚才)的?(?:方案|步骤|做法|处理|修复)(?:很好|不错|正确)[，, ]*(?:以后|下次)(?:继续)?(?:沿用|照做|这么做)[。！!]?"
+)
+_BAD = re.compile(
+    r"(?:这次|上次|刚才)的?(?:方案|步骤|做法|处理|修复)(?:不对|有误|错误|不好)[，, ]*(?:以后|下次)?(?:不要|不再|别)(?:沿用|照做|这么做)[。！!]?"
+)
 
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:24]
-
-
-class Recipe(BaseModel):
-    """相同操作顺序在两个任务出现后成为候选，第三个不同任务离线匹配后才启用。"""
-
-    stage: str = "observing"
-    steps: list[str] = Field(default_factory=list)
-    support: list[str] = Field(default_factory=list)
-    rejected: list[list[str]] = Field(default_factory=list)
-    version: int = 0
-    alternatives: dict[str, list[str]] = Field(default_factory=dict)
-
-    def observe(self, task: str, steps: list[str], ok: bool) -> None:
-        steps = list(dict.fromkeys(s for s in steps if s in _STEPS))
-        if not ok:
-            if self.stage in {"candidate", "active"} or self.steps == steps:
-                self.rollback()
-            return
-        if task in self.support or len(steps) < 2 or steps in self.rejected:
-            return
-        if self.steps != steps:
-            if self.stage == "active":
-                return
-            # 交替遇到多种工作方式时分别累计，避免最先出现的候选一直占位。
-            signature = "/".join(steps)
-            if any(task in samples for samples in self.alternatives.values()):
-                return
-            if signature not in self.alternatives and len(self.alternatives) >= 8:
-                self.alternatives.pop(next(iter(self.alternatives)))
-            samples = self.alternatives.setdefault(signature, [])
-            samples.append(task)
-            if len(samples) <= len(self.support):
-                return
-            if self.steps:
-                self.alternatives["/".join(self.steps)] = self.support
-            self.steps, self.support = steps, self.alternatives.pop(signature)
-            self.stage = "observing"
-        else:
-            self.support = [*self.support[-31:], task]
-        if len(self.support) == 2:
-            self.stage = "candidate"
-        elif len(self.support) >= 3 and self.stage != "active":
-            self.stage = "active"
-            self.alternatives.clear()
-            self.version += 1
-
-    def rollback(self) -> None:
-        if self.steps:
-            self.rejected = [*self.rejected[-7:], self.steps]
-        self.steps, self.support, self.stage = [], [], "rolled_back"
-        self.alternatives.clear()
-
-    def hint(self) -> str:
-        if self.stage != "active" or not self.steps or not set(self.steps) <= _STEPS:
-            return ""
-        return (
-            f"技能经验 v{self.version}（仅作参考，不授予权限，不覆盖当前指令）："
-            + " → ".join(self.steps)
-            + "。仅在任务需要时沿用此顺序，独立核实结果。"
-        )
 
 
 class Sample(BaseModel):
@@ -99,7 +38,9 @@ class Sample(BaseModel):
     key: str
     steps: list[str]
     rated: bool = False
-    automatic: bool = False
+    positive: bool = False
+    event: str = ""
+    recoveries: list[str] = Field(default_factory=list)
 
 
 class LearningState(BaseModel):
@@ -109,13 +50,13 @@ class LearningState(BaseModel):
 
     def rate(self, good: bool) -> None:
         sample = self.latest
-        if not sample or (sample.rated and not (sample.automatic and not good)):
+        if not sample or (sample.rated and not (sample.positive and not good)):
             raise ValueError("最近没有可评价的技能调用")
         self.recipes.setdefault(sample.key, Recipe()).observe(
-            sample.task, sample.steps, good
+            sample.task, sample.steps, good, sample.recoveries
         )
         sample.rated = True
-        sample.automatic = False
+        sample.positive = good
 
 
 class LocalLearning:
@@ -187,10 +128,21 @@ class LocalLearning:
         skills: dict[str, str],
         steps: list[str],
         verified: bool | None,
+        recoveries: tuple[str, ...] = (),
+        previous: str | None = None,
     ) -> None:
         if not text or private(text):
             return
         with self._state(write=True) as (user, project):
+            positive = bool(_GOOD.fullmatch(text.strip()))
+            if positive or _BAD.fullmatch(text.strip()):
+                last = project.latest
+                # 不能把另一个终端、已清空会话或上一次进程的任务当成本轮评价目标。
+                if last and (previous is None or last.event == previous):
+                    if not last.rated or (last.positive and not positive):
+                        project.rate(positive)
+                    last.event = event
+                return
             if verified is not False:
                 user.preferences.observe(text, event, location="user")
                 project.preferences.observe(text, event, location="project")
@@ -201,11 +153,14 @@ class LocalLearning:
                 key = f"{name}@{revision}"
                 task = digest(" ".join(text.casefold().split()))
                 project.latest = Sample(
-                    task=task, key=key, steps=[s for s in steps if s in _STEPS]
+                    task=task,
+                    key=key,
+                    event=event,
+                    steps=[s for s in steps if s in STEPS],
+                    recoveries=sorted(recoveries),
                 )
                 if verified is not None:
                     project.rate(verified)
-                    project.latest.automatic = True
 
     def control(self, command: str) -> str:
         op, _, name = command.strip().partition(" ")
@@ -238,6 +193,8 @@ class LocalLearning:
                             "版本": v.version,
                             "样本数": len(v.support),
                             "步骤": v.steps,
+                            "恢复经验": v.lessons(),
+                            "可回退版本": [r.version for r in v.history],
                         }
                         for k, v in project.recipes.items()
                     },
@@ -253,6 +210,8 @@ class LearningTurn:
     def __init__(self, store: LocalLearning, text: str, skills=None):
         self.store, self.text, self.skills = store, text, skills
         self.steps: list[str] = []
+        self.trace = RecoveryTrace()
+        self.previous: str | None = None
         self.feedback = ""
         self.error = ""
         self.prefer_solo = False
@@ -286,11 +245,13 @@ class LearningTurn:
             self.error = "无法读取自适应经验，本次跳过学习"
 
     def record(self, name, result):
+        self.trace.record(name, result)
         if not result.is_error:
             if name == "skill":
                 self.dirty = True
                 self.steps.clear()
-            if name in _STEPS and name not in self.steps:
+                self.trace = RecoveryTrace()
+            if name in STEPS and name not in self.steps:
                 self.steps.append(name)
 
     async def finish(self, turn, reason):
@@ -309,6 +270,8 @@ class LearningTurn:
                 self.versions,
                 self.steps,
                 verified,
+                tuple(self.trace.recovered),
+                self.previous,
             )
         except (OSError, sqlite3.Error, ValueError):
             self.error = "无法写入自适应经验，本次学习已跳过"
@@ -343,5 +306,5 @@ def main():
                 f"{args.action} {args.skill}"
             )
         )
-    except ValueError as error:
+    except (OSError, ValueError, sqlite3.Error) as error:
         parser.error(str(error))
