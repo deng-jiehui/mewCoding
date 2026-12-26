@@ -191,9 +191,9 @@ class AgentLoop:
             if rtext:
                 msgs = _with_reminder(msgs, rtext)
 
-            # 并行修改的交付结论需等真实验收结束，避免在失败后留下提前宣布的成功。
+            # 实施任务统一等待可信验收，单文件修改也不能提前宣布测试通过。
             hold = bool(
-                self._team and turn.coordination.mode == "parallel"
+                self._team and (turn.coordination.mode == "parallel" or editing)
                 and turn.changed_workspaces() and self._verification_commands
                 and self._verification_trusted and not self._ctx.allow_read_only
             )

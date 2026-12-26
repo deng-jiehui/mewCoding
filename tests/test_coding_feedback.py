@@ -60,17 +60,20 @@ class Coding:
         (None, "verification_failed", 1),
     ],
 )
-async def test_failed_checks_trigger_one_bounded_repair(tmp_path, fix, reason, count):
+@pytest.mark.parametrize("task", [TASK, "请修复 a.py 的格式错误"])
+async def test_failed_checks_trigger_one_bounded_repair(
+    tmp_path, fix, reason, count, task
+):
     reg = default_registry()
     reg.register(Check())
     ctx, model, conv = ToolContext(tmp_path), Coding(fix), Conversation()
-    conv.add("user", TASK)
+    conv.add("user", task)
     cfg = Config("openai", "m", "http://example.org", "x")
     loop = AgentLoop(
         model,
         reg,
         ctx,
-        collaboration=Collaboration(cfg, TASK),
+        collaboration=Collaboration(cfg, task),
         verification_commands=("check",),
         verification_trusted=True,
     )
