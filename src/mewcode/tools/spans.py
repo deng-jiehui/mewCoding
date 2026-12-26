@@ -60,10 +60,15 @@ class ReadSpan:
         return cls(turn_id, hashlib.sha256(content).digest(), first, last, definitions)
 
     def replace(self, turn_id: str, data: bytes, start: int, end: int, new: str) -> str:
-        if self.turn_id != turn_id or not self.first <= start <= end <= self.last:
+        if self.turn_id != turn_id:
             raise ValueError("行号超出本轮最近一次读取范围，请用 read_file 重新读取。")
         if hashlib.sha256(data).digest() != self.fingerprint:
             raise ValueError("文件已变化，拒绝覆盖。请重新读取并确认行号。")
+        if not self.first <= start <= end <= self.last:
+            raise ValueError(
+                f"行号超出本轮最近一次读取范围 {self.first}-{self.last}。"
+                "首末行均为原文件行号，不是新内容的行数。必要时用 read_file 重读。"
+            )
         text = data.decode("utf-8")
         lines = text.splitlines(keepends=True)
         original = "".join(lines[start - 1 : end])

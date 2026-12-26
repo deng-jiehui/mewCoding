@@ -124,6 +124,7 @@ class TurnProgress:
     read_rounds: int = 0
     failed: set[str] = field(default_factory=set)
     command_failed: bool = False
+    pending_fix: bool = False
     correction_sent: bool = False
     only_read: bool = True
     command_attempted: bool = False
@@ -188,6 +189,7 @@ class TurnProgress:
             return self.command_failed and self.failed == {"run_command"}
         return (
             repairing
+            or self.pending_fix
             or self.read_rounds >= 2
             or (self.inputs_visible and self.only_read)
         )
@@ -264,6 +266,22 @@ class TurnProgress:
                     if self.diagnosis:
                         break
         if any(c.name not in _READS for c in calls):
+            # 补读文件不会解决已发生的验收或定位错误，拒绝执行则不继续催促。
+            self.pending_fix = self.command_failed or any(
+                c.name == "edit_file"
+                and (result := results.get(c.id))
+                and result.is_error
+                and result.content.startswith(
+                    (
+                        "行号超出",
+                        "请先用 read_file 直接读取",
+                        "文件已变化",
+                        "未找到原文",
+                        "同批读取结果",
+                    )
+                )
+                for c in calls
+            )
             self.recent.clear()
             self.read_rounds = 0
             return
@@ -280,7 +298,13 @@ class TurnProgress:
         self.recent = [*self.recent[-2:], batch]
         self.read_rounds += 1
 
-    def hint(self, editing: bool, remaining: int | None = None) -> str:
+    def hint(
+        self,
+        editing: bool,
+        remaining: int | None = None,
+        *,
+        by_definition: bool = False,
+    ) -> str:
         lines = []
         if self.repeated:
             lines.append(
@@ -289,6 +313,11 @@ class TurnProgress:
                 + "，请利用已有结果或改用其他方法。"
             )
         can_act = editing and (remaining is None or remaining > 1)
+        if can_act and by_definition:
+            lines.append(
+                "edit_file 的 target 只选已列出的定义。new_string 写完整定义，保留参数和调用方约定。"
+                "如需更小范围，用 offset 和 limit 重读局部后按行编辑。"
+            )
         if can_act and self.inputs_visible and self.only_read:
             lines.append(
                 "主任务已用 read_file 完整预读前面的文件，属于本轮直接读取。"
@@ -297,8 +326,13 @@ class TurnProgress:
             )
         if can_act and "edit_file" in self.failed:
             lines.append(
-                "编辑失败。先看工具错误，原文不匹配时先重读最新文件，可用 start_line 和 end_line 精确替换已读的整行，保留缩进。"
-                "权限拒绝时不要尝试绕过。"
+                "编辑失败。先看工具错误，原文不匹配时先重读最新文件。"
+                + (
+                    ""
+                    if by_definition
+                    else "用 start_line 和 end_line 精确替换已读的整行，保留缩进。"
+                )
+                + "权限拒绝时不要尝试绕过。"
             )
         if can_act and "run_command" in self.failed:
             if self.diagnosis:

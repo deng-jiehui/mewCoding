@@ -186,6 +186,15 @@ class AgentLoop:
         # 行号必填与要求模型做出明确选择是两件事。编辑失败后仍可主动说明障碍。
         return ActionTools(tools, focused=focused, require_choice=choose)
 
+    @staticmethod
+    def _action_reminder(reminder, progress, tools, editing, remaining):
+        hint = progress.hint(
+            editing, remaining,
+            by_definition=isinstance(tools, ActionTools)
+            and isinstance(tools.focused, DefinitionEdit),
+        )
+        return "\n\n".join(filter(None, (reminder, hint)))
+
     async def _run_steps(
         self, conv: Conversation, *, system: str | list[SystemBlock], tools: list[ToolSpec],
     ) -> AsyncIterator[AgentEvent]:
@@ -230,8 +239,10 @@ class AgentLoop:
                     remaining = min(remaining, capacity)
                 allowed = round_tools
                 round_tools = self._action_tools(allowed, progress, editing, remaining)
-                hint = progress.hint(editing, remaining)
-                rtext = "\n\n".join(filter(None, (rtext, hint)))
+                previous_reminder = rtext
+                rtext = self._action_reminder(
+                    previous_reminder, progress, round_tools, editing, remaining
+                )
             if rtext:
                 msgs = _with_reminder(msgs, rtext)
 
@@ -277,6 +288,9 @@ class AgentLoop:
                             if (capacity := self._team.remaining_requests()) is not None:
                                 remaining = min(remaining, capacity)
                             round_tools = self._action_tools(allowed, progress, editing, remaining)
+                            rtext = self._action_reminder(
+                                previous_reminder, progress, round_tools, editing, remaining
+                            )
                         if rtext:
                             msgs = _with_reminder(msgs, rtext)
                         continue
