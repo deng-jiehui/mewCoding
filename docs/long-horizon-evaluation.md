@@ -227,3 +227,24 @@ mewcode-verified-replay "$run/django" --data "$run/data"
 ## 设计参考
 
 参考 [SWE-Bench Pro](https://proceedings.mlr.press/v306/deng26f.html) 的跨文件长程任务、[FeatureBench](https://github.com/EnvCommons/FeatureBench) 的完整功能交付和 [Terminal-Bench 4.1](https://www.tbench.ai/news/terminal-bench-4-1) 的隔离验证思路。原创任务没有使用这些项目的官方评分。[METR 时间跨度研究](https://metr.org/time-horizons/)要求独立的人类耗时标定，三轮交付不能换算为对应的人类小时数。
+
+
+## 跨站连续联网验收
+
+在一套独立的[网页后端](web-assistant.md)安装 `web` 依赖并启用通用联网索引与模型。为验收进程设置 `MEW_WEB_BASE_URL` 和专用账号的 `MEW_WEB_USER_TOKEN`。这项检查会在后端保存三段真实对话，并会产生搜索和模型请求。请使用独立测试库，避免在日常账号里产生测试记录。
+
+```powershell
+python -m mewcode.evaluation.horizon.web_history --output web-history.json
+```
+
+三段会话各有三轮。先分别检索两个公开事件，再按时间合并，每件事各写一句且重新引用。每轮发出 `search=required`、`depth=deep` 和对应的官方域名，最多保留六条结果。客户端不会发送目标年份、具体网址、上一轮回答或参考摘录。会话 ID 只允许在同一组中复用。与原来的 `check_pages` 题目和固定材料重放分开统计。这个协议已提供域名，不能衡量模型自己识别权威域名的能力。
+
+| 主题 | 事件和来源 | 事件和来源 |
+| --- | --- | --- |
+| Web | [CERN 记载万维网发明于 1989 年](https://home.cern/science/computing/the-birth-of-the-web/short-history-web) | [W3C 记载联盟创立于 1994 年](https://www.w3.org/about/history/) |
+| 望远镜 | [欧洲航天局记录韦伯于 2021 年发射](https://www.esa.int/missions/about-us/directorates/science/webb/webb) | [NASA 记录哈勃于 1990 年发射](https://science.nasa.gov/mission/hubble/observatory/missions-to-hubble/deployment/) |
+| 博物馆 | [上海博物馆创建于 1952 年](https://www.shanghaimuseum.net/mu/frontend/pg/infomation/about) | [国立历史博物馆筹备处于 1912 年成立](https://www.chnmuseum.cn/Portals/0/web/zt/100n/gbjx.html) |
+
+每轮需要实际检索次数、时间和有证据的状态。回答只应包含所问年份。主体、事件、年份和来源编号要落在同一句中，引用的主机名需与实际链接及指定域名匹配，年份须在摘要中出现，标题和对应摘录共同支持事件。合并时还要逐项校验顺序。未通过与实际取证失败应单独看待。规则可能漏掉同义词、代词或额外背景，也不能判断所有语义矛盾。
+
+连接或会话异常时保留已完成的轮次，在同一会话内跳过剩余问题，分母仍为九。记录已知请求数、用量未知轮次、判定和回答摘要哈希，不写入会话 ID、答案原文、凭证和整页内容。全部达标才返回零。
