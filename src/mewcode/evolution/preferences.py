@@ -91,7 +91,7 @@ _FORGET = {
     "order": "顺序",
     "tests": "测试",
     "packages": "包管理",
-    "review": "审查",
+    "review": "严重程度|严重性|审查排序|审查偏好",
     "sources": "引用|来源",
 }
 
@@ -134,6 +134,36 @@ def preference_choices() -> dict[str, list[str]]:
     return {k: list(items) for k, items in _PATTERNS.items() if k != "delegation"}
 
 
+def retractions(text: str) -> list[tuple[bool, str, set[str]]]:
+    """只从明确的撤回指令所在分句取范围，不把任务描述当作删除请求。"""
+    if private(text) or len(text) > 500 or _QUOTED.search(text):
+        return []
+    resets = []
+    for clause in re.split(r"[。！，,;\n；]|(?<=[?？])", text):
+        clause = clause.strip()
+        if not re.match(
+            r"^(?:(?:请你?|麻烦你?)?(?:帮我)?(?:忘记|忘掉|清除)|(?:please )?forget my\b)",
+            clause,
+            re.IGNORECASE,
+        ):
+            continue
+        if re.search(r"怎么|如何|为什么|[?？]|功能|按钮|页面|接口|实现", clause):
+            continue
+        targets = {key for key, pat in _FORGET.items() if re.search(pat, clause)}
+        if not re.search(
+            r"偏好|习惯|要求|preferences?", clause, re.IGNORECASE
+        ) and not any(re.search(f"(?:{_FORGET[key]})$", clause) for key in targets):
+            continue
+        if re.search(r"偏好(?:时|后|会|是否|的|之前|之后)", clause):
+            continue
+        if not targets and not re.search(
+            r"所有偏好|全部偏好|清除偏好|forget my preferences", clause, re.IGNORECASE
+        ):
+            continue
+        resets.append((bool(_PROJECT.search(clause)), scenario(clause), targets))
+    return resets
+
+
 def preference_signal(text: str) -> bool:
     return bool(
         _matches(text) or _SKIP.search(text) or re.search(r"忘记|忘掉|清除偏好", text)
@@ -143,6 +173,20 @@ def preference_signal(text: str) -> bool:
 class Preferences(BaseModel):
     confirmed: dict[str, dict[str, str]] = Field(default_factory=dict)
     pending: dict[str, tuple[str, str]] = Field(default_factory=dict)
+
+    def discard(self, resets, *, location="any") -> None:
+        for local, focus, keys in resets:
+            if local and location == "user":
+                continue
+            for name, values in self.confirmed.items():
+                if focus == "general" or name == focus:
+                    for key in keys or list(values):
+                        values.pop(key, None)
+            for token in list(self.pending):
+                scope, _, key = token.partition("/")
+                if (focus == "general" or focus == scope) and (not keys or key in keys):
+                    self.pending.pop(token)
+        self.confirmed = {k: v for k, v in self.confirmed.items() if v}
 
     def observe(
         self,
@@ -154,27 +198,8 @@ class Preferences(BaseModel):
     ) -> None:
         if private(text) or len(text) > 500 or _QUOTED.search(text):
             return
-        if re.search(r"忘掉|忘记|清除偏好|forget my", text, re.IGNORECASE):
-            targets = [k for k, pat in _FORGET.items() if re.search(pat, text)]
-            if not targets and re.search(
-                r"所有偏好|全部偏好|清除偏好|forget my preferences", text, re.IGNORECASE
-            ):
-                self.confirmed.clear()
-                self.pending.clear()
-            focus = scenario(text)
-            for key in targets:
-                for name, values in self.confirmed.items():
-                    if focus == "general" or name == focus:
-                        values.pop(key, None)
-                self.pending = {
-                    k: v
-                    for k, v in self.pending.items()
-                    if not (
-                        k.endswith("/" + key)
-                        and (focus == "general" or k.startswith(focus + "/"))
-                    )
-                }
-            self.confirmed = {k: v for k, v in self.confirmed.items() if v}
+        if resets := retractions(text):
+            self.discard(resets, location=location)
             return
         explicit = False
         for sentence in re.split(r"[。！？\n;；]", text):
@@ -252,10 +277,16 @@ class Preferences(BaseModel):
     def values(self, scope: str = "general") -> list[str]:
         return list(self.effective(scope).values())
 
-    def hint(self, text: str, scope: str | None = None) -> str:
+    def hint(
+        self, text: str, scope: str | None = None, *, preview_resets: bool = True
+    ) -> str:
         if private(text):
             return ""
-        values = self.effective(scope or scenario(text))
+        prefs = self
+        if preview_resets and (resets := retractions(text)):
+            prefs = self.model_copy(deep=True)
+            prefs.discard(resets)
+        values = prefs.effective(scope or scenario(text))
         # 分工由调度器执行，避免当轮明确要求并行时与提示冲突。
         values.pop("delegation", None)
         overrides = _matches(text)

@@ -106,3 +106,58 @@ def test_chinese_sentences_need_no_whitespace_around_tool_names():
     p = Preferences()
     p.observe("以后用pytest来写测试，包管理用pnpm，代码用PEP 8规范", "task")
     assert {"pytest", "pnpm", "PEP 8"} <= set(p.values("test"))
+
+
+def test_forget_local_format_does_not_erase_global_style_or_task_words(tmp_path):
+    a = LocalLearning(tmp_path, tmp_path / "a")
+    b = LocalLearning(tmp_path, tmp_path / "b")
+    a.complete("one", "以后用表格汇报，代码用中文注释", {}, [], True)
+    a.complete("two", "本项目以后改用分点，代码用英文注释", {}, [], True)
+    text = "修复注释处理逻辑。请忘记本项目的格式偏好。"
+    assert "分点" in a.hint("继续", {})
+    assert "分点" not in a.hint(text, {})
+    assert "表格" in a.hint(text, {})
+    a.complete("three", text, {}, [], True)
+    assert "表格" in a.hint("继续", {}) and "英文注释" in a.hint("继续", {})
+    assert "表格" in b.hint("继续", {}) and "中文注释" in b.hint("继续", {})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "不要忘记我的回答格式偏好",
+        "帮我实现忘掉格式偏好的按钮",
+        "我忘记格式偏好怎么设置了",
+        "忘记格式偏好会影响其他项目吗？",
+        "清除偏好时需要刷新设置页",
+        "清除格式化规则的缓存",
+        "解释为什么程序会忘记格式偏好",
+        "引用原文是：忘记格式偏好",
+    ],
+)
+def test_mentions_of_forgetting_do_not_reset_preferences(text):
+    p = Preferences()
+    p.observe("我喜欢表格形式", "first")
+    p.observe(text, "second")
+    assert p.values() == ["表格"]
+
+
+def test_forget_takes_effect_before_reply_and_keeps_unrelated_review_order():
+    p = Preferences()
+    p.observe("审查代码时我喜欢按严重程度排序，简洁回答", "first")
+    text = "忘记代码审查时的回答长度偏好"
+    assert "简洁" not in p.hint(text)
+    assert "简洁" in p.hint("审查代码")
+    p.observe(text, "second")
+    assert p.values("review") == ["按严重程度排序"]
+
+
+async def test_explicit_forget_survives_an_interrupted_unrelated_edit(tmp_path):
+    store = LocalLearning(tmp_path, tmp_path / "repo")
+    store.complete("a", "本项目以后不要使用多智能体，分点汇报", {}, [], True)
+    turn = LearningTurn(store, "忘掉本项目的分工偏好。修复接口实现。")
+    await turn.refresh()
+    assert not turn.prefer_solo
+    await turn.finish(None, "cancelled")
+    hint, solo = store.guidance("修复接口实现", {})
+    assert not solo and "分点" in hint

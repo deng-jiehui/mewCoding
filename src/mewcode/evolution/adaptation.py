@@ -17,6 +17,7 @@ from mewcode.evolution.preferences import (
     Preferences,
     preference_signal,
     private,
+    retractions,
     scenario,
 )
 from mewcode.evolution.recipe import STEPS, Recipe, RecoveryTrace
@@ -105,6 +106,10 @@ class LocalLearning:
             return "", False
         scope = "review" if "code-review" in skills else scenario(text)
         with self._state() as (user, project):
+            # 先在只读副本上分层撤回，再计算项目覆盖后的结果。
+            if resets := retractions(text):
+                user.preferences.discard(resets, location="user")
+                project.preferences.discard(resets, location="project")
             prefs = Preferences(
                 confirmed={
                     scope: {
@@ -113,13 +118,19 @@ class LocalLearning:
                     }
                 }
             )
-            parts = [prefs.hint(text, scope)]
+            parts = [prefs.hint(text, scope, preview_resets=False)]
             for name, revision in skills.items():
                 recipe = project.recipes.get(f"{name}@{revision}")
                 if recipe and recipe.hint():
                     parts.append(f"/{name} {recipe.hint()}")
             solo = prefs.effective(scope).get("delegation") == "单独执行"
             return "\n".join(filter(None, parts))[:1200], solo
+
+    def withdraw_preferences(self, text: str) -> None:
+        if resets := retractions(text):
+            with self._state(write=True) as (user, project):
+                user.preferences.discard(resets, location="user")
+                project.preferences.discard(resets, location="project")
 
     def complete(
         self,
@@ -143,7 +154,7 @@ class LocalLearning:
                         project.rate(positive)
                     last.event = event
                 return
-            if verified is not False:
+            if verified is not False or retractions(text):
                 user.preferences.observe(text, event, location="user")
                 project.preferences.observe(text, event, location="project")
             project.latest = None
@@ -255,7 +266,15 @@ class LearningTurn:
                 self.steps.append(name)
 
     async def finish(self, turn, reason):
-        if self.error or reason not in {"completed", "verification_failed"}:
+        if self.error:
+            return
+        if reason not in {"completed", "verification_failed"}:
+            # 撤回偏好独立于本轮代码能否按时交付，不从中断的任务采集新经验。
+            if retractions(self.text):
+                try:
+                    await asyncio.to_thread(self.store.withdraw_preferences, self.text)
+                except (OSError, sqlite3.Error, ValueError):
+                    self.error = "无法撤回偏好，请检查本地存储"
             return
         verified = None
         if reason == "verification_failed":
