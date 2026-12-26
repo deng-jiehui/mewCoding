@@ -141,12 +141,20 @@ def _introduced(text: str) -> set[str]:
     return versions
 
 
+_INDEX_DATE = re.compile(
+    r"^\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+"
+    r"\d{1,2},?\s+\d{4}|\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?)\s*[·|]\s*",
+    re.IGNORECASE,
+)
+
+
 def _numbers(value: str) -> set[str]:
     times = _times(value)
     value = re.sub(r"(?<=\d),(?=\d{3}\b)", "", value)
     value = re.sub(r"\s+", "", value).replace("％", "%")
     dates = {f"{y}-{int(m)}-{int(d)}" for y, m, d in _DATE.findall(value)}
-    return times | dates | set(_NUMBER.findall(value))
+    short = set(re.findall(r"(?<![\d.])\d{3}(?!\d|\.\d)", value))
+    return times | dates | short | set(_NUMBER.findall(value))
 
 
 def _entities(value: str) -> set[str]:
@@ -205,7 +213,7 @@ def issue(text: str, evidence: list[Evidence], *, project: str = "") -> str:
     ):
         return "链接或引用格式不符合要求"
     normalized = _AFTER.sub(r"\2\1", text)
-    for clause in re.split(r"[。！？!?\n]|(?<!\d)\.\s+", normalized):
+    for clause in re.split(r"[。！？!?\n]|\.\s+", normalized):
         claim = CITE.sub("", clause).strip()
         samples = [by_id["S" + i] for i in CITE.findall(clause)]
         if not claim:
@@ -224,10 +232,25 @@ def issue(text: str, evidence: list[Evidence], *, project: str = "") -> str:
             continue
         if project and not _language_source(project, claim, samples):
             return "需引用被问到的项目及其主要语言，不能用下游项目的语言作证"
-        source = " ".join(f"{s.title} {s.excerpt}" for s in samples)
+        # 索引把报道日期放在摘录开头时，它不能单独为事件日期作证。
+        about_page = re.search(
+            r"(?:该文|文章|页面|网页|报道|来源|资料)(?:的)?(?:发布|发表|更新|刊发|日期)"
+            r"|(?:该文|文章|页面|网页|报道|资料)于.{1,18}?(?:发布|发表|更新|刊发)"
+            r"|\b(?:article|page|source)\s+(?:(?:was|is|last)\s+){0,2}"
+            r"(?:dated|published|updated|appeared|date)\b"
+            r"|\b(?:publication|update) date of (?:the )?(?:article|page|source)\b",
+            claim,
+            re.IGNORECASE,
+        )
+        parts = [
+            s.excerpt if about_page else _INDEX_DATE.sub("", s.excerpt) for s in samples
+        ]
+        source = " ".join(
+            f"{s.title} {body}" for s, body in zip(samples, parts, strict=True)
+        )
         if _entities(claim) - {w.casefold() for w in _WORD.findall(source)}:
             return "所引资料中没有对应的实体或技术名称"
-        excerpts = "。".join(s.excerpt for s in samples)
+        excerpts = "。".join(parts)
         added = _introduced(excerpts)
         if added and not _introduced(claim) <= added:
             return "引用的页面版本与功能引入版本不同，请以正文中的引入版本为准"
@@ -238,11 +261,7 @@ def issue(text: str, evidence: list[Evidence], *, project: str = "") -> str:
         for event, years in _events(claim).items():
             if event in event_dates and not years <= event_dates[event]:
                 return "年份与原文中的事件不对应，请区分起始、完成、发布和生效日期"
-        if re.search(
-            r"该文|文章|页面|网页|报道|来源|资料|article|page|source",
-            claim,
-            re.IGNORECASE,
-        ):
+        if about_page:
             source += " " + " ".join(s.published or "" for s in samples)
         if _numbers(claim) - _numbers(source):
             return "同句引用无法核对日期、比例、数值或版本号"

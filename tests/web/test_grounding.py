@@ -329,3 +329,25 @@ def test_article_publication_timestamp_does_not_establish_event_date():
     ref.published = "2024-04-02"
     assert validate_answer("建筑始建于2024年。[S1]", [ref]) is None
     assert validate_answer("该文发表于2024年。[S1]", [ref])
+
+
+def test_index_timestamp_cannot_support_event_year():
+    items = [
+        doc("Orion", "Dec 15, 2023 · Orion is a space probe currently in orbit."),
+    ]
+    assert not validate_answer("Orion was launched in 2023 [S1].", items)
+    assert not validate_answer(
+        "According to the article, Orion launched in 2023 [S1].", items
+    )
+    assert not validate_answer("据报道，该飞行器于2023年发射 [S1]。", items)
+    assert validate_answer("The article appeared in 2023 [S1].", items)
+    items[0].excerpt += " Orion was launched in 2023."
+    assert validate_answer("Orion was launched in 2023 [S1].", items)
+
+
+def test_short_years_and_terminal_periods_still_need_individual_support():
+    items = [doc("Court history", "The court was established in 807 and moved in 813.")]
+    assert not validate_answer("The court moved in 817 [S1].", items)
+    assert not validate_answer("The court began in 807. It moved in 813 [S1].", items)
+    assert validate_answer("The court moved in 813 [S1].", items)
+    assert validate_answer("Version 1.123 [S1].", [doc("API", "Release 1.123.")])

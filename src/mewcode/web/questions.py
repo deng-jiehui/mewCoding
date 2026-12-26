@@ -81,3 +81,74 @@ def public_question(text: str) -> Query | None:
     except ValidationError:
         pass
     return None
+
+
+def comparison_query(query: Query) -> Query:
+    """仅拆分当前已校验问题中明确并列的两个主题，不使用旧消息或网页原文。"""
+    if (
+        query.topic != "general"
+        or query.freshness
+        or query.depth != "deep"
+        or len(query.domains) != 2
+        or len(query.queries) != 1
+    ):
+        return query
+    text = query.queries[0]
+    if _RESTRICTED.search(text) or re.search(r"\bsite:|[|()]", text, re.IGNORECASE):
+        return query
+    english = re.match(
+        r"^(compare|order|sort|contrast|arrange|for)\s+(?:the\s+)?(.+)$",
+        text,
+        re.IGNORECASE,
+    )
+    chinese = re.match(r"^(?:请)?(比较|对比|把|将)(.+)", text)
+    shared = False
+    if english:
+        if english[1].lower() == "for" and not re.search(
+            r"\b(?:timeline|compare|order|chronological)\b", text, re.IGNORECASE
+        ):
+            return query
+        subject = re.split(
+            r"[,;?!]|\.(?:\s|$)|\s+(?:from (?:earliest|latest)|by (?:year|date)|"
+            r"in (?:order|chronological))\b",
+            english[2],
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        parts = re.split(r"\s+(?:and|versus|vs\.?)\s+", subject, flags=re.IGNORECASE)
+        if len(parts) != 2 or not all(
+            re.fullmatch(r"[A-Za-z][\w .'+-]{2,64}", p) for p in parts
+        ):
+            return query
+        left, right = (p.split() for p in parts)
+        if len(left) == 1 and len(right) == 2 and right[-1].islower():
+            # 并列的单词共用名词时保留原始组合，避免两个分支丢失共同限定。
+            parts[0] += " " + right[-1]
+            shared = True
+        elif len(left) < 2 or len(right) < 2:
+            return query
+    elif chinese:
+        if chinese[1] in {"把", "将"} and not re.search(
+            r"排序|排列|顺序|早到晚|晚到早|先后|分别|对比|比较", text
+        ):
+            return query
+        subject = re.split(
+            r"[，。；：？！]|这两(?:件事|个|项|者)|按(?:先后|时间|从早|从晚|年代)",
+            chinese[2],
+            maxsplit=1,
+        )[0]
+        parts = re.split(r"以及|和|与|、", subject)
+        if len(parts) != 2 or not all(
+            re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9]{4,36}", p) for p in parts
+        ):
+            return query
+    else:
+        return query
+    if parts[0].casefold() == parts[1].casefold():
+        return query
+    try:
+        return Query.model_validate(
+            {**query.model_dump(), "queries": parts + ([subject] if shared else [])}
+        )
+    except ValidationError:
+        return query
