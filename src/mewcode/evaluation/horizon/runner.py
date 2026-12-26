@@ -43,7 +43,7 @@ from .scoring import (
 )
 from .suite import encode, select
 
-POLICY = "horizon-1"
+POLICY = "horizon-2"
 
 
 @dataclass
@@ -69,6 +69,8 @@ class Limits:
 
 def failure_kind(exc):
     text = str(exc)
+    if text == "incomplete_stream":
+        return text
     if "context" in text.lower() and (
         "exceed" in text.lower() or "too long" in text.lower()
     ):
@@ -83,12 +85,13 @@ def failure_kind(exc):
 
 
 class Metered(OpenAIProvider):
-    def __init__(self, config, client, limits, root):
+    def __init__(self, config, client, limits, root, *, connect_retries=0):
         super().__init__(config, client)
         self.limits = limits
         self.root = root
         self.calls = []
         self.failures = 0
+        self.connect_retries = connect_retries
 
     def _payload(self, messages, system, tools):
         body = super()._payload(messages, system, tools)
@@ -105,39 +108,81 @@ class Metered(OpenAIProvider):
                     msg["content"] = msg["content"].replace(value, ".")
         return body
 
+    @property
+    def remaining_requests(self):
+        return min(
+            self.limits.total - self.limits.used,
+            self.limits.per_stage - self.limits.stage,
+        )
+
     async def stream(self, messages, *, system=None, tools=None):
-        self.limits.reserve()
         names = {t.name for t in tools or []}
         reader = names or any(
             "只读调查" in block.text for block in normalize_system(system)
         )
         kind = "lead" if "write_file" in names else "reader" if reader else "planner"
-        call = {"kind": kind, "number": self.limits.used, "status": "interrupted"}
-        self.calls.append(call)
-        started = time.monotonic()
-        try:
-            async with aclosing(
-                super().stream(messages, system=system, tools=tools)
-            ) as stream:
-                async for event in stream:
-                    if isinstance(event, Done):
-                        call["status"] = event.stop_reason or "done"
-                        for key in (
-                            "input_tokens",
-                            "output_tokens",
-                            "cache_read_input_tokens",
-                        ):
-                            if type((event.usage or {}).get(key)) is int:
-                                call[key] = event.usage[key]
-                    yield event
-        except ProviderError as exc:
-            # 上游错误可能回显请求内容，只留下类别。模型输出无效参数属于能力失败。
-            call["status"] = failure_kind(exc)
-            if call["status"] not in {"context_overflow", "invalid_tool"}:
-                self.failures += 1
-            raise ProviderError(call["status"]) from None
-        finally:
-            call["seconds"] = round(time.monotonic() - started, 3)
+        for attempt in range(self.connect_retries + 1):
+            self.limits.reserve()
+            call = {"kind": kind, "number": self.limits.used, "status": "interrupted"}
+            self.calls.append(call)
+            started = time.monotonic()
+            received = False
+            try:
+                async with aclosing(
+                    super().stream(messages, system=system, tools=tools)
+                ) as stream:
+                    async for event in stream:
+                        received = True
+                        if isinstance(event, Done):
+                            call["status"] = event.stop_reason or "done"
+                            for key in (
+                                "input_tokens",
+                                "output_tokens",
+                                "cache_read_input_tokens",
+                            ):
+                                if type((event.usage or {}).get(key)) is int:
+                                    call[key] = event.usage[key]
+                        yield event
+                if call["status"] == "interrupted":
+                    raise ProviderError("incomplete_stream")
+                return
+            except ProviderError as exc:
+                # 连接尚未建立才允许重新预占。读写中断、已收费的响应与 HTTP 错误均不重放。
+                call["status"] = failure_kind(exc)
+                if (
+                    not received
+                    and isinstance(
+                        exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)
+                    )
+                    and attempt < self.connect_retries
+                    and self.remaining_requests
+                ):
+                    call["retried"] = True
+                else:
+                    if call["status"] not in {"context_overflow", "invalid_tool"}:
+                        self.failures += 1
+                    raise ProviderError(call["status"]) from None
+            finally:
+                call["seconds"] = round(time.monotonic() - started, 3)
+            await asyncio.sleep(0.3 * (2**attempt))
+
+
+async def _consume(response: httpx.Response):
+    # 远端评测只记录最终事件。读完响应尾部，便于连接池安全复用 TLS 连接。
+    await response.aread()
+
+
+def model_client(config):
+    remote = endpoint_type(config.base_url) == "remote"
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(
+            config.request_timeout, connect=min(config.request_timeout, 12)
+        ),
+        trust_env=False,
+        follow_redirects=False,
+        limits=httpx.Limits(keepalive_expiry=90),
+        event_hooks={"response": [_consume]} if remote else None,
+    )
 
 
 class CheckArgs(BaseModel):
@@ -277,7 +322,7 @@ async def run_stage(project, index, work, mem, config, model, image, artifact, t
     output = []
     with (artifact / "events.jsonl").open("a", encoding="utf-8") as log:
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(timeout) as deadline:
                 async for event in loop.run(
                     conv, system=system, tools=registry.specs()
                 ):
@@ -303,6 +348,8 @@ async def run_stage(project, index, work, mem, config, model, image, artifact, t
                         + "\n"
                     )
                     log.flush()
+            if deadline.expired():
+                reason = "timeout"
         except TimeoutError:
             reason = "timeout"
         finally:
@@ -310,12 +357,7 @@ async def run_stage(project, index, work, mem, config, model, image, artifact, t
     calls = model.calls[start:]
     if model.limits.blocked and reason == "error":
         reason = "budget"
-    if checker.error or (
-        model.failures > failed
-        and reason == "error"
-        and calls
-        and calls[-1]["status"] not in {"context_overflow", "invalid_tool"}
-    ):
+    if checker.error or model.failures > failed:
         reason = "unavailable"
     files = snapshot(work, project)
     save(artifact / f"files-{index}.json", files)
@@ -351,7 +393,9 @@ async def run_stage(project, index, work, mem, config, model, image, artifact, t
     return result
 
 
-async def trial(project, group, config, limits, directory, image, timeout):
+async def trial(
+    project, group, config, limits, directory, image, timeout, connect_retries=0
+):
     artifact = directory / f"{project.name}-{group}"
     artifact.mkdir()
     stages = []
@@ -361,10 +405,10 @@ async def trial(project, group, config, limits, directory, image, timeout):
         for name, content in project.files.items():
             (work / name).write_text(content, "utf-8")
         mem = LocalLearning(Path(tmp) / "profile", work)
-        async with httpx.AsyncClient(
-            timeout=config.request_timeout, trust_env=False, follow_redirects=False
-        ) as client:
-            model = Metered(config, client, limits, work)
+        async with model_client(config) as client:
+            model = Metered(
+                config, client, limits, work, connect_retries=connect_retries
+            )
             for idx in range(1, 4):
                 result = await run_stage(
                     project, idx, work, mem, config, model, image, artifact, timeout
@@ -419,6 +463,13 @@ def arguments(argv=None):
     parser.add_argument("--max-tokens", type=int, default=3000)
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--worker-rounds", type=int, default=1)
+    parser.add_argument(
+        "--connect-retries",
+        type=int,
+        choices=range(3),
+        default=0,
+        help="只重试建连失败，重试也消耗预算",
+    )
     return parser.parse_args(argv)
 
 
@@ -501,6 +552,7 @@ async def run(args):
             "timeout": args.timeout,
             "max_tokens": args.max_tokens,
             "worker_rounds": args.worker_rounds,
+            "connect_retries": args.connect_retries,
             "temperature": 0,
         }
     )
@@ -508,7 +560,16 @@ async def run(args):
     limits = Limits(args.max_calls, args.stage_calls)
     results = []
     for project in projects:
-        row = await trial(project, args.group, cfg, limits, out, image, args.timeout)
+        row = await trial(
+            project,
+            args.group,
+            cfg,
+            limits,
+            out,
+            image,
+            args.timeout,
+            args.connect_retries,
+        )
         results.append(row)
         save(out / "results.json", results)
         if row["accepted"] is None:

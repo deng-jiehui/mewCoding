@@ -24,6 +24,7 @@ _LOCKED = (
     "max_tokens",
     "timeout",
     "worker_rounds",
+    "connect_retries",
     "evaluator_sha256",
 )
 

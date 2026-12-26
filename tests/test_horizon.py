@@ -275,3 +275,77 @@ def test_local_and_remote_are_distinct_even_with_identical_model_name():
 
     assert endpoint_type("https://test.example/v1") == "remote"
     assert endpoint_type("http://[::1]:9000/v1") == "local"
+
+
+@pytest.mark.parametrize(
+    "kind,retry",
+    [
+        ("ConnectError", True),
+        ("ConnectTimeout", True),
+        ("ReadTimeout", False),
+        ("WriteError", False),
+    ],
+)
+async def test_connection_retry_is_limited_to_before_sending(tmp_path, kind, retry):
+    import httpx
+
+    from mewcode.config import Config
+    from mewcode.errors import ProviderError
+    from mewcode.evaluation.horizon.runner import Limits, Metered
+    from mewcode.providers.base import Message
+
+    seen = []
+
+    async def receive(req):
+        seen.append(req)
+        if len(seen) == 1:
+            raise getattr(httpx, kind)("private")
+        return httpx.Response(
+            200, text='data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+        )
+
+    cfg = Config("openai", "example", "https://test.example/v1", "test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as client:
+        model = Metered(cfg, client, Limits(3, 2), tmp_path, connect_retries=2)
+        assert model.remaining_requests == 2
+
+        async def invoke():
+            return [e async for e in model.stream([Message("user", "hello")])]
+
+        if retry:
+            assert (await invoke())[-1].stop_reason == "stop"
+            assert (
+                len(seen) == 2 and model.remaining_requests == 0 and model.failures == 0
+            )
+            assert model.calls[0]["retried"]
+            with pytest.raises(ProviderError):
+                await invoke()
+            assert len(seen) == 2
+        else:
+            with pytest.raises(ProviderError) as error:
+                await invoke()
+            assert "private" not in str(error.value)
+            assert len(seen) == 1 and model.failures == 1
+
+
+async def test_dropped_stream_is_not_a_completed_run(tmp_path):
+    import httpx
+
+    from mewcode.config import Config
+    from mewcode.errors import ProviderError
+    from mewcode.evaluation.horizon.runner import Limits, Metered
+    from mewcode.providers.base import Message
+
+    async def receive(req):
+        return httpx.Response(
+            200, text='data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+        )
+
+    cfg = Config("openai", "example", "https://test.example/v1", "test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as client:
+        model = Metered(cfg, client, Limits(3, 3), tmp_path, connect_retries=1)
+        with pytest.raises(ProviderError):
+            async for _ in model.stream([Message("user", "hello")]):
+                pass
+        assert len(model.calls) == 1 and model.failures == 1
+        assert model.calls[0]["status"] == "incomplete_stream"
