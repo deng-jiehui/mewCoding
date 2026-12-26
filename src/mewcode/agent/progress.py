@@ -4,12 +4,59 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 
 from mewcode.providers.base import Message, ReminderBlock, TextBlock
 from mewcode.tools.diagnostics import failure_hint
 
 _READS = {"read_file", "search_code", "find_files"}
+
+_CHANGE_CLAIM = re.compile(
+    r"(?:已(?:经)?(?:成功|完成)?(?:对[^。！？\n，,]{1,100}?)?"
+    r"(?:修改|更改|改动|调整|更新|修复|重构|写入|创建|新增|替换|删除|实现并验证)"
+    r"|(?:修改|修复|编辑|写入)完毕)"
+    r"|\b(?:(?:I|we)(?:'ve| have)?|(?:has|have) been)\s+(?:successfully\s+)?"
+    r"(?:updated|modified|fixed|edited|rewritten|changed|created|deleted|implemented)\b",
+    re.IGNORECASE,
+)
+
+
+_COMMAND_CLAIM = re.compile(
+    r"已(?:经)?(?:成功)?(?:调用|执行|运行|跑过)\s*[^，。！？\n,]{0,32}"
+    r"(?:命令|测试|验证|检查|run_command|check|pytest|unittest)"
+    r"|\b(?:I|we)(?:'ve| have)?\s+(?:ran|run|executed)\s+"
+    r"(?:the |all )?(?:tests?|checks?|pytest|unittest|npm test)\b",
+    re.IGNORECASE,
+)
+
+
+def claims_change(text: str, *, command_attempted: bool = False) -> bool:
+    """仅拦截明确的实施声明。引用、否定、已有状态和待确认方案都不应驱动写操作。"""
+    fence = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith(("~~~", "```")):
+            if not fence:
+                fence = line[:3]
+            elif line.startswith(fence):
+                fence = ""
+            continue
+        if fence or line.startswith((">", "“", '"')) or line.endswith(("?", "？")):
+            continue
+        for sentence in re.split(r"[。！？!?；;]", line):
+            claim = _CHANGE_CLAIM.search(sentence)
+            if not claim and not command_attempted:
+                claim = _COMMAND_CLAIM.search(sentence)
+            if claim and not re.search(
+                r"不|未|无法|无需|避免|原本|原先|用户|此前|之前|上次|如果|假设|"
+                r"是否|假如|例如|确认后|建议|假装|声称|已有|已存在|^引用"
+                r"|\b(?:not|never|previously|already|if|example|before|unless)\b",
+                sentence[: claim.start()],
+                re.IGNORECASE,
+            ):
+                return True
+    return False
 
 
 def with_note(message: Message, text: str) -> Message:
@@ -29,6 +76,9 @@ class TurnProgress:
     read_rounds: int = 0
     failed: set[str] = field(default_factory=set)
     command_failed: bool = False
+    correction_sent: bool = False
+    only_read: bool = True
+    command_attempted: bool = False
     diagnosis: str = ""
 
     def needs_action(
@@ -60,6 +110,9 @@ class TurnProgress:
             if c.id in results
             and (results[c.id].is_error or results[c.id].exit_code not in (None, 0))
         }
+        if self.failed or any(c.name not in _READS for c in calls):
+            self.only_read = False
+        self.command_attempted |= any(c.name == "run_command" for c in calls)
         self.command_failed = any(
             c.name == "run_command"
             and c.id in results

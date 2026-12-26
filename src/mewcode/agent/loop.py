@@ -27,7 +27,7 @@ from mewcode.agent.events import (
     ToolCallStart,
     VerificationOut,
 )
-from mewcode.agent.progress import TurnProgress, with_note
+from mewcode.agent.progress import TurnProgress, claims_change, with_note
 from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
 from mewcode.providers.base import (
@@ -168,6 +168,7 @@ class AgentLoop:
                 await self._learning.refresh()
                 rtext = "\n\n".join(filter(None, (rtext, self._learning.feedback)))
             round_tools = tools
+            editing = False
             if self._team and self._team.tracks_progress:
                 msgs = progress.view(msgs, self._team.feedback)
                 self._team.feedback = ""
@@ -196,6 +197,9 @@ class AgentLoop:
                 and turn.changed_workspaces() and self._verification_commands
                 and self._verification_trusted and not self._ctx.allow_read_only
             )
+            # 无写入时也暂存实施结论，避免错误的“已修改”先流入终端和会话。
+            verify_claim = editing and owns_turn and not turn.changed_workspaces()
+            buffered = hold or verify_claim
             # ---- 一轮 LLM 流式响应（overflow → 强制压缩重试一次）----
             retried = False
             while True:
@@ -205,7 +209,7 @@ class AgentLoop:
                     async with aclosing(stream):
                         async for ev in stream:
                             if (out := collector.feed(ev)) and (
-                                not hold or not isinstance(out, TextOut)
+                                not buffered or not isinstance(out, TextOut)
                             ):
                                 yield out
                     break
@@ -247,8 +251,40 @@ class AgentLoop:
                     collector.usage, len(conv.messages)
                 )
 
-            if hold and collector.text and (
-                collector.calls or collector.stop_reason in TRUNCATED_STOP_REASONS
+            if verify_claim and not collector.calls and claims_change(
+                collector.text, command_attempted=progress.command_attempted
+            ):
+                # 此处只检查实际修改证据。拒绝过权限或执行过非读工具时不触发重试。
+                await turn.wait_for_delegates()
+                if not turn.changed_workspaces():
+                    capacity = self._team.remaining_requests()
+                    if (
+                        self._team.options.repair_once and progress.only_read
+                        and not progress.correction_sent and n + 2 <= self.max_iterations
+                        and (capacity is None or capacity >= 2)
+                        and collector.stop_reason not in TRUNCATED_STOP_REASONS
+                    ):
+                        progress.correction_sent = True
+                        self._team.feedback = (
+                            "本轮没有写入记录，无法确认已修改。请重新核对用户要求和实际工具结果。"
+                            "确需改动且已获授权时才用工具处理并验证。若无需修改、缺少权限"
+                            "或需要用户确认，直接说明，不能声称已经写入。"
+                        )
+                        yield CoordinationOut("只读调查后缺少修改记录，重新核对一次")
+                        continue
+                    reply = "本轮没有写入记录，无法确认修改已完成。"
+                    if not progress.command_attempted:
+                        reply += "也没有执行验证命令。"
+                    conv.add_assistant(reply, [])
+                    yield TextOut(reply)
+                    yield AgentDone(
+                        "truncated" if collector.stop_reason in TRUNCATED_STOP_REASONS
+                        else "verification_skipped"
+                    )
+                    return
+            if buffered and collector.text and (
+                not hold or collector.calls
+                or collector.stop_reason in TRUNCATED_STOP_REASONS
             ):
                 yield TextOut(collector.text)
             if collector.stop_reason in TRUNCATED_STOP_REASONS:
