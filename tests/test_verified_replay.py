@@ -229,3 +229,54 @@ def test_ill_formed_or_negative_usage_is_not_a_cost_saving(
     (folder / "results.json").write_text(json.dumps([row]), encoding="utf-8")
     with pytest.raises(ValueError):
         replay(folder, tmp_path)
+
+
+def test_replay_reports_worker_handoffs_separately_from_success(tmp_path, monkeypatch):
+    from mewcode.evaluation.horizon.replay_verified import replay
+    from mewcode.evaluation.horizon.study import _verified
+
+    folder, row = make_run(tmp_path, monkeypatch)
+    original = replay(folder, tmp_path)
+    assert original["collaboration"] is None
+    row["coordination"] = {
+        "mode": "parallel",
+        "workers": [
+            {"role": "research-1", "status": "completed", "verified_findings": 2},
+            {"role": "research-2", "status": "timeout"},
+            {"role": "review", "status": "completed", "verified_findings": 0},
+        ],
+    }
+    (folder / "results.json").write_text(json.dumps([row]), encoding="utf8")
+    result = replay(folder, tmp_path)
+    assert result["collaboration"] == {
+        "workers": 3,
+        "completed": 2,
+        "findings": 2,
+        "reviews": 1,
+        "reviews_completed": 1,
+    }
+    assert result["accepted"] == original["accepted"] == 0
+    table = _verified("a", "b", {"before": original, "after": result})
+    assert ("调查与复核正常结束", "未记录", "2 / 3") in table.rows
+    assert ("复核正常结束", "未记录", "1 / 1") in table.rows
+    assert ("核实的行引用", "未记录", 2) in table.rows
+    # 旧版本最多处理五条引用，不能用后续提示收紧的条数否定历史批次。
+    row["coordination"]["workers"][0]["verified_findings"] = 5
+    (folder / "results.json").write_text(json.dumps([row]), encoding="utf8")
+    assert replay(folder, tmp_path)["collaboration"]["findings"] == 5
+
+
+@pytest.mark.parametrize("count", [-1, True, "1", 6])
+def test_replay_rejects_invalid_evidence_counts(tmp_path, monkeypatch, count):
+    from mewcode.evaluation.horizon.replay_verified import replay
+
+    folder, row = make_run(tmp_path, monkeypatch)
+    row["coordination"] = {
+        "mode": "parallel",
+        "workers": [
+            {"role": "review", "status": "completed", "verified_findings": count}
+        ],
+    }
+    (folder / "results.json").write_text(json.dumps([row]), encoding="utf8")
+    with pytest.raises(ValueError):
+        replay(folder, tmp_path)

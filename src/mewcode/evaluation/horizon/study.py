@@ -54,6 +54,21 @@ def _verified(label, note, pair):
             *(s["elapsed"] if s["elapsed"] is not None else "未记录" for s in sides),
         )
     )
+
+    def handoff(side, field, count):
+        team = side.get("collaboration")
+        if team is None:
+            return "未记录"
+        if not count:
+            return team[field]
+        return f"{team[field]} / {team[count]}" if team[count] else "未启动"
+
+    for title, field, count in (
+        ("调查与复核正常结束", "completed", "workers"),
+        ("复核正常结束", "reviews_completed", "reviews"),
+        ("核实的行引用", "findings", None),
+    ):
+        rows.append((title, *(handoff(s, field, count) for s in sides)))
     for a, b in zip(before["cases"], after["cases"], strict=True):
         name = a["case_id"]
         for title, key, total in (

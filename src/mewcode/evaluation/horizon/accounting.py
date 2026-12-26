@@ -41,3 +41,26 @@ def costs(row, calls, *, stages=None) -> dict:
         ),
         "elapsed": elapsed,
     }
+
+
+def collaboration(rows):
+    """按记录统计调查与复核的交接，离线复判不把行引用视作正确结论。"""
+    if any("coordination" not in row for row in rows):
+        return None
+    workers = [w for row in rows for w in row["coordination"]["workers"]]
+    for item in workers:
+        count = item.get("verified_findings", 0)
+        if (
+            type(count) is not int
+            or not 0 <= count <= 5
+            or (count and item["status"] != "completed")
+        ):
+            raise ValueError("子任务的行引用数与交接状态不符")
+    reviews = [w for w in workers if w["role"] == "review"]
+    return {
+        "workers": len(workers),
+        "completed": sum(w["status"] == "completed" for w in workers),
+        "findings": sum(w.get("verified_findings", 0) for w in workers),
+        "reviews": len(reviews),
+        "reviews_completed": sum(w["status"] == "completed" for w in reviews),
+    }

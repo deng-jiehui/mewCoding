@@ -14,7 +14,7 @@ from mewcode.evaluation.verified.cases import CASES, LONG, Case, validate_filena
 from mewcode.evaluation.verified.driver import make_patch
 from mewcode.evaluation.verified.grader import grade
 
-from .accounting import TOKENS, costs
+from .accounting import TOKENS, collaboration, costs
 from .scoring import InfrastructureError, resolve_image
 
 _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\n")
@@ -157,6 +157,7 @@ def replay(path: Path, data: Path):
     if resolve_image(image) != image:
         raise ValueError("复判镜像必须与原批次一致")
     details = []
+    team = collaboration(rows)
     for row, prediction in zip(rows, predictions, strict=True):
         name = row["case_id"]
         task = Case.load(data, name)
@@ -196,6 +197,7 @@ def replay(path: Path, data: Path):
         )
     return {
         "model": manifest["model"],
+        "collaboration": team,
         "group": manifest["group"],
         "runtime_sha256": manifest["runtime_sha256"],
         "identical": all(r["identical"] for r in details),

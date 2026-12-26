@@ -183,6 +183,8 @@ def _panel(report, idx):
     )
 
     def cell(header, field):
+        if field not in a or field not in b:
+            return ""
         return f'<tr><th scope="row">{header}</th><td>{a[field]:,}</td><td>{b[field]:,}</td></tr>'
 
     costs = ""
@@ -200,8 +202,11 @@ def _panel(report, idx):
         for label, k in (
             ("最终通过检查", "passed"),
             ("正常结束轮数", "completed"),
+            ("调查与复核总数", "workers"),
             ("调查与复核完成数", "workers_completed"),
-            ("核实的行级观察", "findings"),
+            ("其中复核总数", "reviews"),
+            ("其中复核完成数", "reviews_completed"),
+            ("核实的行引用", "findings"),
             ("输入令牌", "input_tokens"),
             ("输出令牌", "output_tokens"),
             ("未回报用量的请求", "usage_missing"),

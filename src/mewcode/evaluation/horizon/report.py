@@ -7,7 +7,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .accounting import costs
+from .accounting import collaboration, costs
 from .scoring import InfrastructureError, final_verdict, grade, resolve_image
 from .suite import select
 
@@ -113,6 +113,7 @@ def read_batch(path: Path) -> Batch:
 def _summary(rows):
     stages = [s for r in rows for s in r["stages"]]
     calls = [c for s in stages for c in s["calls"]]
+    team = collaboration(stages)
     final = [c for r in rows for c in r["stages"][-1]["checks"]]
     hidden = [c for c in final if not c["public"]]
     all_hidden = [c for s in stages for c in s["checks"] if not c["public"]]
@@ -136,16 +137,11 @@ def _summary(rows):
         "stage_hidden_total": len(all_hidden),
         "requests": len(calls),
         "retries": sum(bool(c.get("retried")) for c in calls),
-        "workers_completed": sum(
-            w["status"] == "completed"
-            for s in stages
-            for w in s["coordination"]["workers"]
-        ),
-        "findings": sum(
-            int(w.get("verified_findings", 0))
-            for s in stages
-            for w in s["coordination"]["workers"]
-        ),
+        "workers": team["workers"],
+        "workers_completed": team["completed"],
+        "reviews": team["reviews"],
+        "reviews_completed": team["reviews_completed"],
+        "findings": team["findings"],
         "elapsed": round(sum(s["elapsed"] for s in stages), 2),
         "usage_missing": sum(
             "input_tokens" not in c or "output_tokens" not in c for c in calls
