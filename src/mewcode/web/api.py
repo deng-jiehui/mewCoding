@@ -1,0 +1,380 @@
+"""通用助手的 FastAPI 入口。浏览器只持有自己的访问令牌。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import httpx
+import uvicorn
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Query as Param
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from sqlalchemy.exc import SQLAlchemyError
+
+from .assistant import Answer, Assistant, Chat, Model, UpstreamError
+from .research import Query, Report, Research
+from .sources import Sources
+from .store import Owner, ServiceError, Store
+
+_MAX_BODY = 9_000_000
+_ID = Annotated[str, Field(pattern=r"^[\w.-]{1,96}$")]
+
+
+class ChatResponse(Answer):
+    conversation_id: UUID | None
+    request_id: UUID
+
+
+class Credential(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    token: SecretStr = Field(min_length=32, max_length=256)
+    tenant: _ID
+    user: _ID
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    database_url: str = Field(repr=False)
+    credentials: list[Credential] = Field(min_length=1, repr=False)
+    model_url: str = "https://api.openai.com/v1"
+    text_model: str = ""
+    vision_model: str = ""
+    api_key: str = Field(default="", repr=False)
+    tavily: str = Field(default="", repr=False)
+    brave: str = Field(default="", repr=False)
+    deepseek: str = Field(default="", repr=False)
+    searxng: str = ""
+    public_search: bool = False
+    rpm: int = Field(default=30, ge=1, le=10000)
+    concurrency: int = Field(default=4, ge=1, le=128)
+
+    @model_validator(mode="after")
+    def validate_server(self):
+        tokens = [c.token.get_secret_value() for c in self.credentials]
+        if len(set(tokens)) != len(tokens) or any(
+            not (t.isascii() and t.isprintable()) or " " in t for t in tokens
+        ):
+            raise ValueError("访问令牌必须唯一且不含空格")
+        for endpoint in (self.model_url, self.searxng):
+            if not endpoint:
+                continue
+            loc = urlsplit(endpoint)
+            local = loc.scheme == "http" and loc.hostname in {
+                "localhost",
+                "127.0.0.1",
+                "::1",
+            }
+            if (
+                not loc.hostname
+                or loc.username is not None
+                or loc.query
+                or loc.fragment
+                or (loc.scheme != "https" and not local)
+            ):
+                raise ValueError("上游地址须为 HTTPS 或本机 HTTP 地址")
+        return self
+
+    @classmethod
+    def from_env(cls):
+        env = os.environ
+        try:
+            credentials = json.loads(env.get("MEW_WEB_CREDENTIALS", "[]"))
+        except ValueError:
+            raise ValueError("MEW_WEB_CREDENTIALS 必须是 JSON 数组") from None
+        return cls(
+            credentials=credentials,
+            database_url=env.get(
+                "MEW_WEB_DATABASE_URL", f"sqlite:///{Path.home() / '.mewcode-web.db'}"
+            ),
+            model_url=env.get("MEW_WEB_MODEL_URL", "https://api.openai.com/v1"),
+            text_model=env.get("MEW_WEB_MODEL", ""),
+            vision_model=env.get("MEW_WEB_VISION_MODEL", ""),
+            api_key=env.get("MEW_WEB_MODEL_KEY", ""),
+            tavily=env.get("MEW_WEB_TAVILY_KEY", ""),
+            brave=env.get("MEW_WEB_BRAVE_KEY", ""),
+            deepseek=env.get("MEW_WEB_DEEPSEEK_SEARCH_KEY", ""),
+            searxng=env.get("MEW_WEB_SEARXNG_URL", ""),
+            public_search=env.get("MEW_WEB_PUBLIC_SEARCH", "false"),
+            rpm=env.get("MEW_WEB_RPM", "30"),
+            concurrency=env.get("MEW_WEB_CONCURRENCY", "4"),
+        )
+
+
+class _LimitBody:
+    """在 JSON 解析和图片解码前限制输入，兼容分块传输。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST":
+            return await self.app(scope, receive, send)
+        headers = dict(scope["headers"])
+        length = headers.get(b"content-length", b"0")
+        if not length.isdigit() or len(length) > 12 or int(length) > _MAX_BODY:
+            return await JSONResponse({"detail": "请求体过大"}, 413)(
+                scope, receive, send
+            )
+        size = 0
+
+        async def bounded():
+            nonlocal size
+            event = await receive()
+            size += len(event.get("body", b""))
+            if size > _MAX_BODY:
+                from fastapi import HTTPException
+
+                raise HTTPException(413, "请求体过大")
+            return event
+
+        return await self.app(scope, bounded, send)
+
+
+def _failure(status, message):
+    return JSONResponse(
+        {"detail": message}, status_code=status, headers={"Cache-Control": "no-store"}
+    )
+
+
+def _hash(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
+    cfg = settings or Settings.from_env()
+    db = Store(cfg.database_url, cfg.rpm, cfg.concurrency)
+    identities = {
+        _hash(key.token.get_secret_value()): Owner(key.tenant, key.user)
+        for key in cfg.credentials
+    }
+
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            db.engine.dispose()
+
+    app = FastAPI(title="Mew 通用助手", version="1.0", lifespan=lifespan)
+    app.add_middleware(_LimitBody)
+    bearer = Depends(HTTPBearer(auto_error=False))
+
+    async def authorized(
+        response: Response, auth: HTTPAuthorizationCredentials | None = bearer
+    ):
+        owner = identities.get(_hash(auth.credentials)) if auth else None
+        if not owner:
+            raise ServiceError(401, "访问令牌无效")
+        response.headers["Cache-Control"] = "no-store"
+        return owner
+
+    principal = Depends(authorized)
+
+    async def reserve(owner, chat=None):
+        # 线程池里的事务无法随协程一起取消，必须等它取回票据再释放名额。
+        pending = asyncio.create_task(asyncio.to_thread(db.reserve, owner, chat))
+        try:
+            return await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            try:
+                ticket = await asyncio.shield(pending)
+                if not ticket.cached:
+                    await asyncio.shield(asyncio.to_thread(db.release, ticket))
+            except (ServiceError, SQLAlchemyError):
+                pass
+            raise
+
+    @app.exception_handler(ServiceError)
+    async def service_error(_: Request, error: ServiceError):
+        return _failure(error.status, error.message)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_: Request, error):
+        return _failure(422, "输入不符合接口要求")
+
+    @app.exception_handler(SQLAlchemyError)
+    async def database_error(_: Request, error):
+        return _failure(503, "数据服务暂时不可用")
+
+    def make_research(http):
+        return Research(
+            Sources(
+                http,
+                tavily=cfg.tavily,
+                brave=cfg.brave,
+                deepseek=cfg.deepseek,
+                searxng=cfg.searxng,
+                public=cfg.public_search,
+            )
+        )
+
+    @app.get("/healthz")
+    async def health():
+        return {"status": "ok"}
+
+    @app.get("/v1/capabilities")
+    async def capabilities(owner: Owner = principal):
+        return {
+            "text": bool(cfg.text_model),
+            "vision": bool(cfg.vision_model),
+            "sources": [
+                name
+                for name in ("tavily", "brave", "searxng", "deepseek")
+                if getattr(cfg, name)
+            ]
+            + (["wikipedia", "github"] if cfg.public_search else []),
+            "max_images": 3,
+            "max_body_bytes": _MAX_BODY,
+        }
+
+    @app.get("/v1/conversations")
+    def conversations(
+        owner: Owner = principal,
+        offset: int = Param(0, ge=0),
+        limit: int = Param(30, ge=1, le=100),
+    ):
+        return db.conversations(owner, offset, limit)
+
+    @app.get("/v1/conversations/{ident}")
+    def history(
+        ident: UUID,
+        owner: Owner = principal,
+        offset: int = Param(0, ge=0),
+        limit: int = Param(30, ge=1, le=100),
+    ):
+        return db.history(owner, str(ident), offset, limit)
+
+    @app.delete("/v1/conversations/{ident}", status_code=204)
+    def delete_chat(ident: UUID, owner: Owner = principal):
+        db.remove(owner, str(ident))
+        return Response(status_code=204)
+
+    @app.get("/v1/preferences")
+    def preferences(owner: Owner = principal):
+        return db.preferences(owner)
+
+    @app.delete("/v1/preferences", status_code=204)
+    def delete_preferences(owner: Owner = principal):
+        db.forget(owner)
+        return Response(status_code=204)
+
+    @app.post("/v1/search")
+    async def search(query: Query, owner: Owner = principal) -> Report:
+        ticket = await reserve(owner)
+        try:
+            async with httpx.AsyncClient(transport=transport, timeout=10) as http:
+                return await make_research(http).search(query)
+        finally:
+            await asyncio.shield(asyncio.to_thread(db.release, ticket))
+
+    async def generate(chat: Chat, owner: Owner, progress=None):
+        ticket = await reserve(owner, chat)
+        if ticket.cached is not None:
+            return ticket.cached
+        finished = False
+        try:
+            async with (
+                asyncio.timeout(125),
+                httpx.AsyncClient(
+                    transport=transport, timeout=httpx.Timeout(65, connect=8)
+                ) as http,
+                httpx.AsyncClient(transport=transport, timeout=10) as search_http,
+            ):
+                model = Model(
+                    http, cfg.model_url, cfg.text_model, cfg.vision_model, cfg.api_key
+                )
+                assistant = Assistant(model, make_research(search_http))
+                answer = await assistant.answer(
+                    chat,
+                    history=ticket.history,
+                    preferences=ticket.preferences,
+                    progress=progress,
+                )
+            data = await asyncio.to_thread(db.finish, ticket, chat, answer)
+            finished = True
+            return data
+        except UpstreamError as error:
+            raise ServiceError(502, str(error)) from None
+        except ValueError:
+            raise ServiceError(422, "输入内容或图片无效") from None
+        except TimeoutError:
+            raise ServiceError(504, "本轮生成超时") from None
+        finally:
+            if not finished:
+                await asyncio.shield(asyncio.to_thread(db.release, ticket))
+
+    @app.post("/v1/chat", response_model=ChatResponse)
+    async def chat(body: Chat, owner: Owner = principal):
+        return await generate(body, owner)
+
+    @app.post(
+        "/v1/chat/stream",
+        response_class=StreamingResponse,
+        responses={
+            200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}
+        },
+    )
+    async def stream(body: Chat, owner: Owner = principal):
+        async def events():
+            queue = asyncio.Queue()
+
+            async def produce():
+                try:
+                    result = await generate(body, owner, queue.put_nowait)
+                    queue.put_nowait({"stage": "done", "data": result})
+                except ServiceError as error:
+                    queue.put_nowait(
+                        {
+                            "stage": "error",
+                            "status": error.status,
+                            "detail": error.message,
+                        }
+                    )
+                except Exception:  # noqa: BLE001 — SSE 已发响应头，不能泄露内部异常。
+                    queue.put_nowait(
+                        {"stage": "error", "status": 500, "detail": "生成失败"}
+                    )
+
+            task = asyncio.create_task(produce())
+            try:
+                while True:
+                    try:
+                        item = await asyncio.wait_for(queue.get(), 12)
+                    except TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    yield "data: " + json.dumps(item, ensure_ascii=False) + "\n\n"
+                    if item["stage"] in {"done", "error"}:
+                        break
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
+    return app
+
+
+def main():
+    uvicorn.run(
+        create_app(), host="127.0.0.1", port=int(os.getenv("MEW_WEB_PORT", "8080"))
+    )
+
+
+if __name__ == "__main__":
+    main()

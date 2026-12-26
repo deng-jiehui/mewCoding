@@ -1,0 +1,236 @@
+"""检索适配器。请求只发给运维配置的服务，绝不抓取模型或搜索结果给出的地址。"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+from urllib.parse import quote
+
+import httpx
+
+if TYPE_CHECKING:
+    from .research import Query
+
+_AGENT = "MewCode-Search/0.1 (https://github.com/deng-jiehui/mewCoding)"
+_PERIOD = {"day": "pd", "week": "pw", "month": "pm", "year": "py"}
+
+
+class InvalidResponse(ValueError):
+    """上游响应格式不合法或超过大小限制。"""
+
+
+async def read_json(http: httpx.AsyncClient, method: str, url: str, **kwargs) -> dict:
+    async with http.stream(method, url, follow_redirects=False, **kwargs) as response:
+        response.raise_for_status()
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            if len(body) + len(chunk) > 2_000_000:
+                raise InvalidResponse()
+            body.extend(chunk)
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        raise InvalidResponse() from None
+    if not isinstance(payload, dict):
+        raise InvalidResponse()
+    return payload
+
+
+def _text(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+@dataclass(frozen=True)
+class Hit:
+    url: str
+    title: str
+    excerpt: str
+    published: str = ""
+
+
+@dataclass(frozen=True)
+class Sources:
+    http: httpx.AsyncClient
+    tavily: str = field(default="", repr=False)
+    brave: str = field(default="", repr=False)
+    searxng: str = ""
+    deepseek: str = field(default="", repr=False)
+    public: bool = False
+
+    async def extract(self, urls: list[str], query: str) -> dict[str, str]:
+        """只向原检索服务请求已召回页面的相关段落，不跟随返回的新链接。"""
+        payload = await read_json(
+            self.http,
+            "POST",
+            "https://api.tavily.com/extract",
+            headers={"Authorization": f"Bearer {self.tavily}", "User-Agent": _AGENT},
+            json={
+                "urls": urls,
+                "query": query,
+                "chunks_per_source": 2,
+                "extract_depth": "advanced",
+                "format": "text",
+            },
+        )
+        results = payload.get("results")
+        if not isinstance(results, list):
+            raise InvalidResponse()
+        return {
+            item["url"]: _text(item.get("raw_content"))
+            for item in results
+            if isinstance(item, dict) and item.get("url") in urls
+        }
+
+    def names(self, query: Query) -> list[str]:
+        names = [
+            n for n in ("tavily", "brave", "searxng", "deepseek") if getattr(self, n)
+        ]
+        if self.public:
+            names.append("wikipedia")
+            if query.topic == "code" or any(
+                re.search(r"github|开源|代码库|repository", q, re.IGNORECASE)
+                for q in query.queries
+            ):
+                names.append("github")
+        return names
+
+    async def fetch(self, name: str, text: str, query: Query) -> list[Hit]:
+        limit = min(10, query.limit + 3)
+        headers = {"User-Agent": _AGENT, "Accept": "application/json"}
+        if name == "brave":
+            headers["X-Subscription-Token"] = self.brave
+            params = {"q": text, "count": limit, "extra_snippets": "true"}
+            if query.freshness:
+                params["freshness"] = _PERIOD[query.freshness]
+            data = await read_json(
+                self.http,
+                "GET",
+                "https://api.search.brave.com/res/v1/web/search",
+                params=params,
+                headers=headers,
+            )
+            web = data.get("web")
+            items = web.get("results") if isinstance(web, dict) else None
+        elif name == "tavily":
+            headers["Authorization"] = f"Bearer {self.tavily}"
+            body = {
+                "query": text,
+                "search_depth": "advanced",
+                "max_results": limit,
+                "chunks_per_source": 3,
+                "include_answer": False,
+                "topic": "news" if query.topic == "news" else "general",
+            }
+            if query.freshness:
+                body["time_range"] = query.freshness
+            if query.domains:
+                body["include_domains"] = query.domains
+            data = await read_json(
+                self.http,
+                "POST",
+                "https://api.tavily.com/search",
+                json=body,
+                headers=headers,
+            )
+            items = data.get("results")
+        elif name == "deepseek":
+            headers["Authorization"] = f"Bearer {self.deepseek}"
+            data = await read_json(
+                self.http,
+                "POST",
+                "https://api.deepseek.com/v1/tools/search",
+                json={"query": text[:128], "count": limit, "need_content": False},
+                headers=headers,
+            )
+            items = data.get("results")
+        elif name == "searxng":
+            params = {"q": text, "format": "json"}
+            if query.topic == "news":
+                params["categories"] = "news"
+            if query.freshness:
+                params["time_range"] = query.freshness
+            data = await read_json(
+                self.http,
+                "GET",
+                self.searxng.rstrip("/") + "/search",
+                params=params,
+                headers=headers,
+            )
+            items = data.get("results")
+        elif name == "wikipedia":
+            lang = "zh" if re.search(r"[\u4e00-\u9fff]", text) else "en"
+            wiki = f"https://{lang}.wikipedia.org"
+            data = await read_json(
+                self.http,
+                "GET",
+                wiki + "/w/rest.php/v1/search/page",
+                params={"q": text, "limit": limit},
+                headers=headers,
+            )
+            items = data.get("pages")
+        elif name == "github":
+            params = {"q": text, "per_page": limit}
+            data = await read_json(
+                self.http,
+                "GET",
+                "https://api.github.com/search/repositories",
+                params=params,
+                headers=headers,
+            )
+            items = data.get("items")
+        else:
+            raise ValueError("未知检索服务")
+        if not isinstance(items, list):
+            raise InvalidResponse()
+        hits = []
+        for item in items[:limit]:
+            if not isinstance(item, dict):
+                continue
+            if name == "wikipedia":
+                key = _text(item.get("key"))
+                if key:
+                    hits.append(
+                        Hit(
+                            wiki + "/wiki/" + quote(key, safe="()_"),
+                            _text(item.get("title")),
+                            _text(item.get("excerpt")),
+                        )
+                    )
+                continue
+            if name == "github":
+                hits.append(
+                    Hit(
+                        _text(item.get("html_url")),
+                        _text(item.get("full_name")),
+                        _text(item.get("description")),
+                        _text(item.get("created_at")),
+                    )
+                )
+                continue
+            excerpt = next(
+                (
+                    _text(item.get(k))
+                    for k in ("content", "description", "summary", "snippet")
+                    if _text(item.get(k))
+                ),
+                "",
+            )
+            snippets = item.get("extra_snippets")
+            if isinstance(snippets, list):
+                excerpt += " " + " ".join(_text(s) for s in snippets[:4])
+            published = next(
+                (
+                    _text(item.get(k))
+                    for k in ("published_date", "publishedDate", "page_age", "date")
+                    if _text(item.get(k))
+                ),
+                "",
+            )
+            hits.append(
+                Hit(
+                    _text(item.get("url")), _text(item.get("title")), excerpt, published
+                )
+            )
+        return hits
