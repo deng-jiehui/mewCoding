@@ -10,6 +10,7 @@ from mewcode.providers.base import ToolSpec
 from mewcode.tools.base import Tool, ToolContext, ToolResult
 from mewcode.tools.diagnostics import feedback
 from mewcode.tools.registry import truncate
+from mewcode.tools.source_page import page
 from mewcode.tools.spans import ReadSpan, edit_exact, lf, newline
 from mewcode.tools.workspace_io import WorkspaceFile, open_workspace_file
 from mewcode.turn import MAX_SNAPSHOT_BYTES
@@ -46,7 +47,7 @@ class ReadFileTool(Tool):
     name = "read_file"
     description = (
         "读取文本文件内容，带行号返回（cat -n 风格）。"
-        "大文件用 offset/limit 分段读。"
+        "大文件默认分页，offset 按实际行号定位，limit 显式限定行数。提纲仅供定位。"
         "读取文件内容首选本工具，不要用 run_command 执行 cat/type 等命令。"
     )
     params_model = ReadFileParams
@@ -66,23 +67,19 @@ class ReadFileTool(Tool):
             return ToolResult(f"二进制文件不支持读取: {p}", is_error=True)
         lines = data.decode("utf-8", errors="replace").splitlines()
         start = max(int(offset or 1) - 1, 0)
-        end = None if limit is None else start + max(int(limit), 0)
-        sel = lines[start:end]
-        if not sel:
+        ctx.read_spans.pop(p, None)
+        if start >= len(lines) or (limit is not None and limit <= 0):
             if lines:
                 return ToolResult(
                     f"offset 超出范围（文件共 {len(lines)} 行）", is_error=True
                 )
             return ToolResult(f"{p}（空文件）")
-        body = "\n".join(f"{i + start + 1}│{line}" for i, line in enumerate(sel))
-        header = f"{p}（共 {len(lines)} 行，显示 {start + 1}-{start + len(sel)}）\n"
-        output = header + body
-        ctx.read_spans.pop(p, None)
-        if truncate(output) == output:
+        output, shown = page(p, lines, start, limit)
+        if shown and truncate(output) == output:
             if len(ctx.read_spans) >= 128:
                 ctx.read_spans.pop(next(iter(ctx.read_spans)))
             ctx.read_spans[p] = ReadSpan.record(
-                ctx.turn.id if ctx.turn else "", data, start + 1, start + len(sel)
+                ctx.turn.id if ctx.turn else "", data, start + 1, start + shown
             )
         return ToolResult(output)
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from mewcode.tools.base import Tool, ToolContext, ToolResult
+from mewcode.tools.source_page import DEFINITION
 
 # 默认排除目录/模式（spec NFR-4）
 EXCLUDE_DIRS = {
@@ -107,10 +108,6 @@ class FindFilesTool(Tool):
 _PAGE = 40
 _PAGE_BYTES = 8192
 _PREVIEW = 420
-_DEFINITION = re.compile(
-    r"^\s*(?:(?:async|export|declare|default|public|private|static|abstract|pub)\s+)*"
-    r"(?:def|class|function|func|fn|interface|type|struct|enum|const|let|var)\s+(\w+)"
-)
 
 
 def _preview(line: str, match: re.Match[str]) -> str:
@@ -235,7 +232,7 @@ class SearchCodeTool(Tool):
                 match = rx.search(line)
                 if match is None:
                     continue
-                declaration = _DEFINITION.match(line)
+                declaration = DEFINITION.match(line)
                 is_def = bool(
                     declaration
                     and match.start() < declaration.end(1)
