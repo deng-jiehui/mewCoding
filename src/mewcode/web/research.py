@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import html
 import ipaddress
 import re
 from datetime import UTC, date, datetime, timedelta
@@ -16,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from mewcode.evolution.preferences import private
 
+from .passages import article_targets, clean, retain_hit, select_passage, terms
 from .sources import Batch, Sources
 
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}")
@@ -195,14 +195,6 @@ class Report(BaseModel):
     )
 
 
-def clean(text: str, limit: int) -> str:
-    text = html.unescape(text[:10000])
-    text = re.sub(
-        r"<[^>]{0,500}>|[\x00-\x1f\u200b-\u200f\u202a-\u202e\ud800-\udfff]", " ", text
-    )
-    return " ".join(text.split())[:limit]
-
-
 def published(value: str) -> date | None:
     try:
         return date.fromisoformat(value[:10])
@@ -211,22 +203,6 @@ def published(value: str) -> date | None:
             return parsedate_to_datetime(value[:80]).date()
         except (ValueError, TypeError, OverflowError):
             return None
-
-
-def terms(value: str) -> set[str]:
-    words = set(re.findall(r"[a-z0-9][a-z0-9._+#-]*", value.casefold()))
-    # 保留完整的版本号和标识符，同时让 asyncio.TaskGroup 等限定名匹配独立检索词。
-    for word in tuple(words):
-        if word.isnumeric() or "." not in word:
-            continue
-        words.update(
-            part
-            for part in word.strip(".").split(".")
-            if len(part) >= 3 and part.isalpha() and part not in {"com", "net", "org"}
-        )
-    for word in re.findall(r"[\u4e00-\u9fff]+", value):
-        words.update(word[i : i + 2] for i in range(max(1, len(word) - 1)))
-    return words - {"the", "of", "and", "for", "www", "https", "如何", "查询", "搜索"}
 
 
 _GENERIC = {
@@ -565,9 +541,29 @@ class Research:
             passages = {}
             for items in await asyncio.gather(*(passage(*args) for args in planned)):
                 passages.update(items)
+            # 优先给不同子问题分配正文窗口。先完成导语与商业服务的提取，再串行补读。
+            interests, targets = article_targets(
+                report.sources, query.queries, passages
+            )
+            for source in targets[: max(0, budget - report.calls)]:
+                report.calls += 1
+                extra = await passage(
+                    source.host,
+                    self.sources.article,
+                    source.host,
+                    source.title,
+                    source.url,
+                )
+                if body := extra.get(source.url):
+                    passages[source.url] = select_passage(
+                        body, passages.get(source.url, ""), interests[source.url]
+                    )
             for source in report.sources:
                 excerpt = clean(passages.get(source.url, ""), 1600)
-                if not excerpt:
+                if not excerpt or (
+                    source.url in interests
+                    and retain_hit(source.excerpt, excerpt, interests[source.url])
+                ):
                     continue
                 candidate = source.model_copy(
                     update={"excerpt": excerpt, "kind": "passage"}

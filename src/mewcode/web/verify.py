@@ -8,7 +8,7 @@ import io
 import os
 import re
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from PIL import Image
@@ -33,6 +33,39 @@ SITES = (
     ("PostgreSQL JSON functions documentation", "postgresql.org"),
     ("European Space Agency ESA Hera mission", "esa.int"),
 )
+
+
+# 检索诊断只发送关键词，标题与判据都留在调用端。只计预设词条内的命中。
+PASSAGES = (
+    ("Apollo 11 quarantine lifted", ("Apollo 11",), r"August 10, 1969"),
+    ("Voyager 1 launch rocket", ("Voyager 1",), r"Titan IIIE"),
+    (
+        "Eiffel Tower paint maintenance",
+        ("Eiffel Tower",),
+        r"(?:every 7 years|every seven years)",
+    ),
+    ("Panama Canal reservoir above sea level", ("Panama Canal",), r"(?:85 feet|26 m)"),
+    ("Mount Everest British expedition 1953 leader", ("Mount Everest",), r"John Hunt"),
+    ("Great Wall of China Ming length", ("Great Wall of China",), r"8,850"),
+    ("故宫博物院成立于哪一年", ("故宫博物院", "故宮博物院"), r"1925"),
+    ("上海中心大厦有多高", ("上海中心大厦", "上海中心大廈"), r"632"),
+)
+
+
+def passage_rank(
+    report: dict, titles: tuple[str, ...], pattern: str
+) -> tuple[int, bool]:
+    for index, source in enumerate(report["sources"][:8], 1):
+        target = urlsplit(source["url"])
+        if (
+            target.scheme == "https"
+            and target.netloc in {"en.wikipedia.org", "zh.wikipedia.org"}
+            and target.netloc == source["host"]
+            and source["title"] in titles
+            and unquote(target.path).replace("_", " ") == "/wiki/" + source["title"]
+        ):
+            return index, bool(re.search(pattern, source["excerpt"], re.IGNORECASE))
+    return 0, False
 
 
 QUESTIONS = (
@@ -94,7 +127,13 @@ def site_rank(report: dict, target: str) -> int:
 
 
 def check(
-    client: httpx.Client, *, questions=False, vision=False, sites=False, charts=False
+    client: httpx.Client,
+    *,
+    questions=False,
+    vision=False,
+    sites=False,
+    charts=False,
+    passages=False,
 ) -> bool:
     def post(path, data):
         response = client.post(path, json=data)
@@ -140,6 +179,27 @@ def check(
             f"目标域名首位 {ranks.count(1)}/{total}，前三 {top_three}/{total}，MRR@6 {mrr:.3f}"
         )
         ok = ok and top_three == total
+    if passages:
+        found = matched = count = 0
+        for query, titles, pattern in PASSAGES:
+            report = post(
+                "/v1/search",
+                {
+                    "queries": [query],
+                    "domains": ["wikipedia.org"],
+                    "depth": "deep",
+                    "limit": 8,
+                },
+            )
+            rank, hit = passage_rank(report, titles, pattern)
+            found += bool(rank)
+            matched += hit
+            count += report["calls"]
+            ok = ok and report["calls"] <= 12
+            print(query, "命中" if hit else "缺少预设证据", report["warnings"])
+        total = len(PASSAGES)
+        print(f"预设词条 {found}/{total}，事实命中 {matched}/{total}，上游请求 {count}")
+        ok = ok and matched == total
     if questions:
         matched = 0
         for case in QUESTIONS:
@@ -216,6 +276,11 @@ def main():
     parser.add_argument(
         "--sites", action="store_true", help="追加 8 条通用网页检索，统计目标域名排名"
     )
+    parser.add_argument(
+        "--passages",
+        action="store_true",
+        help="发送八个公开检索词，检查指定百科词条内是否含有目标事实",
+    )
     args = parser.parse_args()
     token = os.environ.get("MEW_WEB_USER_TOKEN")
     if not token:
@@ -233,6 +298,7 @@ def main():
                 vision=args.vision,
                 sites=args.sites,
                 charts=args.charts,
+                passages=args.passages,
             )
     except httpx.HTTPStatusError as error:
         parser.exit(1, f"验收请求失败，HTTP {error.response.status_code}\n")

@@ -81,3 +81,65 @@ def test_about_sites_uses_unrestricted_queries_and_real_hosts(position, capsys):
     assert not pending
     text = capsys.readouterr().out
     assert "MRR@6" in text and "前三" in text
+
+
+@pytest.mark.parametrize("mode", ["hit", "wrong", "mixed", "external"])
+def test_probe_requires_the_fact_in_the_expected_article(capsys, mode):
+    import json
+
+    import httpx
+
+    from mewcode.web.verify import PASSAGES, check
+
+    seen = []
+    facts = (
+        "August 10, 1969",
+        "Titan IIIE",
+        "every 7 years",
+        "85 feet",
+        "John Hunt",
+        "8,850",
+        "1925",
+        "632",
+    )
+
+    def receive(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v1/capabilities":
+            return httpx.Response(200, json={"sources": ["wikipedia"]})
+        assert request.url.path == "/v1/search"
+        body = json.loads(request.content)
+        (q,) = body["queries"]
+        if q == "FastAPI":
+            items = [{"host": "github.com", "title": q}]
+        else:
+            index = len(seen)
+            assert body["domains"] == ["wikipedia.org"] and body["depth"] == "deep"
+            assert q == PASSAGES[index][0] and facts[index] not in q
+            seen.append(q)
+            title = PASSAGES[index][1][0]
+            host = "en.wikipedia.org"
+            url = f"https://{host}/wiki/{title.replace(' ', '_')}"
+            if mode == "external":
+                url = url.replace(host, host + ".example")
+            if mode == "wrong":
+                url += "_list"
+            page = {"host": host, "url": url, "title": title}
+            items = [
+                {**page, "excerpt": "Missing" if mode == "mixed" else facts[index]},
+                {
+                    **page,
+                    "url": url + "_other",
+                    "title": "Other",
+                    "excerpt": facts[index],
+                },
+            ]
+        return httpx.Response(200, json={"calls": 3, "warnings": [], "sources": items})
+
+    with httpx.Client(
+        base_url="https://test.example", transport=httpx.MockTransport(receive)
+    ) as client:
+        assert check(client, passages=True) == (mode == "hit")
+    assert len(seen) == 8
+    assert f"事实命中 {8 if mode == 'hit' else 0}/8" in capsys.readouterr().out

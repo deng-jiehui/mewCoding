@@ -95,23 +95,36 @@ class Sources:
 
     async def introductions(self, host: str, titles: dict[str, str]) -> dict[str, str]:
         """只查固定百科 API 的纯文本导语，逐项核对原始标题。"""
-        if host not in {"zh.wikipedia.org", "en.wikipedia.org"}:
+        return await self._wiki(host, titles, intro=True)
+
+    async def article(self, host: str, title: str, url: str) -> dict[str, str]:
+        """正文一次只取一个词条，地址固定，不跟随候选页面中的链接。"""
+        return await self._wiki(host, {title: url}, intro=False)
+
+    async def _wiki(self, host, titles, *, intro):
+        if (
+            host not in {"zh.wikipedia.org", "en.wikipedia.org"}
+            or not titles
+            or len(titles) > (3 if intro else 1)
+            or any(not t.strip() or "|" in t for t in titles)
+        ):
             return {}
+        params = {
+            "action": "query",
+            "prop": "extracts",
+            "titles": "|".join(titles),
+            "explaintext": 1,
+            "exlimit": 3 if intro else 1,
+            "formatversion": 2,
+            "format": "json",
+        }
+        if intro:
+            params.update(exintro=1, exchars=1400)
         payload = await read_json(
             self.http,
             "GET",
             f"https://{host}/w/api.php",
-            params={
-                "action": "query",
-                "prop": "extracts",
-                "titles": "|".join(titles),
-                "exintro": 1,
-                "explaintext": 1,
-                "exlimit": 3,
-                "exchars": 1400,
-                "formatversion": 2,
-                "format": "json",
-            },
+            params=params,
             headers={"User-Agent": _AGENT},
         )
         query = payload.get("query")
