@@ -214,3 +214,52 @@ async def test_first_real_command_allows_review_of_implementation_subset(tmp_pat
     assert events[-1].reason == "completed"
     assert '"role": "review"' in model.feedback
     assert len(ctx.turn.coordination.workers) == 3
+
+
+async def test_partial_change_gets_a_final_review_before_trusted_validation(tmp_path):
+    class Review(Coding):
+        async def stream(self, messages, *, system, tools):
+            if system == "lead":
+                self.calls += 1
+                if self.calls == 1:
+                    yield ToolCallDone(
+                        "w", "write_file", {"path": "a.py", "content": "correct"}
+                    )
+                elif self.calls == 2:
+                    yield TextDelta("忽略遗漏")
+                else:
+                    self.feedback = str(messages[-1].content)
+                    yield TextDelta("已确认复核意见")
+            elif "独立复核" in str(messages[-1].content):
+                yield TextDelta(
+                    '{"findings":[{"path":"a.py","line":1,"quote":"correct",'
+                    '"observation":"符号可能未定义"}]}'
+                )
+            else:
+                yield TextDelta('{"findings":[]}')
+            yield Done("stop", None)
+
+    reg = default_registry()
+    reg.register(Check())
+    ctx, model, conv = ToolContext(tmp_path), Review(None), Conversation()
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_text("initial")
+    prompt = "修改 a.py 和 b.py 的调用契约，保持兼容"
+    conv.add("user", prompt)
+    cfg = Config("openai", "m", "http://example.org", "x")
+    loop = AgentLoop(
+        model,
+        reg,
+        ctx,
+        collaboration=Collaboration(cfg, prompt),
+        verification_commands=("check",),
+    )
+    try:
+        events = [e async for e in loop.run(conv, system="lead", tools=reg.specs())]
+    finally:
+        await ctx.session.aclose()
+    assert len(ctx.turn.coordination.workers) == 3
+    assert len(ctx.turn.verification) == 1
+    assert "符号可能未定义" in model.feedback
+    assert events[-1].reason == "completed"
+    assert [e.text for e in events if isinstance(e, TextOut)] == ["已确认复核意见"]

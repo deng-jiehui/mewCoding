@@ -267,6 +267,17 @@ class AgentLoop:
                     except asyncio.CancelledError:
                         yield AgentDone("cancelled")
                         return
+                    # 如果只需修改部分目标，在可信验收前补一次复核。
+                    # 有原文可核的反馈才需主任务重新判断，避免重复执行验证命令。
+                    if (
+                        hold and n < self.max_iterations
+                        and self._team.needs_review(checkpoint=True)
+                    ):
+                        yield CoordinationOut("验收前独立复核本批文件变更")
+                        await self._team.review()
+                        yield CoordinationOut(self._team.summary())
+                        if turn.coordination.workers[-1].verified_findings:
+                            continue
                     pending_repair = hold and self._team.repairing and not self._team.repaired
                     if pending_repair:
                         reason = "verification_failed"
@@ -362,7 +373,7 @@ class AgentLoop:
                 self._team
                 and n < self.max_iterations
                 and self._team.needs_review(
-                    ran_command=any(
+                    checkpoint=any(
                         call.name == "run_command"
                         and call.id in results
                         and results[call.id].executed

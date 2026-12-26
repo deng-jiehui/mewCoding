@@ -640,10 +640,10 @@ class Collaboration:
                 "不要粘贴代码或复述计划。缺少必要信息时先查证，无权操作时说明阻碍。"
             )
 
-    def needs_review(self, *, ran_command: bool = False) -> bool:
-        # 多文件编辑经常分几次写入。保留唯一复核机会，等指定文件齐备或开始运行命令。
+    def needs_review(self, *, checkpoint: bool = False) -> bool:
+        # 多文件编辑经常分几次写入。保留唯一复核机会，等指定文件齐备、执行命令或进入可信验收。
         if (
-            not ran_command
+            not checkpoint
             and self.decision.preload
             and self.work_mode == "edit"
             and not set(self.decision.tasks).issubset(self._changed_paths())
