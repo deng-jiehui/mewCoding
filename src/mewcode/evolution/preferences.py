@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -80,6 +81,39 @@ _PROJECT = re.compile(
     r"本项目|这个项目|项目里|该项目|本仓库|当前仓库|this repo|this project",
     re.IGNORECASE,
 )
+_LOCAL_PREFIX = rf"(?:(?:只|仅)?在?(?:{_PROJECT.pattern})(?:里|中|内)?)"
+_SENTENCE = re.compile(r"[。！？\n;；]|(?<=[.!?])\s+")
+_CLAUSE = re.compile(r"[，,]|(?=改用)")
+_GLOBAL = re.compile(
+    r"全局|所有项目|所有仓库|跨项目|globally|all projects|every project", re.IGNORECASE
+)
+_WORK = re.compile(
+    r"^\s*(?:(?:请你?|帮我|同时|再|顺便|然后|接着|现在|接下来|并且?|本项目|本仓库)\s*){0,5}"
+    r"(?:修复|修改|实现|增加|新增|开发|更新|设计|排查|重构|处理|优化|删除|生成|改造|导出)"
+    r"|^\s*(?:please\s+)?(?:fix|implement|build|change|update|design|add|remove|refactor)\b",
+    re.IGNORECASE,
+)
+
+
+_ADDRESS = re.compile(
+    r"回答|汇报|回复|答复|我(?:更)?(?:喜欢|偏好|习惯)|记住|"
+    r"\b(?:answer|reply|respond|i prefer|remember)\b",
+    re.IGNORECASE,
+)
+
+
+def _style_clauses(sentence: str) -> Iterator[str | None]:
+    """None 表示新工作项，直到用户再次指定助手行为，忽略其产品要求。"""
+    working = False
+    for clause in _CLAUSE.split(sentence):
+        if _PRODUCT.search(clause) or _WORK.search(clause):
+            working = True
+            yield None
+        elif not working or _ADDRESS.search(clause):
+            working = False
+            yield clause
+
+
 _FORGET = {
     "delegation": "协同|分工|并行|委派|多智能体",
     "language": "语言",
@@ -139,10 +173,18 @@ def retractions(text: str) -> list[tuple[bool, str, set[str]]]:
     if private(text) or len(text) > 500 or _QUOTED.search(text):
         return []
     resets = []
+    # 保留独立的项目限定语，避免“本项目，忘记格式偏好”误删全局设置。
+    text = re.sub(
+        rf"(^|[。！，,;\n；？?])\s*({_LOCAL_PREFIX})\s*[，,]\s*",
+        r"\1\2",
+        text,
+        flags=re.IGNORECASE,
+    )
     for clause in re.split(r"[。！，,;\n；]|(?<=[?？])", text):
         clause = clause.strip()
         if not re.match(
-            r"^(?:(?:请你?|麻烦你?)?(?:帮我)?(?:忘记|忘掉|清除)|(?:please )?forget my\b)",
+            rf"^(?:{_LOCAL_PREFIX}\s*)?(?:(?:请你?|麻烦你?)?(?:帮我)?"
+            r"(?:忘记|忘掉|清除)|(?:please )?forget my\b)",
             clause,
             re.IGNORECASE,
         ):
@@ -195,26 +237,42 @@ class Preferences(BaseModel):
         scope: str | None = None,
         *,
         location: Literal["user", "project", "any"] = "any",
+        explicit_only: bool = False,
     ) -> None:
         if private(text) or len(text) > 500 or _QUOTED.search(text):
             return
         if resets := retractions(text):
             self.discard(resets, location=location)
             return
-        explicit = False
-        for sentence in re.split(r"[。！？\n;；]", text):
-            if _SKIP.search(sentence) or _PRODUCT.search(sentence):
-                continue
-            explicit = explicit or bool(_DURABLE.search(sentence))
-            if not explicit and not _CORRECTION.search(sentence):
-                continue
+        explicit = group_project = False
+        for sentence in _SENTENCE.split(text):
             context = scope or "general"
-            project = False
-            for clause in re.split(r"[，,]|(?=改用)", sentence):
+            project = group_project
+            temporary = False
+            for index, clause in enumerate(_style_clauses(sentence)):
+                if clause is None:
+                    explicit = False
+                    continue
+                durable = bool(_DURABLE.search(clause))
+                if _SKIP.search(clause):
+                    explicit, temporary = False, True
+                    continue
+                if temporary and not durable:
+                    continue
+                temporary = False
+                if _GLOBAL.search(clause):
+                    project = group_project = False
+                elif _PROJECT.search(clause):
+                    # 句首的项目限定延续到后文，句内局部覆盖仅作用于本句。
+                    project = True
+                    if not index or durable:
+                        group_project = True
+                explicit = explicit or durable
                 current = scenario(clause)
                 if current != "general":
                     context = current
-                project = project or bool(_PROJECT.search(clause))
+                if not explicit and (explicit_only or not _CORRECTION.search(clause)):
+                    continue
                 self._observe_clause(
                     clause, event, context, explicit, location, project
                 )
@@ -289,6 +347,12 @@ class Preferences(BaseModel):
         values = prefs.effective(scope or scenario(text))
         # 分工由调度器执行，避免当轮明确要求并行时与提示冲突。
         values.pop("delegation", None)
-        overrides = _matches(text)
+        overrides = {
+            key
+            for sentence in _SENTENCE.split(text)
+            for clause in _style_clauses(sentence)
+            if clause is not None
+            for key in _matches(clause)
+        }
         active = [v for k, v in values.items() if k not in overrides]
         return ("用户习惯（本次明确要求优先）：" + "、".join(active)) if active else ""

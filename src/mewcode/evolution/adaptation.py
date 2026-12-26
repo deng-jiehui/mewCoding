@@ -154,9 +154,11 @@ class LocalLearning:
                         project.rate(positive)
                     last.event = event
                 return
-            if verified is not False or retractions(text):
-                user.preferences.observe(text, event, location="user")
-                project.preferences.observe(text, event, location="project")
+            # 用户明确指定的习惯独立于代码验收，失败时不采集隐含纠正。
+            for profile, location in ((user, "user"), (project, "project")):
+                profile.preferences.observe(
+                    text, event, location=location, explicit_only=verified is False
+                )
             project.latest = None
             # 多个技能交叉执行时无法归因，跳过本次样本。
             if len(skills) == 1:
