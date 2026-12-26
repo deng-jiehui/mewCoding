@@ -119,6 +119,10 @@ class OpenAIProvider(Provider):
         self._native_tools = False
         self._client = client or httpx.AsyncClient(timeout=config.request_timeout)
 
+    @property
+    def local_actions(self) -> bool:
+        return self._local and self._cfg.collaboration.local_action_choice
+
     def _payload(
         self,
         messages: list[Message],
@@ -141,13 +145,14 @@ class OpenAIProvider(Provider):
             # 仅对实际返回过原生工具调用的本地 llama.cpp 约束输出格式。
             # 回复选项是无副作用的协议分支，不进入注册表或授权流程。
             if (
-                self._native_tools
-                and self._cfg.collaboration.local_action_choice
+                self.local_actions
                 and isinstance(tools, ActionTools)
                 and all(t.name != _REPLY.name for t in tools)
             ):
-                tools = [*tools.choices(), _REPLY]
-                body["tool_choice"] = "required"
+                tools = tools.choices()
+                if self._native_tools:
+                    tools = [*tools, _REPLY]
+                    body["tool_choice"] = "required"
             body["tools"] = [
                 {
                     "type": "function",

@@ -1,0 +1,217 @@
+"""明确的多文件修改任务复用主任务真实读取，临时证据不进入会话。"""
+
+import pytest
+
+from mewcode.agent.events import AgentDone, CoordinationOut
+from mewcode.agent.loop import AgentLoop
+from mewcode.config import CollaborationConfig, Config
+from mewcode.conversation import Conversation
+from mewcode.permission.engine import PermissionEngine
+from mewcode.providers.base import Done, TextDelta, ToolCallDone
+from mewcode.providers.openai import OpenAIProvider
+from mewcode.subagent.coordination import Collaboration
+from mewcode.tools import ToolContext, default_registry
+
+TASK = "请修改 a.py 和 b.py 中的常量"
+
+
+class Capture(OpenAIProvider):
+    def __init__(self, cfg, edit=False):
+        super().__init__(cfg)
+        self.edit = edit
+        self.lead = []
+        self.agents = []
+
+    async def stream(self, messages, *, system=None, tools=None):
+        body = self._payload(messages, system, tools)
+        if system != "lead":
+            self.agents.append(body)
+            yield TextDelta('{"findings":[]}')
+        else:
+            self.lead.append(body)
+            if len(self.lead) == 1 and self.edit:
+                yield ToolCallDone(
+                    "write-1",
+                    "edit_file",
+                    {
+                        "path": "a.py",
+                        "start_line": 1,
+                        "end_line": 1,
+                        "new_string": "x = 3",
+                    },
+                )
+            else:
+                yield TextDelta("结束")
+        yield Done("stop", None)
+
+
+async def exercise(
+    root,
+    text=TASK,
+    *,
+    mode="lead",
+    edit=False,
+    url="http://localhost:2626/v1",
+    context=None,
+    enabled=True,
+    reg=None,
+    compactor=None,
+):
+    cfg = Config(
+        "openai",
+        "fixture",
+        url,
+        "dummy",
+        collaboration=CollaborationConfig(
+            mode=mode, max_rounds=1, local_action_choice=enabled
+        ),
+    )
+    provider = Capture(cfg, edit)
+    ctx = context or ToolContext(root)
+    reg = reg or default_registry()
+    conv = Conversation()
+    conv.add("user", text)
+    loop = AgentLoop(
+        provider,
+        reg,
+        ctx,
+        max_iterations=4,
+        compactor=compactor,
+        collaboration=Collaboration(cfg, text),
+    )
+    try:
+        events = [
+            e
+            async for e in loop.run(
+                conv, system="lead", tools=reg.specs_filtered(allowed=ctx.allowed_tools)
+            )
+        ]
+        assert isinstance(events[-1], AgentDone)
+        return provider, ctx, conv, events
+    finally:
+        await provider._client.aclose()
+        await ctx.session.aclose()
+
+
+@pytest.fixture
+def project(tmp_path):
+    (tmp_path / "a.py").write_bytes(b"x = 1\n")
+    (tmp_path / "b.py").write_bytes(b"y = 2\n")
+    return tmp_path
+
+
+def tool_results(body):
+    return [m["content"] for m in body["messages"] if m["role"] == "tool"]
+
+
+@pytest.mark.parametrize("mode", ["lead", "auto"])
+async def test_real_read_per_file_without_duplicated_evidence(
+    project, mode, monkeypatch
+):
+    calls = []
+    registry = default_registry()
+    reader = registry.get("read_file")
+    run = reader.run
+
+    async def observe(ctx, path, **kwargs):
+        calls.append((ctx, path))
+        return await run(ctx, path, **kwargs)
+
+    monkeypatch.setattr(reader, "run", observe)
+    probe, ctx, conv, events = await exercise(project, mode=mode, reg=registry)
+    assert calls == [(ctx, "a.py"), (ctx, "b.py")]
+    body = probe.lead[0]
+    assert [m["role"] for m in body["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "user",
+    ]
+    assert "主任务已用 read_file" in body["messages"][-1]["content"]
+    assert len(tool_results(body)) == 2
+    assert str(body).count("1│x = 1") == 1 and str(body).count("1│y = 2") == 1
+    assert str(project) not in str(tool_results(body))
+    assert "1│" not in str(conv.messages) + ctx.turn.model_dump_json()
+    assert any(isinstance(e, CoordinationOut) and "预读" in e.message for e in events)
+    assert "tool_choice" not in body
+    editor = next(
+        t["function"] for t in body["tools"] if t["function"]["name"] == "edit_file"
+    )
+    assert "start_line" in editor["parameters"]["required"]
+    if mode == "auto":
+        assert len(probe.agents) == 2
+        for child in probe.agents:
+            assert ("x = 1" in str(child)) != ("y = 2" in str(child))
+        assert all(not w.tool_count for w in ctx.turn.coordination.workers)
+    else:
+        assert not probe.agents
+
+
+async def test_primary_can_edit_only_the_verified_version(project):
+    probe, ctx, _, _ = await exercise(project, edit=True)
+    assert (project / "a.py").read_bytes() == b"x = 3\n"
+    assert (project / "a.py").resolve() not in ctx.read_spans
+    assert len(tool_results(probe.lead[1])) == 3
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"enabled": False},
+        {"mode": "off"},
+        {"url": "https://example.org/v1"},
+        {"text": "审查 a.py 和 b.py"},
+        {"text": "请修改 a.py"},
+        {"text": "请使用多智能体修改 a.py 和 b.py"},
+        {"text": "请先等我确认再修改 a.py 和 b.py"},
+        {"text": "请修改 a.py b.py c.py d.py e.py f.py g.py"},
+    ],
+)
+async def test_unrelated_or_disabled_requests_keep_normal_tools(project, options):
+    probe, ctx, _, _ = await exercise(project, **options)
+    assert not tool_results(probe.lead[0])
+    assert not ctx.read_spans
+
+
+@pytest.mark.parametrize("restriction", ["strict", "read_only", "no_read", "no_edit"])
+async def test_respects_primary_permissions(project, restriction):
+    ctx = ToolContext(project)
+    if restriction == "strict":
+        ctx.permission = PermissionEngine(project, mode="strict")
+    elif restriction == "read_only":
+        ctx.allow_read_only = True
+    elif restriction == "no_read":
+        ctx.allowed_tools = frozenset({"edit_file"})
+    else:
+        ctx.allowed_tools = frozenset({"read_file"})
+    probe, ctx, _, _ = await exercise(project, context=ctx)
+    assert not tool_results(probe.lead[0])
+    assert not ctx.read_spans
+    assert "x = 1" not in str(probe.lead)
+
+
+@pytest.mark.parametrize(
+    "data", [b"api_key='secret-for-test'\n", b"line\n" * 61, b"z" * 1300]
+)
+async def test_filtered_or_partial_read_does_not_grant_a_line_edit(project, data):
+    (project / "a.py").write_bytes(data)
+    probe, ctx, _, _ = await exercise(project, mode="auto")
+    assert all("secret-for-test" not in str(b) for b in [probe.lead, probe.agents])
+    assert len(tool_results(probe.lead[0])) == 1
+    assert set(ctx.read_spans) == {(project / "b.py").resolve()}
+
+
+async def test_compaction_drops_preloaded_text_and_preloaded_edit_scope(project):
+    from mewcode.providers.base import Message
+
+    class Compact:
+        async def before_request(self, conv, provider):
+            return [Message("user", "任务已压缩")], []
+
+    probe, ctx, _, _ = await exercise(project, compactor=Compact(), edit=True)
+    assert "1│x = 1" not in str(probe.lead)
+    assert "主任务已用 read_file" not in str(probe.lead)
+    assert not ctx.read_spans
+    assert (project / "a.py").read_bytes() == b"x = 1\n"

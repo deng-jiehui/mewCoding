@@ -27,6 +27,7 @@ from mewcode.subagent.model import AgentRole
 from mewcode.subagent.runner import RunnerDeps, launch_role, run_once
 from mewcode.tools import ToolContext, ToolRegistry, ToolResult
 from mewcode.tools.diagnostics import failure_hint
+from mewcode.tools.file_tools import ReadFileTool
 from mewcode.turn import CoordinationReport, WorkerReport
 
 _READERS = {"read_file", "find_files", "search_code"}
@@ -225,6 +226,10 @@ class _Readers(ToolRegistry):
         result = await super().execute(ctx, name, arguments)
         if result.is_error or not result.content or result.content.startswith("无匹配"):
             return result
+        self.record(name, arguments, result)
+        return result
+
+    def record(self, name, arguments, result):
         path = (arguments.get("path") or "")[:240]
         lines = result.content.splitlines()
         complete = False
@@ -247,7 +252,6 @@ class _Readers(ToolRegistry):
                     "complete": complete and excerpt == "\n".join(lines),
                 }
             )
-        return result
 
     def verified(self, text: str) -> list[dict]:
         """只接收能回指本次工具实际读到的同文件、同行原文的观察。"""
@@ -293,7 +297,7 @@ class _Readers(ToolRegistry):
                     break
         return found
 
-    async def seed(self, ctx, paths: list[str]) -> int:
+    async def seed(self, ctx, paths: list[str], supplied=None) -> int:
         """显式分配的文件由现有只读工具取证，不能用直接文件读取绕过规则和钩子。"""
         if self.get("read_file") is None:
             return 0
@@ -301,6 +305,11 @@ class _Readers(ToolRegistry):
         for name in paths[:3]:
             path = Path(name)
             if path.is_absolute() or any(p.startswith(".") for p in path.parts):
+                continue
+            if supplied is not None and name in supplied:
+                if snippet := supplied[name]:
+                    self.paths.append(name)
+                    self.snippets.append(snippet)
                 continue
             await self.execute(ctx, "read_file", {"path": name, "limit": 60})
         return before - self.remaining
@@ -324,6 +333,7 @@ class Collaboration:
         self.repairing = False
         self.repaired = False
         self.tasks = ()
+        self.inputs: dict[str, dict | None] = {}
 
     def remaining_requests(self) -> int | None:
         """有限额的提供方公开剩余请求数。普通后端沿用主循环的轮次限制。"""
@@ -374,6 +384,46 @@ class Collaboration:
             and not self.ctx.allow_read_only
         )
 
+    @property
+    def complete_inputs(self) -> list[dict]:
+        return [item for item in self.inputs.values() if item and item["complete"]]
+
+    async def _read_inputs(self, tools: list[ToolSpec]) -> None:
+        """只预读用户明确点名的少量文件。主任务自己执行并经过全部权限检查。"""
+        paths = self.decision.tasks
+        ctx = self.ctx
+        if (
+            not self.options.local_action_choice
+            or getattr(self.provider, "local_actions", False) is not True
+            or self.options.mode == "off"
+            or self.work_mode != "edit"
+            or not self.decision.preload
+            or self.decision.explicit
+            or ctx.subagent_kind
+            or ctx.allow_read_only
+            or "read_file" not in self.names
+            or type(self.registry.get("read_file")) is not ReadFileTool
+            or not any(t.name in {"edit_file", "write_file"} for t in tools)
+            or not 2 <= len(paths) <= 6
+            or any(private(p) or len(p) > 240 for p in paths)
+        ):
+            return
+        reader = _Readers(self.registry, {"read_file"})
+        for path in paths:
+            previous = dict(ctx.read_spans)
+            args = {"path": path, "limit": 60}
+            result = await self.registry.execute(ctx, "read_file", args)
+            reader.snippets.clear()
+            if not result.is_error and result.content:
+                reader.record("read_file", args, result)
+            snippet = reader.snippets[0] if reader.snippets else None
+            self.inputs[path] = snippet
+            if not snippet or not snippet["complete"]:
+                # 未给主模型看过的范围不能授权整行修改，也不能从子任务复制凭证。
+                for key, span in list(ctx.read_spans.items()):
+                    if previous.get(key) is not span:
+                        ctx.read_spans.pop(key)
+
     async def plan(
         self,
         provider: Provider,
@@ -392,6 +442,7 @@ class Collaboration:
             and registry.is_read_only(t.name)
             and (ctx.allowed_tools is None or t.name in ctx.allowed_tools)
         }
+        await self._read_inputs(tools)
         if self.options.mode == "lead":
             # 保留主任务的进度、验证和学习，但不让规划器或手动工具委派。
             self.report.reason = "单智能体模式，禁用委派"
@@ -500,8 +551,11 @@ class Collaboration:
             paths = self._changed_paths()
         elif self.decision.preload:
             paths = [p for p in focus.split("、") if p in self.decision.tasks]
-        count = await readers.seed(handle.ctx, paths)
-        if readers.snippets:
+        count = await readers.seed(
+            handle.ctx, paths, None if role == "review" else self.inputs
+        )
+        seeded = bool(readers.snippets)
+        if seeded:
             # 已预读文件且只剩一轮时，再查工具就没有机会提交证据。
             if handle.max_iterations == 1:
                 handle.specs = []
@@ -542,7 +596,7 @@ class Collaboration:
             tokens=result.usage["input"] + result.usage["output"],
         )
         output = result.output[-1600:] if status == "completed" else ""
-        if count:
+        if count or seeded:
             findings = readers.verified(output)
             report.verified_findings = len(findings)
             # 结构化输出无效时，主任务仍然能使用工具片段。
@@ -584,7 +638,11 @@ class Collaboration:
                     "tool_evidence": [
                         {
                             **e,
-                            "excerpt": e["excerpt"][:excerpt_limit],
+                            "excerpt": (
+                                "见主任务本轮 read_file 结果"
+                                if role != "review" and e in self.complete_inputs
+                                else e["excerpt"][:excerpt_limit]
+                            ),
                             "complete": e.get("complete", False)
                             and len(e["excerpt"]) <= excerpt_limit,
                         }

@@ -115,6 +115,10 @@ class AgentLoop:
                     self._provider, self._reg, self._ctx, tools,
                     prefer_solo=bool(self._learning and self._learning.prefer_solo),
                 )
+                if inputs := self._team.complete_inputs:
+                    yield CoordinationOut(
+                        "主任务预读 · " + "、".join(item["path"] for item in inputs)
+                    )
                 if plan.block_delegation:
                     tools = [t for t in tools if t.name not in {"agent", "send_message"}]
                 if plan.mode == "parallel":
@@ -150,6 +154,8 @@ class AgentLoop:
         turn = self._ctx.turn
         owns_turn = turn is not None and not self._ctx.subagent_kind
         progress = TurnProgress()
+        if self._team and owns_turn and conv.messages and self._team.complete_inputs:
+            progress.attach_reads(conv.messages[-1], self._team.complete_inputs, self._ctx)
         unknown_streak = 0
         for n in range(1, self.max_iterations + 1):
             yield RoundStart(n)
