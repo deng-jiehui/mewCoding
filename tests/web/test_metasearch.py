@@ -118,3 +118,57 @@ def test_hour_not_confused_with_bullet_count_and_noon():
     assert validate_answer("下午1点半开放 [S1]。", evidence)
     assert not validate_answer("上午5点半停止入馆 [S1]。", evidence)
     assert validate_answer("以下是3点建议 [S1]。", evidence)
+
+
+def index_results():
+    return [
+        {
+            "url": "https://example.org/guide",
+            "title": "Winter Museum visitor services",
+            "content": "Winter Museum visitor services and events.",
+        },
+        {
+            "url": "https://example.org/admission",
+            "title": "Winter Museum tickets",
+            "content": "Tickets are available from the official box office until 17:00.",
+        },
+        *[
+            {
+                "url": f"https://tour-{j}.example.com/",
+                "title": "Winter Museum",
+                "content": f"Visitor services for the Winter Museum in district {j}",
+            }
+            for j in range(8)
+        ],
+    ]
+
+
+async def test_deep_search_keeps_another_high_ranked_page_after_diversifying():
+    results = index_results()
+    query = {"queries": ["Winter Museum visitor services"], "limit": 6}
+    fast = await _report(results, **query)
+    deep = await _report(results, depth="deep", **query)
+    assert [s.url for s in fast.sources[:5]] == [s.url for s in deep.sources[:5]]
+    assert deep.domains >= 4 and deep.calls == 1
+    assert deep.sources[-1].url == results[1]["url"]
+    assert deep.sources[-1].url not in {s.url for s in fast.sources}
+    assert [s.id for s in deep.sources] == [f"S{i}" for i in range(1, 7)]
+
+
+@pytest.mark.parametrize("change", ["irrelevant", "repeated", "news", "later", "multi"])
+async def test_second_page_cannot_force_its_way_past_quality_or_coverage(change):
+    results = index_results()
+    expected = results[1]["url"]
+    query = {"queries": ["Winter Museum visitor services"], "limit": 6}
+    if change == "irrelevant":
+        results[1]["title"] = "Winter season"
+    if change == "repeated":
+        results[1]["content"] = results[0]["content"]
+    if change == "news":
+        query["topic"] = "news"
+    if change == "later":
+        results.append(results.pop(1))
+    if change == "multi":
+        query["queries"].append("Winter Museum in district")
+    deep = await _report(results, **query, depth="deep")
+    assert expected not in {s.url for s in deep.sources}

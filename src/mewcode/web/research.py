@@ -539,6 +539,14 @@ class Research:
         scores: dict[str, float] = {}
         general_hits: set[tuple[int, str]] = set()
         supplemental: dict[tuple[int, str], float] = {}
+        # 单题深搜允许为通用索引排在前面的同站细节页保留一个尾部位置。
+        allow_detail = (
+            query.topic == "general"
+            and query.depth == "deep"
+            and len(query.queries) == 1
+            and query.limit >= 5
+        )
+        details: set[str] = set()
         today = datetime.now(UTC).date()
         keywords = [terms(q) for q in entities]
         topics = [subject_words(q) for q in entities]
@@ -604,7 +612,15 @@ class Research:
                 # 互惠排名融合。同一引擎同一查询只投一票，相关度、发布时间作为额外信号。
                 # 标题堆词不应盖过上游靠前且有实际摘录支持的页面。
                 score = (1 + hit_rate) / (10 + rank)
-                title_overlap = len(words & terms(label)) / max(1, len(words))
+                title_matches = len(words & terms(label))
+                if (
+                    allow_detail
+                    and engine not in {"wikipedia", "github"}
+                    and rank <= 2
+                    and title_matches >= 2
+                ):
+                    details.add(url)
+                title_overlap = title_matches / max(1, len(words))
                 body_overlap = len(words & terms(excerpt)) / max(1, len(words))
                 score *= 1 + 0.35 * title_overlap + 0.4 * body_overlap
                 # 仅对明确寻找主页的用户优先展示名称匹配的站点入口。具体事实仍按内容排序。
@@ -694,7 +710,15 @@ class Research:
                 second = query.limit >= 2 * len(counts) and any(
                     counts[i] < 2 for i in item.matched
                 )
-                return (gain > 0, second, quality)
+                # 先保证独立来源。首页、操作说明等可能同站，但提供不同的具体证据。
+                detail = (
+                    url in details
+                    and len(report.sources) == query.limit - 1
+                    and len(hosts) >= 3
+                    and hosts.get(item.host) == 1
+                    and re.sub(r"\W", "", item.excerpt.lower())[:300] not in seen_text
+                )
+                return (gain > 0, second, detail, quality)
 
             key = max(records, key=priority)
             item = records.pop(key)
