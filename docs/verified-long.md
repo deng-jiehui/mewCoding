@@ -59,3 +59,46 @@ mewcode-verified-replay "$run/long-310" --data $data
 `--connect-retries 2` 允许对未建连的请求最多重试两次，默认不重试。每次都占用预算。响应中断、HTTP 错误和评分失败不会自动重新提交模型请求。远程和本机、不同重试设置或不同评测协议的结果必须分开比较。复判不会再次请求模型。
 
 若要在本地集成测试中复查相同的校准及补丁还原，设置 `MEW_TEST_LONG_DATA`、`MEW_TEST_LONG_IMAGE_39` 和 `MEW_TEST_LONG_IMAGE_310`，运行 `python -m pytest -q tests/test_verified_long.py`。每组重新建容器，耗时受 CPU、依赖和缓存影响。将 `--compare` 指向同套测试条件下的另一份模型归档可做离线对照。得到的是选定版本和任务的配对记录，不能外推到 500 题、其他模型或官方榜单。
+
+
+## 题面示例的独立复现
+
+三题的主指标始终是数据集指定的目标修复、旧行为保留和任务是否按时解决。首轮正式成绩出来后，增加了[题面示例复现](../src/mewcode/evaluation/horizon/issue_examples.py)。它只解释模型补丁做到了哪一步，不能用于调度、模型提示或改写主指标。两套检查恰好都是 14 项，题目间的分布不同。
+
+| 题目 | 正式目标数 | 事后示例数 | 示例要求 |
+| --- | ---: | ---: | --- |
+| Sphinx | 1 | 1 | 用原仓库的严格解析函数解析问题中报错的声明，序列化后完整保留原表达式 |
+| SymPy | 1 | 12 | 对每个输入检查专用累积分布函数、无未求值积分及与独立数值的绝对差小于 `1e-11`。Erlang 整数输入还需不含浮点常量 |
+| xarray | 12 | 1 | 执行问题里的索引设置和删除，检查数据变量长度、坐标集合与变量名的一致性和对象显示 |
+
+针对每个任务单独新建容器输入，在原测试模块末尾追加示例，仅读取新增测试的执行记录。输入检查使用原仓库、参考实现和每个归档中的 `model.patch`。测试补丁不参与本项。原测试代码、正式提交和主指标均不改写。缺失、超时、跳过、意外退出等会标记为不完整，命令退出码为 2。命令退出码 0 表示所有诊断可判读，需看具体通过数。
+
+SymPy 数值采用 Python 3.10 镜像内的 SciPy 1.11.4 独立计算。分布参数按原仓库密度函数换算。Dagum 对应 [Burr III](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.burr.html)，Fréchet 对应[逆 Weibull 分布](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.invweibull.html)。[均匀分布之和](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.irwinhall.html)在给定点用容斥公式，Kumaraswamy 在给定点用密度函数的直接积分。下列计算用于核对常量，复判无需额外安装 SciPy。
+
+```python
+from scipy import stats
+
+expected = [
+    stats.arcsine.cdf(1, scale=3),
+    stats.burr.cdf(3, 1 / 5, 1 / 3, scale=2),
+    stats.erlang.cdf(1, 1),
+    stats.invweibull.cdf(3, 4 / 3, loc=2),
+    stats.gamma.cdf(3, 0.1, scale=2),
+    stats.invgamma.cdf(3, 5 / 7, scale=2),
+    1 - (1 - (1 / 3) ** (1 / 123)) ** 5,
+    stats.laplace.cdf(5, loc=2, scale=3),
+    stats.logistic.cdf(2, loc=1, scale=0.1),
+    stats.nakagami.cdf(2, 7 / 3),
+    stats.t.cdf(2, 10),
+    (2**5 - 5) / 120,
+]
+```
+
+解压归档后，在有原镜像的机器上执行以下命令。`$data` 为上文已核验的公开仓库目录。
+
+```powershell
+$batches = Get-ChildItem -Directory .\results\api-swe-*-* | Select-Object -ExpandProperty FullName
+python -m mewcode.evaluation.horizon.issue_examples --data $data --output .\example-replay.json @batches
+```
+
+也可以将 `{"kind":"examples","label":"公开输入复现","archive":"public-issue-examples.json","batches":["批次目录名"]}` 放入 `study.json` 的 `trials` 列表，复判时会核对诊断记录、镜像与补丁摘要。该条目的批次集合须与原诊断文件一致。

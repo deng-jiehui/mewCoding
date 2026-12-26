@@ -8,7 +8,14 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import continuity, frames, replay_verified, report, research_trial
+from . import (
+    continuity,
+    frames,
+    issue_examples,
+    replay_verified,
+    report,
+    research_trial,
+)
 from .dashboard import Table, render
 from .freeze import evaluator_digest
 from .scoring import InfrastructureError
@@ -71,6 +78,30 @@ def _verified(label, note, pair):
         label,
         f"{before['model']}。{note} 以下为本次复判，使用本地镜像和原仓库测试。每题只计一次。",
         ("指定版本", "对照", "实验"),
+        rows,
+    )
+
+
+def _examples(label, note, result):
+    rows = []
+    for name, entry in result.items():
+        for batch, values in (
+            ("初始仓库", entry["base"]),
+            ("参考补丁", entry["reference"]),
+            *entry["batches"].items(),
+        ):
+            rows.append(
+                (
+                    name,
+                    batch,
+                    f"{values['passed']} / {values['total']}",
+                    "完整" if values["complete"] else "存在未判项",
+                )
+            )
+    return Table(
+        label,
+        "事后诊断，仅复现题面示例。不能代替仓库目标测试，不计入正式得分。" + note,
+        ("任务", "补丁来源", "通过 / 检查", "执行记录"),
         rows,
     )
 
@@ -153,7 +184,7 @@ def build(
         raise ValueError("不支持的报告版本或空清单")
     output.mkdir(exist_ok=False, parents=True)
     coding, checks, replays = {}, {}, []
-    baseline = {}
+    baseline, verified = {}, {}
     panels, tables, differences = [], [], []
 
     def archive(name):
@@ -191,9 +222,27 @@ def build(
             source = long_data if policy.startswith("swe-verified-long-") else data
             if not source:
                 raise ValueError("缺少公开仓库数据目录")
-            result = replay_verified.compare(first, second, source)
+            result = replay_verified.compare(first, second, source, cache=verified)
             ok = result["identical"]
             tables.append(_verified(label, note, result))
+        elif kind == "examples":
+            names = item["batches"]
+            if not long_data or not isinstance(names, list) or not names:
+                raise ValueError("诊断必须指定仓库数据及补丁批次")
+            record = json.loads(_child(root, item["archive"]).read_text("utf8"))
+            if record["schema"] != "public-issue-examples-1":
+                raise ValueError("诊断格式不符")
+            result = issue_examples.run(long_data, [_child(root, n) for n in names])
+            ok = result == record["examples"] and all(
+                trial["complete"]
+                for entry in result.values()
+                for trial in (
+                    entry["base"],
+                    entry["reference"],
+                    *entry["batches"].values(),
+                )
+            )
+            tables.append(_examples(label, note, result))
         elif kind == "continuity":
             result = continuity.replay(_child(root, item["archive"]))
             ok = all(group["identical"] for group in result.values())

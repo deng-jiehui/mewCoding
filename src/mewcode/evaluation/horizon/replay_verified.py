@@ -224,14 +224,24 @@ def replay(path: Path, data: Path):
     }
 
 
-def compare(first: Path, second: Path, data: Path):
+def compare(first: Path, second: Path, data: Path, *, cache=None):
     before = metadata(first.resolve(strict=True))
     after = metadata(second.resolve(strict=True))
     if any(
         before[k] != after[k] for k in (*_LOCKED, "endpoint_type", "connect_retries")
     ):
         raise ValueError("题目、模型、环境或运行参数不同")
-    a, b = replay(first, data), replay(second, data)
+
+    # 只在一次报告构建期间复用同一归档的结果，避免相邻版本共享的批次重复执行。
+    def checked(path):
+        if cache is None:
+            return replay(path, data)
+        key = (path, data)
+        if key not in cache:
+            cache[key] = replay(path, data)
+        return cache[key]
+
+    a, b = checked(first), checked(second)
     return {"identical": a["identical"] and b["identical"], "before": a, "after": b}
 
 
