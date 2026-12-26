@@ -357,3 +357,101 @@ async def test_new_plan_reassesses_before_edits_without_extra_planner_calls(
         assert "task.py" in probe.prompts[-1]
         assert '"focus": "deploy.py"' not in probe.prompts[-1]
         assert state.coordination.planner_tokens == 0
+
+
+class Guesser(Probe):
+    async def stream(self, messages, *, system=None, tools=None):
+        if system == "lead":
+            self.prompts.append(str(messages[-1].content))
+            yield TextDelta("汇总")
+        else:
+            self.worker_tools.append(str(messages[0].content))
+            yield TextDelta("编造的调查结论")
+        yield Done("stop", None)
+
+
+async def test_no_evidence_means_no_unverified_investigation_injection(tmp_path):
+    state, _, conv = await drive(tmp_path, probe := Guesser())
+    assert all(w.status == "no_evidence" for w in state.coordination.workers)
+    assert (
+        "编造的调查结论" not in probe.prompts[0] and "no_evidence" in probe.prompts[0]
+    )
+    assert "编造的调查结论" not in str(conv.messages)
+
+
+async def test_explicit_files_are_seeded_independently_and_raw_evidence_reaches_lead(
+    tmp_path,
+):
+    (tmp_path / "client.py").write_text(
+        "REQUEST_METHOD = 'GET'\napi_key='hidden-test-value'"
+    )
+    (tmp_path / "api.py").write_text("ACCEPTED_METHOD = 'POST'")
+    probe = Guesser()
+    state, _, conv = await drive(
+        tmp_path, probe, text="审查 client.py 和 api.py 是否一致"
+    )
+    reports = state.coordination.workers
+    assert [r.evidence for r in reports] == [["client.py"], ["api.py"]]
+    assert all(r.tool_count == 1 for r in reports)
+    assert all(
+        ("REQUEST_METHOD" in worker) != ("ACCEPTED_METHOD" in worker)
+        for worker in probe.worker_tools
+    )
+    assert (
+        "REQUEST_METHOD" in probe.prompts[0] and "ACCEPTED_METHOD" in probe.prompts[0]
+    )
+    assert "hidden-test-value" not in str(probe.worker_tools) + str(probe.prompts)
+    assert "REQUEST_METHOD" not in str(conv.messages) + state.model_dump_json()
+
+
+async def test_preload_is_subject_to_the_same_read_permission(tmp_path):
+    for name in ("client.py", "api.py"):
+        (tmp_path / name).write_text("private_code")
+    probe = Guesser()
+    ctx = ToolContext(tmp_path, permission=PermissionEngine(tmp_path, mode="strict"))
+    state, _, _ = await drive(tmp_path, probe, text="审查 client.py 和 api.py", ctx=ctx)
+    assert all(w.status == "no_evidence" for w in state.coordination.workers)
+    assert "private_code" not in str(probe.worker_tools) + str(probe.prompts)
+
+
+async def test_single_file_worker_cannot_assert_cross_file_conclusions_without_matching_quote(
+    tmp_path,
+):
+    (tmp_path / "client.py").write_text("CLIENT_MODE = 'A'")
+    (tmp_path / "api.py").write_text("API_MODE = 'B'")
+
+    class Claims(Probe):
+        async def stream(self, messages, *, system=None, tools=None):
+            if system == "lead":
+                self.prompts.append(str(messages[-1].content))
+                yield TextDelta("核实")
+            else:
+                path = "client.py" if "CLIENT_MODE" in str(messages[-1]) else "api.py"
+                yield TextDelta(
+                    json.dumps(
+                        {
+                            "findings": [
+                                {
+                                    "path": path,
+                                    "line": 1,
+                                    "quote": "API_MODE = 'B'",
+                                    "observation": "实际提供模式 B",
+                                },
+                                {
+                                    "path": path,
+                                    "line": 3,
+                                    "quote": "API_MODE = 'A'",
+                                    "observation": "猜测两个模块一致",
+                                },
+                            ]
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            yield Done("stop", None)
+
+    probe = Claims()
+    state, _, _ = await drive(tmp_path, probe, text="审查 client.py 和 api.py 是否一致")
+    assert "猜测两个模块一致" not in probe.prompts[0]
+    assert probe.prompts[0].count("实际提供模式 B") == 1
+    assert [w.verified_findings for w in state.coordination.workers] == [0, 1]

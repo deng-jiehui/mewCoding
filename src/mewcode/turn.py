@@ -56,6 +56,7 @@ class WorkerReport(BaseModel):
     status: str
     evidence: list[str] = Field(default_factory=list)
     tool_count: int = 0
+    verified_findings: int = 0
     tokens: int = 0
 
 
