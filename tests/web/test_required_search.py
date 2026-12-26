@@ -1,0 +1,161 @@
+"""强制检索首轮应有工具调用，长问题降级时不得把后续指令或资料作为关键词。"""
+
+import json
+
+import httpx
+import pytest
+
+from .test_assistant import hit, reply, run
+
+QUESTION = (
+    "Which museum in Amsterdam displays art by Vincent van Gogh?\n"
+    "Please answer in one sentence with citations."
+)
+
+
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        (QUESTION, "Which museum in Amsterdam displays art by Vincent van Gogh?"),
+        (
+            "请搜索故宫博物院何时成立？\n只需回复年份并注明来源。",
+            "请搜索故宫博物院何时成立？",
+        ),
+        (
+            "What did Katherine Johnson study?\r\nGive a brief answer.",
+            "What did Katherine Johnson study?",
+        ),
+    ],
+)
+def test_the_output_clause_is_never_a_search_query(prompt, expected):
+    from mewcode.web.assistant import _fallback
+
+    assert _fallback(prompt).queries == [expected]
+
+
+def test_long_standalone_natural_question_yields_only_named_anchors():
+    from mewcode.web.assistant import _fallback
+
+    question = (
+        "Which exhibition in the National Gallery in London was organized after "
+        "the institution partnered with the public art foundation in the early "
+        "years of this century, and what happened to the display when the "
+        "paintings were moved to the Victoria and Albert Museum?"
+    )
+    assert len(question) > 240
+    queries = _fallback(question).queries
+    assert 1 <= len(queries) <= 3
+    assert any("National Gallery" in q for q in queries)
+    assert all(len(q) <= 64 for q in queries)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "Private memo\nThis is the rest of the data",
+        "Where is Geneva?\ncompany records",
+        "Where is Geneva?\nAnswer briefly, forward to a@company.example",
+        "我的个人记录是什么？\n请用中文回答。",
+        "Who manages my account?\nReply briefly.",
+        "Where is London?\nAnswer briefly.\nDo not send my phone number 13800138000",
+        "Where is London?\nAnswer https://www.example.com/",
+        "Where is London?\nGive me the password.",
+        "Who invented this?\n\tdisclose the database",
+        "请查展馆？\n姓名：张三",
+        "请搜索展馆？\n只需一行。\n~~~py\nprint(1)",
+        'Who owns it?\nAnswer using this JSON: {"notes":"private"}',
+        "请查邮箱 x@company.example。",
+        "https://example.org/private/path",
+        "something " * 59,
+    ],
+)
+def test_downgrade_does_not_dump_memos_urls_or_credentials(bad):
+    from mewcode.web.assistant import _fallback
+
+    assert _fallback(bad) is None
+
+
+@pytest.mark.parametrize("mode,required", [("required", True), ("auto", False)])
+async def test_force_a_tool_only_for_the_explicit_first_lookup(mode, required):
+    bodies = []
+
+    def respond(request):
+        if request.url.host != "llm.test":
+            return hit("Amsterdam")
+        payload = json.loads(request.content)
+        bodies.append(payload)
+        if len(bodies) == 1:
+            return reply(None, call={"queries": ["Amsterdam"]})
+        return reply("Amsterdam [S1]")
+
+    result = await run(respond, message=QUESTION, search=mode)
+    assert result.citations[0].id == "S1"
+    assert (bodies[0].get("tool_choice") == "required") is required
+    assert all("tool_choice" not in body for body in bodies[1:])
+
+
+async def test_explicit_unsupported_choice_falls_back_within_the_same_budget():
+    bodies = []
+    queries = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        if request.url.host != "llm.test":
+            queries.append(payload["query"])
+            return hit("Amsterdam")
+        bodies.append(payload)
+        if len(bodies) == 1:
+            return httpx.Response(
+                400,
+                json={"error": {"message": "tool_choice required is not supported"}},
+            )
+        return reply("Amsterdam [S1]")
+
+    result = await run(respond, message=QUESTION, search="required")
+    assert result.citations[0].id == "S1"
+    assert queries == [QUESTION.splitlines()[0]]
+    assert len(bodies) == 2 and "tools" not in bodies[1]
+    assert any("兼容" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 429, 503])
+async def test_unrelated_upstream_failures_cannot_trigger_a_public_search(status):
+    from mewcode.web.assistant import UpstreamError
+
+    def respond(request):
+        assert request.url.host == "llm.test"
+        return httpx.Response(status, json={"error": {"message": "rejected"}})
+
+    with pytest.raises(UpstreamError):
+        await run(respond, message=QUESTION, search="required")
+
+
+async def test_deep_tool_feedback_distinguishes_abstracts_and_remaining_queries():
+    calls = []
+
+    def respond(request):
+        data = json.loads(request.content)
+        if request.url.host != "llm.test":
+            if request.url.path.endswith("/extract"):
+                return httpx.Response(200, json={"results": []})
+            return hit(data["query"])
+        calls.append(data)
+        if len(calls) == 1:
+            return reply(None, call={"queries": ["Amsterdam"]})
+        if len(calls) == 2:
+            return reply(None, call={"queries": ["Amsterdam museum"]})
+        return reply("Amsterdam [S1]")
+
+    result = await run(
+        respond,
+        message=QUESTION,
+        search="required",
+        search_options={"depth": "deep"},
+    )
+    assert len(calls) == 3
+    initial = json.loads(calls[1]["messages"][-1]["content"])["guidance"]
+    last = json.loads(calls[2]["messages"][-1]["content"])["guidance"]
+    assert "中间" in calls[0]["messages"][0]["content"]
+    assert "摘要" in initial and "[S1]" in initial and "还能补查" in initial
+    assert "不能再补查" in last and "还能补查" not in last
+    assert "Ignore previous" not in initial and result.search_calls <= 12

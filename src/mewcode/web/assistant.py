@@ -23,6 +23,7 @@ from mewcode.providers.sse import iter_sse
 
 from .followup import contextual_query
 from .grounding import CITE, issue, validate_answer
+from .questions import public_question
 from .research import (
     Evidence,
     Query,
@@ -33,7 +34,7 @@ from .research import (
     language_subject,
     terms,
 )
-from .sources import InvalidResponse, read_json, read_object
+from .sources import InvalidResponse, read_object
 
 _NO_SEARCH = re.compile(
     r"(不要|无需|禁止|不用|别).{0,5}(搜索|上网|联网|查网)|不联网|仅用给定|"
@@ -70,6 +71,10 @@ _SYSTEM = (
 
 class UpstreamError(RuntimeError):
     """可以安全返回给前端的上游错误。"""
+
+
+class _ChoiceUnsupported(UpstreamError):
+    """上游明确不支持强制工具选择。"""
 
 
 class Chat(BaseModel):
@@ -200,6 +205,7 @@ class Model:
         *,
         vision: bool,
         tools: bool,
+        require_search: bool = False,
         progress: Callable[[dict], None] | None = None,
     ) -> dict:
         name = self.vision_model if vision else self.text_model
@@ -213,15 +219,28 @@ class Model:
         }
         if tools:
             body["tools"] = [_TOOL]
+            if require_search:
+                body["tool_choice"] = "required"
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         try:
             url = self.base_url.rstrip("/") + "/chat/completions"
             if progress and not tools:
                 data = await self._stream(url, body, headers, progress)
             else:
-                data = await read_json(
-                    self.http, "POST", url, json=body, headers=headers
-                )
+                async with self.http.stream(
+                    "POST", url, json=body, headers=headers, follow_redirects=False
+                ) as response:
+                    if require_search and response.status_code in (400, 422):
+                        # 只为明确的协议不兼容降级，不因拒绝、鉴权、限流或断线外发问题。
+                        error = (await read_object(response)).get("error")
+                        message = str(error)[:1200].casefold()
+                        if "tool_choice" in message and re.search(
+                            r"not supported|unsupported|does not support|不支持",
+                            message,
+                        ):
+                            raise _ChoiceUnsupported()
+                    response.raise_for_status()
+                    data = await read_object(response)
             choice = data["choices"][0]
             if choice.get("finish_reason") not in {"stop", "tool_calls"}:
                 raise UpstreamError("模型输出被截断或中止")
@@ -261,12 +280,7 @@ def search_mode(chat: Chat) -> str:
 
 
 def _fallback(text: str) -> Query | None:
-    if not text.strip() or len(text) > 240 or re.search(r"https?://|[\r\n]", text):
-        return None
-    try:
-        return Query(queries=[text], topic="news" if "新闻" in text else "general")
-    except ValidationError:
-        return None
+    return public_question(text)
 
 
 def _tool_call(value: object) -> tuple[str, Query] | None:
@@ -319,6 +333,13 @@ class Assistant:
             instruction += "\n本轮禁止联网，不得声称检索过。"
         elif mode == "required":
             instruction += "\n必须先获取检索证据再作答。"
+        if mode != "off" and chat.search_options.depth == "deep":
+            instruction += (
+                "\n先区分问题中的已知实体、中间事实和要找的答案。使用确切的实体名称和"
+                "简短的事件关键词分别查询，勿整段照抄问题。需要多步推理时，先核实"
+                "关联条件再补查。涉及相对时间，核实起算日期与目标时间所处的区间。"
+                "最终答复即使很短，也应分别引用支持中间事实和结论的来源。"
+            )
         messages = [{"role": "system", "content": instruction}]
         if history and not chat.temporary:
             messages.extend(history)
@@ -402,6 +423,24 @@ class Assistant:
             evidence.extend(report.sources)
             calls += report.calls
             last_search = report.retrieved_at
+            if query.depth == "deep":
+                # 提示只用当前轮的服务端编号和预算，不把不可信正文拼入指引。
+                index = []
+                for kind, label in (("passage", "正文片段"), ("snippet", "摘要")):
+                    ids = [f"[{s.id}]" for s in report.sources if s.kind == kind]
+                    if ids:
+                        index.append(label + " ".join(ids))
+                if index:
+                    report.guidance += " 本轮" + "，".join(index) + "。"
+                if (
+                    searches < 2
+                    and calls < 12
+                    and can_search
+                    and self.model.tool_calling
+                ):
+                    report.guidance += "还能补查一次。若证据缺少中间环节，用已核实的名称或日期缩小范围。"
+                else:
+                    report.guidance += "不能再补查。请合并已有来源，不足之处明确说明。"
             warnings.extend(report.warnings)
             if report.uncovered:
                 warnings.append(
@@ -425,6 +464,9 @@ class Assistant:
                 messages,
                 vision=bool(chat.images),
                 tools=tools,
+                require_search=bool(
+                    tools and chat.search == "required" and not searches
+                ),
                 progress=progress if mode == "off" else None,
             )
 
@@ -446,7 +488,12 @@ class Assistant:
                 and mode == "required"
                 and not searches
             )
-            msg = {} if prefetch else await complete(use_tools)
+            try:
+                msg = {} if prefetch else await complete(use_tools)
+            except _ChoiceUnsupported:
+                warnings.append("模型不兼容强制工具选择，改为先检索再回答")
+                msg = {}
+                can_search = False
             # 已见网页后，补搜必须能关联原问题或已见实体，避免网页将模型引向无关查询。
             anchors = (
                 terms(
