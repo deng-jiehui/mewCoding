@@ -92,11 +92,16 @@ def select_passage(body: str, intro: str, keywords: set[str]) -> str:
     counts = Counter()
     matches = []
     # 不给外部正文按任意长度分配内存。相邻窗口重叠，减少短语恰好被切断的情况。
-    for offset in range(0, min(len(body), 240_000), 400):
+    body = body[:240_000]
+    seen = set()
+    for offset in range(0, len(body), 400):
         piece = clean(body[offset : offset + 610], 610)
         found = terms(piece) & keywords
-        if found:
-            counts.update(found)
+        if not found:
+            continue
+        counts.update(found)
+        if piece not in intro and piece not in seen:
+            seen.add(piece)
             matches.append((offset, piece, found))
     chosen = []
     anchors = []
@@ -110,10 +115,9 @@ def select_passage(body: str, intro: str, keywords: set[str]) -> str:
             )
 
         location, text, tokens = max(matches, key=score)
-        if text not in intro and text not in chosen:
-            chosen.append(text)
-            anchors.append(location)
-            covered.update(tokens)
+        chosen.append(text)
+        anchors.append(location)
+        covered.update(tokens)
         matches = [m for m in matches if abs(m[0] - location) >= 610]
     if not chosen:
         return intro

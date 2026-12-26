@@ -166,7 +166,7 @@ Invoke-RestMethod "$base/v1/chat" -Method Post -Headers $headers -ContentType "a
 | `MEW_WEB_BRAVE_KEY` | [Brave Web Search](https://api-dashboard.search.brave.com/documentation/services/web-search) 与扩展摘要 |
 | `MEW_WEB_DEEPSEEK_SEARCH_KEY` | [DeepSeek Search](https://api-docs.deepseek.com/guides/search/)，单个查询按 128 字符截断 |
 | `MEW_WEB_SEARXNG_URL` | 由管理员配置的 [SearXNG](https://docs.searxng.org/dev/search_api.html) 根地址，需开放 JSON 格式 |
-| `MEW_WEB_PUBLIC_SEARCH=true` | 免密中英文百科与项目库。百科可取[正文导语](https://www.mediawiki.org/wiki/Extension:TextExtracts)，GitHub 用于代码或项目查询。这两项覆盖有限，不能代替通用网页索引 |
+| `MEW_WEB_PUBLIC_SEARCH=true` | 免密中英文百科与项目库。百科可用 [TextExtracts](https://www.mediawiki.org/wiki/Extension%3ATextExtracts) 取导语与正文，GitHub 用于代码或项目查询。这两项覆盖有限，不能代替通用网页索引 |
 
 默认不启用外部搜索。聊天可选 `auto`、`required`、`off`。时效性、明确查证等会要求检索，常规写作、普通看图、明确禁止联网或检测到敏感信号时限制外查。其余问题可由支持工具的模型选择检索。查询过滤无法识别所有秘密，不应提交个人凭证。显式的 `search_options` 优先于模型参数。
 
@@ -174,16 +174,19 @@ Invoke-RestMethod "$base/v1/chat" -Method Post -Headers $headers -ContentType "a
 
 工具反馈的 `attempts` 显示各引擎的检索词摘要、状态和命中数。聚合源未响应的上游数量在 `unavailable` 中，有结果但覆盖不全时为 `partial`，没有结果且有上游故障时标为 `error`。`sources` 保留编号、摘录、域名、URL、来源引擎、查询编号、可用的发布日期和 `snippet/passage` 类型。当不同站点在相同表述里给出不同数值时，`disagreements` 标记可能存在的口径差异和各自来源。`uncovered`、`warnings` 与 `guidance` 帮助模型判断是否补查。针对中英文单项目开发语言问题，首次查询已包含该项目时会优先检索精确名称。GitHub 摘录须对应同名仓库，且主要语言与结论一致。其他材料检查标题或摘录中的实现关系。这个规则可能遗漏别名和同名项目，需要查看具体仓库归属。回答检查本轮引用编号、常见技术实体、日期、时刻、部分带单位的数字、百分比及版本号。常见事件与年份在同一短分句中能一一对应时，还会检查是否混淆始建、完工、发布或生效时间。单句只有一个相关时间或版本时，会区分停止入馆和闭馆、文档版本和功能引入版本。失败后给模型一次纠正机会，仍失败则返回证据不足的说明。校验无法确认每句的语义蕴含、来源独立性或事实真伪，重要结论应点开原始资料复核。
 
+百科深度检索先批量取同语言导语。查询涉及词条名之外的细节且导语覆盖不足时，在同一轮剩余额度中最多再串行读取两个相关词条。按子问题分配机会，优先完整的长名称。只向原语种百科 API 发送词条名。在本地对正文前 24 万字符按重叠窗口排序，保留导语和最多两段相关内容，总计不超过 1,600 字符。正文覆盖的查询词比原摘要少时保留原摘要，来源类型仍标记为 `snippet`。相关性依据词面估算，不能保证段落含有答案。
+
 ## 验证实际接入的服务
 
 不依赖公网的连续追问、交叉引用和租户隔离评测见[多轮网页检索](long-horizon-evaluation.md#多轮网页检索)。
 
-使用独立的测试账号。检查只发送内置公开问题和程序生成的图片，问答均为临时请求。搜索和模型调用仍可能计费。默认只检查健康、能力和一次检索。`--sites` 追加 8 条中英文检索，检查预设官网在不限制域名时的排名。`--questions` 追加 3 道公开题，`--vision` 追加 1 次蓝色图片识别。`--charts` 追加 3 个临时请求，分别检查条件计数、柱状图读数和双图增量比较。各选项均可单独使用。
+使用独立的测试账号。检查只发送内置公开问题和程序生成的图片，问答均为临时请求。搜索和模型调用仍可能计费。默认只检查健康、能力和一次检索。`--sites` 追加 8 条中英文检索，检查预设官网在不限制域名时的排名。`--passages` 追加 8 道中英文百科词条检索，逐题检查预设地址、标题与事实词句，要求全部命中。`--questions` 追加 3 道公开题，`--vision` 追加 1 次蓝色图片识别。`--charts` 追加 3 个临时请求，分别检查条件计数、柱状图读数和双图增量比较。各选项均可单独使用。
 
 ```powershell
 $env:MEW_WEB_USER_TOKEN = $token
 .\.venv\Scripts\python.exe -m mewcode.web.verify --base $base
 .\.venv\Scripts\python.exe -m mewcode.web.verify --base $base --sites
+.\.venv\Scripts\python.exe -m mewcode.web.verify --base $base --passages
 .\.venv\Scripts\python.exe -m mewcode.web.verify --base $base --questions --vision --charts
 ```
 

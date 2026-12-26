@@ -200,3 +200,18 @@ async def test_adequate_intro_and_unrelated_candidates_do_not_cost_more_calls():
             Query(queries=["Foxtrot opening season"], depth="deep")
         )
         assert result.calls == 2 and "1909" in result.sources[0].excerpt
+
+
+def test_passage_limit_includes_end_of_last_window():
+    from mewcode.web.passages import select_passage
+
+    body = "x " * 120_000 + "late detail after the limit"
+    assert select_passage(body, "start", {"detail"}) == "start"
+
+
+def test_repeated_boilerplate_does_not_replace_unique_evidence():
+    from mewcode.web.passages import select_passage
+
+    body = "Menu venue tickets " * 6600 + "Venue tickets close on the solstice."
+    passage = select_passage(body, "Venue.", {"tickets", "venue", "solstice"})
+    assert "close on the solstice" in passage and len(passage) <= 1600
