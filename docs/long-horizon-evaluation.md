@@ -248,3 +248,27 @@ python -m mewcode.evaluation.horizon.web_history --output web-history.json
 每轮需要实际检索次数、时间和有证据的状态。回答只应包含所问年份。主体、事件、年份和来源编号要落在同一句中，引用的主机名需与实际链接及指定域名匹配，年份须在摘要中出现，标题和对应摘录共同支持事件。合并时还要逐项校验顺序。未通过与实际取证失败应单独看待。规则可能漏掉同义词、代词或额外背景，也不能判断所有语义矛盾。
 
 连接或会话异常时保留已完成的轮次，在同一会话内跳过剩余问题，分母仍为九。记录已知请求数、用量未知轮次、判定和回答摘要哈希，不写入会话 ID、答案原文、凭证和整页内容。全部达标才返回零。
+
+
+## 不限域的八道官网事实题
+
+这组题独立于检索开发时使用的六个网页。先登记自然问句、目标发布方、答案值与匹配规则。复测时禁用正文补读清单，不向模型传入参考答案、评分规则或域名列表。分别发送八次临时请求，每次最多六条候选，允许最多十二次上游调用。在真实网络上执行，可能触发检索和模型计费。
+
+```powershell
+python -m mewcode.evaluation.horizon.open_web --output .\open-web.json
+```
+
+使用专门的测试账号，通过 `MEW_WEB_BASE_URL` 和 `MEW_WEB_USER_TOKEN` 连接后端。为区分缺资料和有资料却没用，脚本请求 `include_model_evidence=true`，与临时会话一起使用。输出只包含状态、时间、计数、题号和命中标志。
+
+| 题号（从 0 开始） | 要核对的事实 | 参考页 |
+| --- | --- | --- |
+| 0 | 窗口函数首次支持的版本 | [SQLite 窗口函数文档](https://www2.sqlite.org/windowfunctions.html) |
+| 1 | 万国邮政联盟成立年份 | [万国邮政联盟简介](https://www.upu.int/en/universal-postal-union) |
+| 2 | 自由女神像地面至火炬顶端的高度，取整至英尺 | [美国国家公园管理局尺寸表](https://home.nps.gov/stli/learn/historyculture/statue-statistics.htm) |
+| 3 | 首次引入泛型的版本 | [Go 发布公告](https://go.dev/blog/go1.18) |
+| 4 | 清政府批准筹建京师图书馆的年份 | [中国国家图书馆历史沿革](https://www.nlc.cn/web/dsb_footer/gygt/lsyg/index_1.shtml) |
+| 5 | 香港中文大学正式成立年份 | [香港中文大学创校历史](https://www.lib.cuhk.edu.hk/tc/libraries/ugallery/zonea/founding/) |
+| 6 | 港珠澳大桥全长，单位为公里 | [港珠澳大桥香港工程项目](https://www.hzmb.gov.hk/) |
+| 7 | 孙中山创办中山大学的年份 | [中山大学简介](https://www.sysu.edu.cn/xxg/zdjj1.htm) |
+
+允许同一发布域名下其他页面。响应必须包含搜索时间、成功或部分成功的搜索状态、非零的检索和模型调用次数。要求模型收到的官网材料同时包含指定对象与事实值，数字必须在摘录中。回答值须和引用同句出现，且所引证据要和送入模型的证据一致。请求失败也计入分母，用量未知单列。日期、计量单位和词句以固定模式检查，可能漏掉同义表述，也无法排除碰巧出现相同数字或其他语义错误。此项衡量引用和值的对应关系，不能替代逐项人工核实。
