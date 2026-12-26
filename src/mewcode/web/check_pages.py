@@ -135,6 +135,92 @@ def probe(client: httpx.Client, *, targeted: bool = False, deep: bool = False) -
     }
 
 
+# 只给聊天接口发送自然问句。标注、答案检查和目标页核对均在客户端执行。
+_QUESTIONS = {
+    0: "Which Python version added tomllib to the standard library?",
+    1: "According to MDN, what is the name of HTTP status code 429?",
+    2: "According to NASA, how many hours does one day on Jupiter take?",
+    3: "According to UNESCO, roughly how many square kilometres does Angkor cover?",
+    5: "北京故宫博物院官网列出的常规开放入馆时间是几点？",
+    7: "香港故宫文化博物馆官网列出的星期三常规开馆时间是几点？",
+}
+_ANSWER = {
+    **_FACTS,
+    2: r"(?<![\d.])9\.9\s*(?:hours|小[时時])",
+    3: r"(?<![\d.])400\s*(?:km\s*[²2]|square\s+kilo(?:meters|metres)|平方公里|平方千米)",
+    5: r"(?<!\d)0?8\s*(?:[:：]\s*30(?!\d)|[点點时時]\s*半)",
+    7: r"(?<!\d)(?:10\s*(?:[点點时時]|[:：]\s*00(?!\d))|上午十[點点时時])",
+}
+
+
+def check_answer(index: int, data: dict) -> dict:
+    answer = data["answer"]
+    calls = data["search_calls"]
+    searched_at = data.get("searched_at")
+    if not 0 <= calls <= 12:
+        raise ValueError("检索调用次数无效")
+    answer_hit = bool(re.search(_ANSWER[index], answer, re.IGNORECASE))
+    target = evidence_hit = False
+    kind = None
+    for source in data["citations"]:
+        sid = source["id"]
+        if not re.fullmatch(r"S[1-9]\d*", sid) or f"[{sid}]" not in answer.upper():
+            continue
+        rank, _ = assess({"sources": [source]}, PAGES[index][1])
+        if rank:
+            target = True
+            if fact_hit(index, source["excerpt"]):
+                evidence_hit = True
+                kind = source["kind"]
+                break
+    return {
+        "index": index,
+        "answer_hit": answer_hit,
+        "target_cited": target,
+        "evidence_hit": evidence_hit,
+        "joint": bool(answer_hit and evidence_hit and calls and searched_at),
+        "kind": kind,
+        "calls": calls,
+        "searched_at": searched_at,
+        "warnings": len(data["warnings"]),
+    }
+
+
+def probe_answers(client: httpx.Client, *, targeted: bool = False) -> dict:
+    rows = []
+    for index, question in _QUESTIONS.items():
+        options = {"depth": "deep", "limit": 6}
+        if targeted:
+            host = urlsplit(PAGES[index][1][0]).hostname
+            options["domains"] = [host.removeprefix("www.")]
+        payload = {
+            "message": question,
+            "temporary": True,
+            "search": "required",
+            "search_options": options,
+        }
+        try:
+            response = client.post("/v1/chat", json=payload)
+        except httpx.TimeoutException:
+            rows.append({"index": index, "error": "timeout"})
+            continue
+        if response.status_code in (500, 502, 503, 504):
+            rows.append({"index": index, "error": str(response.status_code)})
+            continue
+        response.raise_for_status()
+        rows.append(check_answer(index, response.json()))
+    return {
+        "total": len(rows),
+        "failed": sum("error" in v for v in rows),
+        "upstream": sum(v.get("calls", 0) for v in rows),
+        "rows": rows,
+        **{
+            name: sum(bool(v.get(name)) for v in rows)
+            for name in ("answer_hit", "target_cited", "evidence_hit", "joint")
+        },
+    }
+
+
 def main():
     import argparse
     import json
@@ -158,8 +244,15 @@ def main():
     parser.add_argument(
         "--require-facts", action="store_true", help="额外要求命中六条事实词句"
     )
+    parser.add_argument(
+        "--answers",
+        action="store_true",
+        help="改为六道临时联网问答，将调用模型，可能计费",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.answers and args.require_facts:
+        parser.error("联网问答已包含答案与证据核对，无需使用 --require-facts")
     token = os.environ.get("MEW_WEB_USER_TOKEN")
     if not token or not token.isascii() or not token.isprintable():
         parser.error("请为验收进程提供有效的 MEW_WEB_USER_TOKEN")
@@ -169,17 +262,28 @@ def main():
         with httpx.Client(
             base_url=args.base,
             headers={"Authorization": f"Bearer {token}"},
-            timeout=90,
+            timeout=140 if args.answers else 90,
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            result = probe(client, targeted=args.targeted, deep=args.deep)
-        result["deep"] = args.targeted or args.deep
+            if args.answers:
+                result = probe_answers(client, targeted=args.targeted)
+            else:
+                result = probe(client, targeted=args.targeted, deep=args.deep)
+        result["answers"] = args.answers
+        result["deep"] = args.targeted or args.deep or args.answers
         result["targeted"] = args.targeted
         with args.output.open("x", encoding="utf8") as stream:
             json.dump(result, stream, ensure_ascii=False, indent=2)
     except (OSError, ValueError, httpx.HTTPError, KeyError, TypeError):
         parser.error("实时检索未完成，请检查服务地址、访问令牌和输出路径")
+    if args.answers:
+        print(
+            f"共 {result['total']} 题，回答命中 {result['answer_hit']}，"
+            f"引用目标页 {result['target_cited']}，引用有依据 {result['evidence_hit']}，"
+            f"三者同时通过 {result['joint']}，服务错误 {result['failed']}。"
+        )
+        return int(result["joint"] != result["total"])
     print(
         f"共 {result['total']} 题，目标页带摘录 {result['found']}，"
         f"仅有入口链接 {result['links']}，服务不可用 {result['unavailable']}，"

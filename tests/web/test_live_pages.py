@@ -182,3 +182,74 @@ def test_deep_request_does_not_embed_fact_or_target_and_only_scores_matched_page
     assert result["facts"] == 1 and result["fact_total"] == 6
     assert result["passages"] == 8 and result["reading_calls"] == 16
     assert "Too Many Requests" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "text,url,passage,calls,joint",
+    [
+        ("9.9 hours [S1]", True, "Jupiter takes 9.9 hours", 1, True),
+        ("9.9小时 [S1]", True, "Jupiter takes 9.9 hours", 1, True),
+        ("9.9 hours [S1]", True, "Jupiter takes 9.9 hours", 0, False),
+        ("9.9 hours [S2]", True, "Jupiter takes 9.9 hours", 1, False),
+        ("9.9 hours [S1]", False, "Jupiter takes 9.9 hours", 1, False),
+        ("9.9 hours [S1]", True, "Jupiter radius", 1, False),
+        ("10 hours [S1]", True, "Jupiter takes 9.9 hours", 1, False),
+    ],
+)
+def test_live_answer_requires_retrieval_and_actual_cited_text(
+    text, url, passage, calls, joint
+):
+    from mewcode.web.check_pages import PAGES, check_answer
+
+    source = {
+        "url": PAGES[2][1][0] if url else "https://science.nasa.gov/earth/",
+        "host": "science.nasa.gov",
+        "id": "S1",
+        "excerpt": passage,
+        "kind": "passage",
+    }
+    result = check_answer(
+        2,
+        {
+            "answer": text,
+            "citations": [source],
+            "searched_at": "2026-01-02T03:04:05+00:00" if calls else None,
+            "search_calls": calls,
+            "warnings": [],
+        },
+    )
+    assert result["joint"] is joint
+    assert "excerpt" not in result and "answer" not in result
+
+
+def test_answer_probe_sends_only_six_temporary_public_questions():
+    from mewcode.web.check_pages import probe_answers
+
+    calls = []
+
+    def route(req):
+        assert req.url.path == "/v1/chat"
+        body = json.loads(req.content)
+        assert body["search"] == "required" and body["temporary"]
+        assert body["search_options"] == {"depth": "deep", "limit": 6}
+        assert "https://" not in body["message"]
+        calls.append(body)
+        if len(calls) == 3:
+            return httpx.Response(502)
+        return httpx.Response(
+            200,
+            json={
+                "answer": "查不到",
+                "search_calls": 1,
+                "citations": [],
+                "warnings": [],
+                "searched_at": "2026-01-02T03:04:05+00:00",
+            },
+        )
+
+    with httpx.Client(
+        transport=httpx.MockTransport(route), base_url="https://web.test"
+    ) as client:
+        result = probe_answers(client)
+    assert len(calls) == result["total"] == 6
+    assert result["failed"] == 1 and result["joint"] == 0 and result["upstream"] == 5
