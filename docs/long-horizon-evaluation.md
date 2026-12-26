@@ -109,9 +109,12 @@ mewcode-verified calibrate --data "$run/data" --image $image --output "$run/djan
 $env:MEW_TEST_SWE_DATA = Join-Path $run "data"
 python -m pytest -q tests/test_verified.py
 mewcode-verified run --data "$run/data" --config $cfg --max-calls 48 --task-calls 24 --timeout 2400 --context-window 24576 --worker-rounds 2 --image $image --output "$run/django"
+mewcode-verified-replay "$run/django" --data "$run/data"
 ```
 
 使用上面的 `PYTHONPATH` 切换方法可以分别运行两个版本。每个任务从独立目录开始，仅使用本机模型。工作区提供原始 Python、文本及配置文件，允许修改 `django/` 内的已有 Python 文件。模型看到原始问题和相关模块的原测试反馈，看不到参考修复、提示、测试补丁和评分清单。测试阶段在独立容器重建 Git 快照、叠加提交和数据集测试补丁。用 SQLite 运行对应模块，核对每个 `FAIL_TO_PASS` 和 `PASS_TO_PASS` 名称。未执行或跳过不算通过。额外记录进程退出码、是否正常交付、`model.patch` 和 `predictions.jsonl`。
+
+复判只需原归档、已校验数据和同一镜像，无需模型或网关密钥。对比两个批次时加 `--compare "$run/django-new"`。它会核对预算、任务版本、请求序号、测试环境和预测文件，按行校验原文并在内存重建补丁，再独立执行测试。`identical` 表示复判分数与归档相符，`resolved` 看修复和回归，`accepted` 还要求模型在预算内正常交付。缺题、不可用记录或混用评测条件会报错。
 
 本地 Python 3.12、SQLite 和所选测试模块与[官方 SWE-bench 全量评测流程](https://www.swebench.com/SWE-bench/guides/evaluation/)存在区别。这里的数字只能描述这两道题和本地环境，禁止合并进原创题的通过率。若在官方环境运行，可直接使用 `predictions.jsonl` 重新判分。
 
