@@ -42,6 +42,7 @@ mewcode-eval = "mewcode.evaluation.web:main"
 mewcode-horizon = "mewcode.evaluation.horizon.runner:main"
 mewcode-horizon-report = "mewcode.evaluation.horizon.report:main"
 mewcode-verified = "mewcode.evaluation.verified.driver:main"
+mewcode-verified-replay = "mewcode.evaluation.horizon.replay_verified:main"
 mewcode-regression = "mewcode.evaluation.regression:main"
 
 [tool.hatch.version]
