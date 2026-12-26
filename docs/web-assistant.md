@@ -193,3 +193,19 @@ $env:MEW_WEB_USER_TOKEN = $token
 ```
 
 退出码 0 表示所选样本满足预设条件。`--sites` 需要通用搜索源，要求每个预设域名均排在前三，同时报告首位命中和前六条内的平均倒数排名。公开问答题要求答案和正文实际引用的同一条证据都包含预期信息。未配置模型、检索无结果或模型拒答时按未通过处理。详细结果和限制见[验收记录](assistant-validation.md)。
+
+
+### 独立站点和三问组合
+
+如需区分通用索引与百科混合时的排名变化，在自己的服务上配置 `MEW_WEB_SEARXNG_URL`。分别关闭和开启 `MEW_WEB_PUBLIC_SEARCH`，重启后写入不同的输出文件。每集请求 `/v1/search` 16 次，共有 24 个检索词实例。上游可能计费。使用已有归档的 `--regrade` 不访问网络。
+
+```powershell
+$env:MEW_WEB_USER_TOKEN = $token
+.\.venv\Scripts\python.exe -m mewcode.evaluation.horizon.sites --base $base --split dev --output dev-sites.json
+.\.venv\Scripts\python.exe -m mewcode.evaluation.horizon.sites --base $base --split holdout --output held-sites.json
+.\.venv\Scripts\python.exe -m mewcode.evaluation.horizon.sites --regrade held-sites.json
+```
+
+调用方只发送查询和条数。归档记录返回域名与子问题的关系，不含正文、完整网址或凭证。线上两次检索可能收到不同候选，直接运行不构成同输入对照。查看[同一批响应的排名对照](long-horizon-results.md#目标站点与跨主题检索)时，单问和三问分别计分，组合的完整组要求三个目标同时出现。
+
+普通问题如果在聚合索引和百科命中同一个百科页面，只累加通用索引的权重。明确检索维基百科时保留专用源的信号。多问先选覆盖新问题的结果，条数足够时为各问题再选一条供交叉核对。没有证据的子问题仍会出现在 `uncovered` 中。
