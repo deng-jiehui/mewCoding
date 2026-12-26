@@ -45,8 +45,130 @@ def _free_names(source: str) -> set[str]:
     return used - defined
 
 
-def guard_method_tail(original: bytes, source: str, first: int, last: int) -> None:
-    """保护被整行替换截断的方法。只拒绝未改动的尾部产生新未绑定引用的情形。"""
+def _simple_classes(tree: ast.Module) -> dict[str, ast.ClassDef]:
+    """只在无继承和动态属性钩子的普通类上判断明显的接口丢失。"""
+    classes = {}
+    repeated, seen = set(), set()
+    for cls in tree.body:
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        if cls.name in seen:
+            repeated.add(cls.name)
+        seen.add(cls.name)
+        if cls.bases or cls.keywords or cls.decorator_list:
+            continue
+        names = {s.name for s in cls.body if isinstance(s, ast.FunctionDef)}
+        if names & {"__getattr__", "__getattribute__", "__setattr__", "__new__"}:
+            continue
+        classes[cls.name] = cls
+    return {key: cls for key, cls in classes.items() if key not in repeated}
+
+
+def _removed_callee(before, after, first: int, last: int) -> bool:
+    """只找被本次替换完整移除、在保留的兄弟方法中仍被直接调用的定义。"""
+    current = _simple_classes(after)
+    for name, cls in _simple_classes(before).items():
+        if name not in current:
+            continue
+        gone = {
+            s.name
+            for s in cls.body
+            if isinstance(s, ast.FunctionDef)
+            and s.end_lineno
+            and first <= s.lineno <= s.end_lineno <= last
+        }
+        if not gone:
+            continue
+        gone.difference_update(
+            n.attr
+            for n in ast.walk(current[name])
+            if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)
+        )
+        for item in current[name].body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                gone.discard(item.name)
+            else:
+                gone.difference_update(
+                    n.id for n in ast.walk(item) if isinstance(n, ast.Name)
+                )
+        for method in cls.body:
+            if (
+                not isinstance(method, ast.FunctionDef)
+                or not method.end_lineno
+                or not (method.end_lineno < first or method.lineno > last)
+            ):
+                continue
+            for node in ast.walk(method):
+                match node:
+                    case ast.Call(
+                        func=ast.Attribute(value=ast.Name(id="self"), attr=target)
+                    ) if target in gone:
+                        return True
+    return False
+
+
+def _uses_unset_option(before, after, first: int, last: int) -> bool:
+    """可选参数只在非空时写入，另一方法却直接测试同名属性是否为空。"""
+    changes = _conditional_members(after) - _conditional_members(before)
+    if not changes:
+        return False
+    current = _simple_classes(after)
+    for name, member in changes:
+        if name not in current:
+            continue
+        cls = current[name]
+        methods = [s for s in cls.body if isinstance(s, ast.FunctionDef)]
+        init = next(f for f in methods if f.name == "__init__")
+        if not (first <= init.lineno <= last):
+            continue
+        # 其他初始化路径、提前验证参数及动态属性访问均留给测试判断。
+        if any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and isinstance(n.func.value, ast.Name)
+            and n.func.value.id == "self"
+            for n in ast.walk(init)
+        ):
+            continue
+        if sum(isinstance(n, ast.Name) and n.id == member for n in ast.walk(init)) != 2:
+            continue
+        writes = [
+            node
+            for node in ast.walk(cls)
+            if isinstance(node, ast.Attribute)
+            and node.attr == member
+            and isinstance(node.ctx, ast.Store)
+        ]
+        if len(writes) != 1 or not first <= writes[0].lineno <= last:
+            continue
+        for method in methods:
+            if (
+                method is init
+                or method.decorator_list
+                or not first <= method.lineno <= last
+            ):
+                continue
+            if any(
+                isinstance(node, ast.Name)
+                and node.id in {"hasattr", "getattr", "setattr"}
+                for node in ast.walk(method)
+            ):
+                continue
+            for stmt in method.body:
+                match stmt:
+                    case ast.If(
+                        test=ast.Compare(
+                            left=ast.Attribute(value=ast.Name(id="self"), attr=field),
+                            ops=[ast.Is() | ast.IsNot()],
+                            comparators=[ast.Constant(value=None)],
+                        )
+                    ) if field == member and stmt.lineno <= last:
+                        return True
+    return False
+
+
+def guard_method_edit(original: bytes, source: str, first: int, last: int) -> None:
+    """本机可信修改任务中，保护被替换跨越的方法边界与原有调用方。"""
     if len(original) > _MAX_CHARS or len(source) > _MAX_CHARS:
         return
     try:
@@ -56,7 +178,7 @@ def guard_method_tail(original: bytes, source: str, first: int, last: int) -> No
         if re.search(r"[\v\f\x1c-\x1e\x85\u2028\u2029]", before + source):
             return
         old = before.splitlines()
-        if last >= len(old) or not any(
+        if not any(
             re.match(r"\s*(?:async\s+)?def\s+", row) for row in old[first - 1 : last]
         ):
             return
@@ -72,19 +194,20 @@ def guard_method_tail(original: bytes, source: str, first: int, last: int) -> No
                 and node.end_lineno
                 and first <= node.lineno <= last < node.end_lineno
             ]
-            if not tails:
-                return
-            missing = _free_names(source) - _free_names(before)
-            if not missing:
-                return
             shift = len(source.splitlines()) - len(old)
-            end = max(tails)
-            broken = any(
+            updated = ast.parse(source)
+            unset = "is not None" in source and _uses_unset_option(
+                tree, updated, first, last + shift
+            )
+            missing = _free_names(source) - _free_names(before)
+            removed = missing and _removed_callee(tree, updated, first, last)
+            end = max(tails, default=last)
+            broken = missing and any(
                 isinstance(node, ast.Name)
                 and isinstance(node.ctx, ast.Load)
                 and node.id in missing
                 and last < node.lineno - shift <= end
-                for node in ast.walk(ast.parse(source))
+                for node in ast.walk(updated)
             )
     except (
         SyntaxError,
@@ -95,6 +218,16 @@ def guard_method_tail(original: bytes, source: str, first: int, last: int) -> No
         SystemError,
     ):
         return
+    if unset:
+        raise ValueError(
+            "文件预检未写入。可选参数为 None 时属性没有初始化，另一个方法却直接读取它。"
+            "原文件未变。请检查无参调用，为省略参数的路径提供默认值或安全读取属性。"
+        )
+    if removed:
+        raise ValueError(
+            "文件预检未写入。替换删除了仍被其他方法调用的定义，同时引入未定义引用。"
+            "原文件未变。请缩小替换范围，保留调用方所需的方法并核对局部变量。"
+        )
     if broken:
         raise ValueError(
             "文件预检未写入。替换跨入了未完整覆盖的函数，保留的函数体出现新的未定义引用。"
@@ -155,24 +288,11 @@ def _optional_assignments(init: ast.FunctionDef) -> set[str]:
     return guarded - always
 
 
-def _conditional_members(source: str) -> set[tuple[str, str]]:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        tree = ast.parse(source)
+def _conditional_members(tree: ast.Module) -> set[tuple[str, str]]:
     result = set()
-    for cls in tree.body:
-        if (
-            not isinstance(cls, ast.ClassDef)
-            or cls.bases
-            or cls.keywords
-            or cls.decorator_list
-        ):
-            continue
+    for cls in _simple_classes(tree).values():
         methods = {f.name: f for f in cls.body if isinstance(f, ast.FunctionDef)}
-        if (
-            "__init__" not in methods
-            or {"__getattr__", "__getattribute__"} & methods.keys()
-        ):
+        if "__init__" not in methods:
             continue
         defined = set(methods)
         for stmt in cls.body:
@@ -191,9 +311,11 @@ def _optional_hint(text: str, before: bytes | None, inserted: str) -> str:
     edited = set(re.findall(r"\bself\.([a-zA-Z_]\w{0,63})\b", inserted))
     if not edited or (before and len(before) > _MAX_CHARS):
         return ""
-    members = _conditional_members(text)
-    if members and before:
-        members -= _conditional_members(before.decode("utf-8"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        members = _conditional_members(ast.parse(text))
+        if members and before:
+            members -= _conditional_members(ast.parse(before.decode("utf-8")))
     affected = sorted({f"self.{name}" for _, name in members if name in edited})
     if not affected:
         return ""

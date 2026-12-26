@@ -15,7 +15,7 @@ from mewcode.tools.definitions import (
     guard_python,
     visible_functions,
 )
-from mewcode.tools.diagnostics import feedback, guard_method_tail
+from mewcode.tools.diagnostics import feedback, guard_method_edit
 from mewcode.tools.registry import truncate
 from mewcode.tools.source_page import page
 from mewcode.tools.spans import ReadSpan, edit_exact, lf, newline
@@ -42,7 +42,7 @@ def _write_text(
     ):
         guard_python(content, original=before)
         if line_range:
-            guard_method_tail(before, content, *line_range)
+            guard_method_edit(before, content, *line_range)
     after = content.encode("utf-8")
     file.stream.seek(0)
     file.stream.write(after)
