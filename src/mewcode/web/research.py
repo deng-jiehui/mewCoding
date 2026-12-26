@@ -252,6 +252,24 @@ _GENERIC = {
 }
 
 
+_SUBJECT = r"([A-Za-z][A-Za-z0-9_+#.-]{0,70})"
+_LANGUAGE_QUESTION = re.compile(
+    rf"(?:(?:请|帮我)?(?:查询|搜索|核实|查查)?\s*{_SUBJECT}\s*(?:是|的)?(?:主要)?"
+    r"(?:(?:用|由|使用)?(?:什么|哪种|哪门)(?:编程|开发)?语言|(?:编程|开发)语言)"
+    rf"|(?:what|which)\s+(?:programming\s+)?language\s+(?:is|was|does)\s+{_SUBJECT}"
+    r"\s+(?:primarily\s+)?(?:written|implemented|use|developed)\b)",
+    re.IGNORECASE,
+)
+
+
+def language_subject(text: str) -> str:
+    """只识别单项目语言问题，不把用户消息中的其他内容拼入检索词。"""
+    if len(text) > 240 or private(text) or _SENSITIVE.search(text):
+        return ""
+    match = _LANGUAGE_QUESTION.match(text.strip())
+    return (match[1] or match[2]).rstrip(".") if match else ""
+
+
 def entity_query(text: str) -> str:
     """为项目库和百科提取实体，全文搜索仍用原问题。"""
     if re.search(r"[\u4e00-\u9fff]", text):

@@ -51,6 +51,12 @@ def supported(case: Case, data: dict) -> bool:
     if expected not in answer.casefold():
         return False
     for src in data.get("citations", []):
+        if case.topic == "code" and src.get("host") == "github.com":
+            parts = urlsplit(src.get("url", "")).path.strip("/").split("/")
+            if len(parts) < 2 or not re.fullmatch(
+                case.subject, parts[1], re.IGNORECASE
+            ):
+                continue
         text = f"{src['title']} {src['excerpt']}"
         if (
             f"[{src['id']}]" in answer.upper()

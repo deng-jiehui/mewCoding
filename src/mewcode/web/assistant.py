@@ -22,7 +22,15 @@ from mewcode.evolution.preferences import Preferences, private, scenario
 from mewcode.providers.sse import iter_sse
 
 from .grounding import CITE, issue, validate_answer
-from .research import Evidence, Query, Report, Research, SearchOptions, terms
+from .research import (
+    Evidence,
+    Query,
+    Report,
+    Research,
+    SearchOptions,
+    language_subject,
+    terms,
+)
 from .sources import InvalidResponse, read_json, read_object
 
 _NO_SEARCH = re.compile(
@@ -321,6 +329,7 @@ class Assistant:
         else:
             messages.append({"role": "user", "content": prompt})
 
+        project = language_subject(chat.message)
         evidence: list[Evidence] = []
         warnings: list[str] = []
         seen: set[str] = set()
@@ -349,6 +358,21 @@ class Assistant:
             query = query.model_copy(
                 update=chat.search_options.model_dump(exclude_unset=True)
             )
+            # 长查询在项目库常只命中依赖示例。首次明确查项目时，保留精确名称查询。
+            if (
+                project
+                and not searches
+                and query.topic != "news"
+                and any(project.casefold() in terms(q) for q in query.queries)
+            ):
+                others = [
+                    q for q in query.queries if q.casefold() != project.casefold()
+                ]
+                params = query.model_dump()
+                params["queries"] = [project, *others[:2]]
+                if "topic" not in chat.search_options.model_fields_set:
+                    params["topic"] = "code"
+                query = Query.model_validate(params)
             seen.update(q.casefold() for q in query.queries)
             searches += 1
             if progress:
@@ -361,6 +385,11 @@ class Assistant:
                 offset=len(evidence),
                 exclude=frozenset(s.url for s in evidence),
             )
+            if project:
+                report.guidance += (
+                    "核实项目实现语言时，优先查看同名仓库的主要语言或项目文档。"
+                    "使用该项目的第三方示例不构成证据。"
+                )
             evidence.extend(report.sources)
             calls += report.calls
             last_search = report.retrieved_at
@@ -484,7 +513,7 @@ class Assistant:
             return result(
                 "未找到足够的可核验证据，暂不能确认。可以缩小范围或更换关键词。"
             )
-        cited = validate_answer(text, evidence)
+        cited = validate_answer(text, evidence, project=project)
         if not cited:
             warnings.append("已请求模型修正引用")
             if progress:
@@ -493,7 +522,7 @@ class Assistant:
                 {
                     "role": "user",
                     "content": (
-                        f"上次未通过核对，原因是{issue(text, evidence)}。"
+                        f"上次未通过核对，原因是{issue(text, evidence, project=project)}。"
                         "根据前述检索结果重新作答。只写证据明确支持的内容，每个事实后写 [S编号]。只允许引用 "
                         + "、".join(s.id for s in evidence)
                         + "，不输出网址。"
@@ -504,7 +533,7 @@ class Assistant:
             text = (
                 repair.get("content") if isinstance(repair.get("content"), str) else ""
             )
-            cited = validate_answer(text, evidence)
+            cited = validate_answer(text, evidence, project=project)
         if not cited:
             warnings.append("引用校验未通过")
             return result(

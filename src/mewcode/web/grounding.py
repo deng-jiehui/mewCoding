@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
 from .research import Evidence, disagreements
 
@@ -161,7 +162,39 @@ def _entities(value: str) -> set[str]:
     }
 
 
-def issue(text: str, evidence: list[Evidence]) -> str:
+def _language_source(project: str, claim: str, sources: list[Evidence]) -> bool:
+    """同一份资料要同时对应被问到的项目和实现语言。依赖它的仓库不能作证。"""
+    name = project.casefold()
+    languages = {w.casefold() for w in _WORD.findall(claim)} & (
+        _LANGUAGES | {"go", "c", "dart", "elixir", "lua", "zig", "haskell"}
+    )
+    languages -= {name, "django", "flask", "fastapi"}
+    if not languages:
+        return True
+    for src in sources:
+        if src.host == "github.com":
+            parts = urlsplit(src.url).path.strip("/").split("/")
+            if len(parts) < 2 or parts[1].casefold().removesuffix(".git") != name:
+                continue
+            main = re.match(r"仓库主要语言\s+([^\s。]+)", src.excerpt)
+            if main and main[1].casefold() not in languages:
+                continue
+        elif name not in {
+            w.casefold() for w in _WORD.findall(src.title)
+        } and not re.search(
+            rf"(?<![\w.-]){re.escape(name)}\s*(?:是|用|由|采用|使用|is\b|was\b)",
+            src.excerpt,
+            re.IGNORECASE,
+        ):
+            # 对标题未点名的站点，要求摘录中能找到明确的实现关系。
+            continue
+        words = {w.casefold() for w in _WORD.findall(src.title + " " + src.excerpt)}
+        if languages <= words:
+            return True
+    return False
+
+
+def issue(text: str, evidence: list[Evidence], *, project: str = "") -> str:
     """只返回程序生成的原因，不把模型猜测的链接和引用内容重新注入。"""
     ids = ["S" + i for i in CITE.findall(text)]
     by_id = {item.id: item for item in evidence}
@@ -189,6 +222,8 @@ def issue(text: str, evidence: list[Evidence]) -> str:
             ):
                 return "有独立事实没有在同一句标注来源"
             continue
+        if project and not _language_source(project, claim, samples):
+            return "需引用被问到的项目及其主要语言，不能用下游项目的语言作证"
         source = " ".join(f"{s.title} {s.excerpt}" for s in samples)
         if _entities(claim) - {w.casefold() for w in _WORD.findall(source)}:
             return "所引资料中没有对应的实体或技术名称"
@@ -226,8 +261,10 @@ def issue(text: str, evidence: list[Evidence]) -> str:
     return ""
 
 
-def validate_answer(text: str, evidence: list[Evidence]) -> list[Evidence] | None:
-    if issue(text, evidence):
+def validate_answer(
+    text: str, evidence: list[Evidence], *, project: str = ""
+) -> list[Evidence] | None:
+    if issue(text, evidence, project=project):
         return None
     by_id = {item.id: item for item in evidence}
     return [by_id["S" + i] for i in dict.fromkeys(CITE.findall(text))]
