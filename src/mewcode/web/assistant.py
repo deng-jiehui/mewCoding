@@ -89,6 +89,10 @@ class _ChoiceTruncated(UpstreamError):
     """上游明确中止首轮的强制检索工具参数生成。"""
 
 
+class _AnswerTruncated(UpstreamError):
+    """强制选择工具时返回了不完整的纯文本，不能拿它构造任何查询。"""
+
+
 def _search_tool(fixed: frozenset[str]) -> dict:
     if not fixed:
         return _TOOL
@@ -299,6 +303,15 @@ class Model:
                     )
                 ):
                     raise _ChoiceTruncated()
+                if (
+                    draft.get("role") == "assistant"
+                    and not draft.get("refusal")
+                    and not draft.get("function_call")
+                    and (calls is None or calls == [])
+                    and isinstance(draft.get("content"), str)
+                    and draft["content"].strip()
+                ):
+                    raise _AnswerTruncated("模型输出被截断或中止")
             if choice.get("finish_reason") not in {"stop", "tool_calls"}:
                 raise UpstreamError("模型输出被截断或中止")
             msg = choice["message"]
@@ -669,6 +682,13 @@ class Assistant:
             )
             try:
                 msg = {} if prefetch else await complete(use_tools)
+            except _AnswerTruncated:
+                if not (searches == 1 and evidence and use_tools and needs_link):
+                    raise
+                # 仅允许对已有证据重新作答，不追加草稿，也不再开放外查工具。
+                warnings.append("补查输出截断，已丢弃草稿并仅用现有证据重新作答")
+                can_search = False
+                continue
             except (_ChoiceUnsupported, _ChoiceTruncated) as exc:
                 if searches:
                     warnings.append("补查工具不可用，改用本轮已取得的证据")

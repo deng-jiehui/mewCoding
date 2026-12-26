@@ -33,6 +33,14 @@ _QUESTION = re.compile(
 )
 
 
+_CONVERSION = re.compile(
+    r"(?<=[?？])\s*(?:(?:please\s+)?convert\s+"
+    r"(?:(?:this|the)\s+(?:number|answer|result|value|distance|time)|it|this)"
+    r"\s+(?:to|into)\s+[a-z]{1,24}(?: [a-z]{1,24}){0,2}"
+    r"|(?:请)?(?:将(?:该值|结果|答案|数值))?(?:换算|转换)(?:为|成)"
+    r"[\u4e00-\u9fffA-Za-z]{1,12})[。.!！]?\s*$",
+    re.IGNORECASE,
+)
 _ANSWER_SUFFIX = re.compile(
     r"[，,。；;？?!！]\s*(?=(?:请)?(?:只(?:需|要)?(?:答|报|说|写|列|输出|回复|回答)"
     r"|分(?:[一二两三四\d])(?:句|点|行)写|(?:未|若未|如果没).{0,18}就只(?:说|回复|答))"
@@ -56,17 +64,20 @@ def public_question(text: str) -> Query | None:
         if len(text) <= 240 and not re.search(r"[\r\n]", text):
             # 先校验整段，再去掉明确分隔的答复格式，防止截掉敏感标志后误发。
             query = Query(queries=[text], topic=topic)
-            question = _ANSWER_SUFFIX.split(text, maxsplit=1)[0]
+            question = _ANSWER_SUFFIX.split(_CONVERSION.sub("", text), maxsplit=1)[0]
             return Query(queries=[question], topic=topic) if question != text else query
         parts = text.strip().replace("\r\n", "\n").split("\n")
         question = parts[0].strip()
         if (
             len(parts) > 3
             or len(question) > 512
-            or not question.endswith(("?", "？"))
             or _SENSITIVE.search(" ".join(parts))
             or any(not _STYLE.match(p.strip()) for p in parts[1:] if p.strip())
         ):
+            return None
+        # 只丢弃紧随问号的简短换算要求，完整原文已通过敏感内容检查。
+        question = _CONVERSION.sub("", question)
+        if not question.endswith(("?", "？")):
             return None
         if len(question) <= 240:
             return Query(queries=[question], topic=topic)
