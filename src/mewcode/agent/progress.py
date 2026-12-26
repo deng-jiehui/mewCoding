@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from mewcode.providers.base import (
@@ -13,6 +13,7 @@ from mewcode.providers.base import (
     ReminderBlock,
     TextBlock,
     ToolResultBlock,
+    ToolSpec,
     ToolUseBlock,
 )
 from mewcode.tools.base import ToolContext
@@ -94,6 +95,47 @@ def requested_baseline(prompt: str, commands: tuple[str, ...]) -> bool:
             re.MULTILINE,
         )
     )
+
+
+def prioritize_check(
+    tools: list[ToolSpec], prompt: str, command: str
+) -> list[ToolSpec]:
+    """首次选择优先提供明确要求的检查。只调整本次展示，不执行命令或扩大权限。"""
+    if re.search(
+        r"检索|搜索|搜寻|查找|调查|排查|定位|查依赖|查调用|扫描|等我|确认后|"
+        r"跨模块|全仓|整个项目|find_files|search_code|"
+        r"\b(?:search|locate|find|grep|rg|investigate|scan|wait|confirm)\b",
+        prompt,
+        re.IGNORECASE,
+    ):
+        return tools
+    check = next((t for t in tools if t.name == "run_command"), None)
+    if not check:
+        return tools
+    schema = check.parameters
+    fields = schema.get("properties")
+    if not isinstance(fields, dict):
+        return tools
+    target = fields.get("command")
+    # 只收窄没有额外约束的普通字符串。自定义工具的枚举或其他约束保持原样。
+    if (
+        not isinstance(target, dict)
+        or target.get("type") != "string"
+        or target.keys() - {"type", "title", "description"}
+        or not isinstance(schema.get("required"), list)
+        or "command" not in schema["required"]
+    ):
+        return tools
+    fields = {**fields, "command": {**target, "enum": [command]}}
+    first = replace(check, parameters={**schema, "properties": fields})
+    return [
+        first,
+        *(
+            t
+            for t in tools
+            if t.name not in {"run_command", "search_code", "find_files"}
+        ),
+    ]
 
 
 def _inspection_only(arguments) -> bool:

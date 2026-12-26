@@ -151,3 +151,74 @@ async def test_baseline_keeps_model_in_charge(tmp_path, monkeypatch):
 async def test_no_suggestion_without_scope(tmp_path, monkeypatch, options):
     requests = await interact(tmp_path, monkeypatch, **options)
     assert all("改动前先核对" not in body for body in requests)
+
+
+def advertised(request):
+    return {
+        item["function"]["name"]: item["function"]
+        for item in json.loads(request)["tools"]
+    }
+
+
+async def test_first_choice_can_reproduce_a_named_check_without_duplicate_discovery(
+    tmp_path, monkeypatch
+):
+    first, second = await interact(tmp_path, monkeypatch)
+    initial = advertised(first)
+    assert next(iter(initial)) == "run_command"
+    assert not {"search_code", "find_files"} & initial.keys()
+    assert {"read_file", "edit_file"} <= initial.keys()
+    check = initial["run_command"]["parameters"]["properties"]
+    assert check["command"]["enum"] == ["pytest -q"]
+    assert check["timeout"]["maximum"] == 600
+    normal = advertised(second)
+    assert {"search_code", "find_files"} <= normal.keys()
+    assert "enum" not in normal["run_command"]["parameters"]["properties"]["command"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"prompt": "请运行 pytest -q。还需要搜索调用方。"},
+        {"prompt": "请运行 pytest -q。先用 search_code 查依赖。"},
+        {"prompt": "Please run pytest -q. Search for downstream users."},
+        {"prompt": "请运行 pytest -q。执行前等我确认。"},
+        {"prompt": "请运行 pytest -q。另需修改 missing.py。"},
+        {"rounds": 4},
+        {"trusted": False},
+        {"configured": False},
+        {"compact": True},
+        {"local": False},
+        {"allow": False},
+    ],
+)
+async def test_do_not_remove_search_or_focus_execution_outside_scope(
+    tmp_path, monkeypatch, options
+):
+    first = advertised((await interact(tmp_path, monkeypatch, **options))[0])
+    assert {"search_code", "find_files"} <= first.keys()
+    assert "enum" not in first["run_command"]["parameters"]["properties"]["command"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"command": False},
+        {"command": True},
+        {"command": {"type": "string", "enum": ["other"]}},
+        {"command": {"type": "string", "pattern": "^restricted$"}},
+        {"command": {"$ref": "other"}},
+        None,
+    ],
+)
+def test_custom_check_schema_is_never_overwritten(fields):
+    from mewcode.agent.progress import prioritize_check
+    from mewcode.providers.base import ToolSpec
+
+    spec = ToolSpec(
+        "run_command",
+        "第三方工具",
+        {"type": "object", "properties": fields, "required": ["command"]},
+    )
+    tools = [ToolSpec("find_files", "查找", {}), spec]
+    assert prioritize_check(tools, "请运行 pytest -q。", "pytest -q") is tools
