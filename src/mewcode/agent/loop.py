@@ -31,6 +31,7 @@ from mewcode.agent.progress import (
     TurnProgress,
     claims_change,
     claims_tests_passed,
+    requested_baseline,
     with_note,
 )
 from mewcode.conversation import Conversation
@@ -225,6 +226,12 @@ class AgentLoop:
         retried_short = False
         if self._team and owns_turn and conv.messages and self._team.complete_inputs:
             progress.attach_reads(conv.messages[-1], self._team.complete_inputs, self._ctx)
+            progress.offer_baseline = (
+                self._verification_trusted
+                and any(t.name == "run_command" for t in tools)
+                and (self._ctx.allowed_tools is None or "run_command" in self._ctx.allowed_tools)
+                and requested_baseline(self._team.prompt, self._verification_commands)
+            )
         unknown_streak = 0
         for n in range(1, self.max_iterations + 1):
             yield RoundStart(n)
