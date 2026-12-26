@@ -212,3 +212,30 @@ def test_report_command_exports_html_once(tmp_path):
     assert target.read_text("utf-8").startswith("<!doctype html>")
     with pytest.raises(SystemExit):
         main(args)
+
+
+def test_retention_tracks_previous_passes_only_within_the_same_project(tmp_path):
+    from mewcode.evaluation.horizon.dashboard import render
+
+    a, b = batch(tmp_path / "a"), batch(tmp_path / "b", passed=True)
+    result = compare(a, b)
+    stages = result["pairs"][0]["stages"]
+    checks = select("dev", ["inventory"])[0]
+    hidden = [case.name for case in checks.checks(1) if not case.public]
+    assert stages[0]["after"]["previous_passed"] == 0
+    assert sorted(stages[1]["before"]["regressed"]) == sorted(hidden)
+    assert not stages[2]["before"]["regressed"]
+    assert result["before"]["regressions"] == len(hidden)
+    assert result["after"]["retained"] == len(checks.checks(1)) + len(checks.checks(2))
+    assert result["after"]["retained"] == result["after"]["previous_passed"]
+    assert result["outcomes"] == {"wins": 1, "ties": 0, "losses": 0}
+    result["label"] = "证据 <对照>"
+    page = render([result])
+    assert "上轮通过" in page and "证据 &lt;对照&gt;" in page
+
+
+def test_unavailable_pair_has_no_retention_denominator(tmp_path):
+    result = compare(batch(tmp_path / "a", unavailable=True), batch(tmp_path / "b"))
+    assert result["after"]["previous_passed"] == 0
+    assert result["before"]["retained"] == 0
+    assert not sum(result["outcomes"].values())

@@ -108,9 +108,15 @@ def _stage(side, item):
     reason = escape(_STATUS.get(item["reason"], item["reason"]))
     result = "全过" if item["delivered"] else reason
     style = "ok" if item["delivered"] else "fail"
+    retained = ""
+    if item.get("previous_passed"):
+        retained = f'<span class="muted">上轮通过 {item["previous_passed"]} 项，保留 {item["retained"]} 项</span>'
+    if item.get("regressed"):
+        lost = escape("、".join(item["regressed"]))
+        retained += f'<span class="fail">本轮回退　{lost}</span>'
     return (
         f'<div>{side} <b class="{style}">{item["passed"]}/{item["total"]} · {result}</b>'
-        f'<span class="muted">隐藏 {item["hidden"]}/{item["hidden_total"]} · {item["requests"]} 次请求</span></div>'
+        f'<span class="muted">隐藏 {item["hidden"]}/{item["hidden_total"]} · {item["requests"]} 次请求</span>{retained}</div>'
     )
 
 
@@ -138,6 +144,8 @@ def _pair(pair, opened):
 def _panel(report, idx):
     conditions = report["conditions"]
     name = escape(conditions["model"])
+    if report.get("label"):
+        name = escape(report["label"]) + " · " + name
     a, b = report["before"], report["after"]
     split = "开发集" if conditions["split"] == "dev" else "保留集"
     missing = report["unavailable"]
@@ -159,7 +167,17 @@ def _panel(report, idx):
     def cell(header, field):
         return f'<tr><th scope="row">{header}</th><td>{a[field]:,}</td><td>{b[field]:,}</td></tr>'
 
-    costs = "".join(
+    costs = ""
+    if "retained" in a:
+        costs = (
+            '<tr><th scope="row">保留上轮通过项</th>'
+            + "".join(
+                f"<td>{side['retained']} / {side['previous_passed']}</td>"
+                for side in (a, b)
+            )
+            + "</tr>"
+        )
+    costs += "".join(
         cell(label, k)
         for label, k in (
             ("最终通过检查", "passed"),
@@ -174,6 +192,13 @@ def _panel(report, idx):
         )
     )
     pairs = "".join(_pair(pair, i == 0) for i, pair in enumerate(report["pairs"]))
+    outcomes = report.get("outcomes")
+    summary = ""
+    if outcomes:
+        summary = (
+            f"按项目比较，改善 {outcomes['wins']} 个，持平 {outcomes['ties']} 个，"
+            f"下降 {outcomes['losses']} 个。"
+        )
     variants = report["variants"]
     hashes = " → ".join(
         escape(v["group"] + " / " + v["runtime_sha256"][:12])
@@ -183,7 +208,7 @@ def _panel(report, idx):
     <div class="row"><h2>{name}</h2><div class="legend"><span class="key">对照组</span><span class="key">实验组</span></div></div>
     <div class="meta">{split}　{report["paired"]} 个配对项目　每轮 ≤ {int(conditions["stage_calls"])} 次请求　输出上限 {int(conditions["max_tokens"]):,} 令牌</div>
     {warning}<div class="grid">{cards}</div>
-    <div class="sheet"><h2>项目明细</h2><p class="muted">展开项目查看每轮累计验收。新增通过与退化按最后一份代码计算。</p>{pairs}</div>
+    <div class="sheet"><h2>项目明细</h2><p class="muted">{summary}展开项目查看每轮累计验收。新增通过与退化按最后一份代码计算。</p>{pairs}</div>
     <div class="sheet"><h2>执行与消耗</h2>
     <table><thead><tr><th>配对项目合计</th><th>对照组</th><th>实验组</th></tr></thead><tbody>{costs}</tbody></table></div>
     <small>组别与运行时代码摘要　<code>{hashes}</code></small>
@@ -194,7 +219,7 @@ def render(reports: list[dict]) -> str:
     if not reports:
         raise ValueError("无报告可展示")
     links = "".join(
-        f'<a href="#result-{i}">{escape(r["conditions"]["model"])}</a>'
+        f'<a href="#result-{i}">{escape(r.get("label") or r["conditions"]["model"])}</a>'
         for i, r in enumerate(reports, 1)
     )
     body = "".join(_panel(r, i) for i, r in enumerate(reports, 1))

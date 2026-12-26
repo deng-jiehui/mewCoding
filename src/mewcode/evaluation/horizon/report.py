@@ -119,7 +119,11 @@ def _summary(rows):
     final = [c for r in rows for c in r["stages"][-1]["checks"]]
     hidden = [c for c in final if not c["public"]]
     all_hidden = [c for s in stages for c in s["checks"] if not c["public"]]
+    transitions = [step for row in rows for step in _timeline(row["stages"])]
     return {
+        "previous_passed": sum(s["previous_passed"] for s in transitions),
+        "retained": sum(s["retained"] for s in transitions),
+        "regressions": sum(len(s["regressed"]) for s in transitions),
         "projects": len(rows),
         "accepted": sum(r["accepted"] for r in rows),
         "final_pass": sum(r["checks_passed"] for r in rows),
@@ -171,6 +175,20 @@ def _stage(stage):
     }
 
 
+def _timeline(stages):
+    """相邻轮次只追踪上轮通过项。下一项目必须清空旧的通过集合。"""
+    previous = set()
+    for stage in stages:
+        passed = {c["name"] for c in stage["checks"] if c["passed"]}
+        yield {
+            **_stage(stage),
+            "previous_passed": len(previous),
+            "retained": len(previous & passed),
+            "regressed": sorted(previous - passed),
+        }
+        previous = passed
+
+
 def compare(before: Batch, after: Batch):
     for name in _LOCKED:
         if before.manifest[name] != after.manifest[name]:
@@ -204,9 +222,11 @@ def compare(before: Batch, after: Batch):
                 "gained": sorted(last - first),
                 "lost": sorted(first - last),
                 "stages": [
-                    {"before": _stage(earlier), "after": _stage(later)}
+                    {"before": earlier, "after": later}
                     for earlier, later in zip(
-                        left["stages"], right["stages"], strict=True
+                        _timeline(left["stages"]),
+                        _timeline(right["stages"]),
+                        strict=True,
                     )
                 ],
                 "reasons": [
@@ -221,6 +241,10 @@ def compare(before: Batch, after: Batch):
             for label, batch in (("before", before), ("after", after))
         },
         "paired": len(pairs),
+        "outcomes": {
+            label: sum(pair["change"] == change for pair in pairs)
+            for label, change in (("wins", "win"), ("ties", "tie"), ("losses", "loss"))
+        },
         "unavailable": unavailable,
         "pairs": pairs,
         "attempts": {
