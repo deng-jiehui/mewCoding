@@ -11,9 +11,21 @@ _AFTER = re.compile(
     r"([。！？!?]|\.(?=\s|\[))[ \t]*((?:\[S\d+\][ \t]*)+)", re.IGNORECASE
 )
 _DATE = re.compile(r"(?<!\d)(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日)?(?!\d)")
+_TIME = re.compile(
+    r"(?<![.\d:])(?:(?P<period>凌晨|早上|上午|中午|下午|晚上)\s*)?"
+    r"(?P<hour>[01]?\d|2[0-3])"
+    r"(?:[:：](?P<minute>[0-5]\d)(?![:：]?\d)"
+    r"|[点时](?!间|长|速)(?P<cn_minute>半|[0-5]?\d分)?)"
+    r"(?:\s*(?P<ampm>am|pm)\b)?",
+    re.IGNORECASE,
+)
+_LAST_ENTRY = re.compile(
+    r"停止入[馆园场院]|最晚入[馆园场院]|last (?:entry|admission)", re.IGNORECASE
+)
 _NUMBER = re.compile(
     r"(?<!\d)(?:\d+(?:\.\d+)*%|\d+(?:\.\d+){2,}|(?:1\d|20)\d\d|"
-    r"\d+(?:\.\d+)?(?:万|亿|千|百|元|人|家|美元|公里|平方|摄氏度|°C|倍|条|个|次))"
+    r"\d+(?:\.\d+)?(?:万|亿|千|百|元|人|家|美元|公里|平方|摄氏度|°C|倍|条|个|次)|"
+    r"\d+\.\d+)"
     r"(?!\d)"
 )
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9_+#]*(?:[.-][A-Za-z0-9_+#]+)*")
@@ -78,11 +90,62 @@ def _events(text: str) -> dict[str, set[str]]:
     return records
 
 
+def _times(text: str) -> set[str]:
+    times = set()
+    for match in _TIME.finditer(text):
+        if not (
+            match["period"] or match["cn_minute"] or match["minute"]
+        ) and not re.match(
+            r"(?:[分整钟前后开关停入闭至到]|左右|[\W]|$)",
+            text[match.end() : match.end() + 2],
+        ):
+            # “3点建议”不是三点钟。
+            continue
+        hour = int(match["hour"])
+        minute = match["minute"] or match["cn_minute"] or "0"
+        period = (match["period"] or match["ampm"] or "").casefold()
+        if hour < 12 and period in {"中午", "下午", "晚上", "pm"}:
+            hour += 12
+        if hour == 12 and period in {"凌晨", "am"}:
+            hour = 0
+        minute = 30 if minute == "半" else int(minute.rstrip("分"))
+        times.add(f"{hour:02d}:{minute:02d}")
+    return times
+
+
+def _last_entry_times(text: str) -> set[str]:
+    """仅在单个分句内时间唯一时区分停止入场与闭馆。"""
+    times = set()
+    for part in re.split(r"[，,。；;（）()\n]|[.!?]\s+", text):
+        if len(part) <= 100 and _LAST_ENTRY.search(part):
+            found = _times(part)
+            if len(found) == 1:
+                times.update(found)
+    return times
+
+
+def _introduced(text: str) -> set[str]:
+    """文档所在版本不能用来证明 API 首次出现的版本。"""
+    versions = set()
+    for part in re.split(r"[，,。；;\n]|[.!?]\s+", text):
+        if len(part) > 140 or not re.search(
+            r"新增|加入|引入|首次支持|(?:added|introduced|new) in\b",
+            part,
+            re.IGNORECASE,
+        ):
+            continue
+        values = set(re.findall(r"(?<![\d.])\d+\.\d+(?:\.\d+)*", part))
+        if len(values) == 1:
+            versions.update(values)
+    return versions
+
+
 def _numbers(value: str) -> set[str]:
+    times = _times(value)
     value = re.sub(r"(?<=\d),(?=\d{3}\b)", "", value)
     value = re.sub(r"\s+", "", value).replace("％", "%")
     dates = {f"{y}-{int(m)}-{int(d)}" for y, m, d in _DATE.findall(value)}
-    return dates | set(_NUMBER.findall(value))
+    return times | dates | set(_NUMBER.findall(value))
 
 
 def _entities(value: str) -> set[str]:
@@ -129,7 +192,14 @@ def issue(text: str, evidence: list[Evidence]) -> str:
         source = " ".join(f"{s.title} {s.excerpt}" for s in samples)
         if _entities(claim) - {w.casefold() for w in _WORD.findall(source)}:
             return "所引资料中没有对应的实体或技术名称"
-        event_dates = _events("。".join(s.excerpt for s in samples))
+        excerpts = "。".join(s.excerpt for s in samples)
+        added = _introduced(excerpts)
+        if added and not _introduced(claim) <= added:
+            return "引用的页面版本与功能引入版本不同，请以正文中的引入版本为准"
+        admission = _last_entry_times(excerpts)
+        if admission and not _last_entry_times(claim) <= admission:
+            return "停止入场与闭馆的时间不同，请核对时间对应的事项"
+        event_dates = _events(excerpts)
         for event, years in _events(claim).items():
             if event in event_dates and not years <= event_dates[event]:
                 return "年份与原文中的事件不对应，请区分起始、完成、发布和生效日期"

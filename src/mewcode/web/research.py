@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from mewcode.evolution.preferences import private
 
-from .sources import Sources
+from .sources import Batch, Sources
 
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}")
 _TRACKING = re.compile(r"^(?:utm_.*|fbclid|gclid|msclkid|spm|mc_cid)$", re.IGNORECASE)
@@ -176,7 +176,8 @@ class Attempt(BaseModel):
     index: int
     query: str
     returned: int
-    status: Literal["ok", "empty", "error"]
+    status: Literal["ok", "empty", "partial", "error"]
+    unavailable: int = 0
 
 
 class Report(BaseModel):
@@ -214,6 +215,15 @@ def published(value: str) -> date | None:
 
 def terms(value: str) -> set[str]:
     words = set(re.findall(r"[a-z0-9][a-z0-9._+#-]*", value.casefold()))
+    # 保留完整的版本号和标识符，同时让 asyncio.TaskGroup 等限定名匹配独立检索词。
+    for word in tuple(words):
+        if word.isnumeric() or "." not in word:
+            continue
+        words.update(
+            part
+            for part in word.strip(".").split(".")
+            if len(part) >= 3 and part.isalpha() and part not in {"com", "net", "org"}
+        )
     for word in re.findall(r"[\u4e00-\u9fff]+", value):
         words.update(word[i : i + 2] for i in range(max(1, len(word) - 1)))
     return words - {"the", "of", "and", "for", "www", "https", "如何", "查询", "搜索"}
@@ -304,14 +314,21 @@ class Research:
                 entities[i] if engine in {"wikipedia", "github"} else query.queries[i]
             )
 
-        def record(engine, i, hits, warning):
+        def record(engine, i, batch, warning):
+            status = "error" if warning else "ok" if batch.hits else "empty"
+            if batch.unavailable:
+                status = "partial" if batch.hits else "error"
+                report.warnings.append(
+                    f"{engine} 查询{i + 1} 有 {batch.unavailable} 个上游未响应，覆盖可能不完整"
+                )
             report.attempts.append(
                 Attempt(
                     engine=engine,
                     index=i + 1,
                     query=lookup(engine, i)[:80],
-                    returned=len(hits),
-                    status="error" if warning else "ok" if hits else "empty",
+                    returned=len(batch.hits),
+                    unavailable=batch.unavailable,
+                    status=status,
                 )
             )
 
@@ -319,10 +336,10 @@ class Research:
             transient = False
             try:
                 async with asyncio.timeout(self.timeout), gate:
-                    hits = await self.sources.fetch(
+                    batch = await self.sources.fetch(
                         engine, lookup(engine, index), query
                     )
-                    return hits, "", False
+                    return batch, "", False
             except httpx.HTTPStatusError as error:
                 transient = error.response.status_code in {502, 503, 504}
                 reason = f"HTTP {error.response.status_code}"
@@ -335,15 +352,15 @@ class Research:
                 reason = "连接失败"
             except (TypeError, ValueError):
                 reason = "响应无效"
-            return [], f"{engine} 查询{index + 1} {reason}", transient
+            return Batch([]), f"{engine} 查询{index + 1} {reason}", transient
 
         batches = await asyncio.gather(*(run(*job) for job in jobs))
         # 只对免密或自建源的瞬时故障重试一次，不重放外部计费请求或限流响应。
         retry = []
-        for pos, ((engine, i), (hits, warning, transient)) in enumerate(
+        for pos, ((engine, i), (batch, warning, transient)) in enumerate(
             zip(jobs, batches)
         ):
-            record(engine, i, hits, warning)
+            record(engine, i, batch, warning)
             if transient and engine in {"github", "wikipedia", "searxng"}:
                 retry.append(pos)
         retry = retry[: search_budget - len(jobs)]
@@ -368,11 +385,11 @@ class Research:
             else set()
             for q, entity, tokens in zip(query.queries, entities, keywords)
         ]
-        for (engine, i), (hits, warning, _) in zip(jobs, batches):
+        for (engine, i), (batch, warning, _) in zip(jobs, batches):
             if warning:
                 report.warnings.append(warning)
             seen = set()
-            for rank, hit in enumerate(hits, 1):
+            for rank, hit in enumerate(batch.hits, 1):
                 target = canonical(hit.url)
                 if not target:
                     continue
@@ -403,11 +420,15 @@ class Research:
                     continue
                 hit_rate = len(overlap) / max(1, len(keywords[i]))
                 # 互惠排名融合。同一引擎同一查询只投一票，相关度、发布时间作为额外信号。
-                score = (1 + hit_rate) / (20 + rank)
+                # 标题堆词不应盖过上游靠前且有实际摘录支持的页面。
+                score = (1 + hit_rate) / (10 + rank)
                 title_overlap = len(keywords[i] & terms(title)) / max(
                     1, len(keywords[i])
                 )
-                score *= 1 + title_overlap
+                body_overlap = len(keywords[i] & terms(excerpt)) / max(
+                    1, len(keywords[i])
+                )
+                score *= 1 + 0.35 * title_overlap + 0.4 * body_overlap
                 if query.topic == "code" and engine == "github":
                     score *= 1.3
                     if title.rsplit("/", 1)[-1].casefold() == entities[i].casefold():

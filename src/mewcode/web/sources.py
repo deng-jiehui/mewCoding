@@ -55,6 +55,12 @@ class Hit:
 
 
 @dataclass(frozen=True)
+class Batch:
+    hits: list[Hit]
+    unavailable: int = 0
+
+
+@dataclass(frozen=True)
 class Sources:
     http: httpx.AsyncClient
     tavily: str = field(default="", repr=False)
@@ -131,7 +137,7 @@ class Sources:
                 names.append("github")
         return names
 
-    async def fetch(self, name: str, text: str, query: Query) -> list[Hit]:
+    async def fetch(self, name: str, text: str, query: Query) -> Batch:
         limit = min(10, query.limit + 3)
         headers = {"User-Agent": _AGENT, "Accept": "application/json"}
         if name == "brave":
@@ -219,6 +225,12 @@ class Sources:
             raise ValueError("未知检索服务")
         if not isinstance(items, list):
             raise InvalidResponse()
+        # 自建聚合源可能在结果可用时报告部分故障。仅返回数量，屏蔽内部诊断。
+        failures = data.get("unresponsive_engines") if name == "searxng" else None
+        unavailable = len(failures) if isinstance(failures, list) else 0
+        if name == "searxng":
+            # 同一页可能含几十个结果，应先按域名与相关性过滤，再应用用户的条数限制。
+            limit = 30
         hits = []
         for item in items[:limit]:
             if not isinstance(item, dict):
@@ -271,4 +283,4 @@ class Sources:
                     _text(item.get("url")), _text(item.get("title")), excerpt, published
                 )
             )
-        return hits
+        return Batch(hits, unavailable)
