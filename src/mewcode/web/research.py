@@ -588,6 +588,16 @@ class Research:
                 title_overlap = len(words & terms(label)) / max(1, len(words))
                 body_overlap = len(words & terms(excerpt)) / max(1, len(words))
                 score *= 1 + 0.35 * title_overlap + 0.4 * body_overlap
+                # 仅对明确寻找主页的用户优先展示名称匹配的站点入口。具体事实仍按内容排序。
+                if title_overlap and re.search(
+                    r"(?:官网|官方网站|官方主页|\bofficial (?:website|site|homepage))\s*$"
+                    r"|^official (?:website|site|homepage) of\s+",
+                    query.queries[i],
+                    re.IGNORECASE,
+                ):
+                    page = urlsplit(url)
+                    if page.path in {"", "/"} and not page.query:
+                        score *= 1.45
                 if query.topic == "code" and engine == "github":
                     score *= 1.3
                     if title.rsplit("/", 1)[-1].casefold() == entities[i].casefold():
