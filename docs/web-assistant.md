@@ -58,6 +58,18 @@ docker compose -f compose.web.yaml ps
 
 停止可用 `docker compose -f compose.web.yaml down`，保留数据卷。`MEW_WEB_PYTHON_IMAGE` 可指定已信任的 Python 3.12 slim 基础镜像。容器内的 `127.0.0.1` 指向容器本身，外部上游需使用可达的 HTTPS 地址。生产还需部署 TLS 网关、密钥管理、备份、监控与网络出口策略。示例数据库账号适合开发验证，生产使用单独的建表账号和受限的业务账号。
 
+### 同时启动通用网页检索
+
+没有现成检索服务时可选用[随附的聚合搜索配置](../compose.search.yaml)。在上面的容器启动步骤中改用下面的命令。数据库密码、身份配置和模型配置仍由环境提供。
+
+```powershell
+$env:MEW_WEB_SEARCH_SECRET = [guid]::NewGuid().ToString("N")
+docker compose -f compose.web.yaml -f compose.search.yaml up -d --build --wait
+docker compose -f compose.web.yaml -f compose.search.yaml ps
+```
+
+该选项用固定镜像摘要启动 [SearXNG](https://docs.searxng.org/admin/installation-docker.html)，共享 Web 容器的网络命名空间，只监听其中的 `127.0.0.1:8081`。搜索配置只读，缓存放在内存盘，不对宿主开放搜索端口。后端会通过该实例请求[多个公开引擎](https://docs.searxng.org/dev/search_api.html)，查询词会发往上游。该选项覆盖 `MEW_WEB_SEARXNG_URL`，其他已配置源仍会同时查询。受地区、网络和限流影响，部分上游可能无法应答。聚合引擎的上游请求超时为 8 秒。上游全部失败时会返回空证据和故障提示。需要在上游不可用时保留百科和项目库覆盖，可以同时设置 `MEW_WEB_PUBLIC_SEARCH=true`。健康检查只证明进程可用，可用下方 `--sites` 实测覆盖。停止时使用相同的两个 `-f` 参数和 `down`。
+
 ## 访问控制
 
 `/v1/*` 全部使用 `Authorization: Bearer <用户访问令牌>`。启动时二选一，未配置身份或同时启用两种模式会拒绝启动。
@@ -114,6 +126,13 @@ Invoke-RestMethod "$base/v1/chat" -Method Post -Headers $headers -ContentType "a
 | `GET /v1/conversations/{id}` | 从最新记录起分页，页内按时间正序，列表与详情都支持 `offset`、`limit` |
 | `DELETE /v1/conversations/{id}` | 删除本人的会话及其已保存回答 |
 | `GET /v1/preferences`、`DELETE /v1/preferences` | 查看与清除本人的结构化偏好 |
+| `PATCH /v1/preferences` | 仅更新指定场景的指定字段，值设为 `null` 可移除该项 |
+
+前端可按 `GET /v1/capabilities` 的 `preference_choices` 构造选项。场景支持 `general`、`vision`、`search`、`review`、`test`。例如下方请求只让看图回答更简洁，撤销原来的格式要求。
+
+```json
+{"scope":"vision","changes":{"length":"简洁","format":null}}
+```
 
 `POST /v1/chat/stream` 接受同一请求体，返回 `text/event-stream`。浏览器通过 `fetch` 发送 POST 与令牌，按空行组装 SSE 帧后解析 `data:` 中的 JSON，忽略冒号开头的保活行。可能的 `stage` 包括 `model`、`search`、`evidence`、`citation_check`、`delta`、`done`、`error`。禁用搜索时支持 `delta.text` 增量。联网回答在校验完成前只给进度。收到 `done` 后用 `data.answer` 覆盖草稿，勿拼接两遍。若收到 `error`，读取事件内的 `status` 和 `detail`，丢弃草稿。反向代理应关闭缓冲并允许足够的超时时间。
 
@@ -141,6 +160,19 @@ Invoke-RestMethod "$base/v1/chat" -Method Post -Headers $headers -ContentType "a
 
 默认不启用外部搜索。聊天可选 `auto`、`required`、`off`。时效性、明确查证等会要求检索，常规写作、普通看图、明确禁止联网或检测到敏感信号时限制外查。其余问题可由支持工具的模型选择检索。查询过滤无法识别所有秘密，不应提交个人凭证。显式的 `search_options` 优先于模型参数。
 
-一次工具请求支持 1–3 个互补查询，主题 `general`、`news`、`code`，可限制最多 8 个公开域名和日期范围 `day`、`week`、`month`、`year`，每轮 1–10 条。域名按完整域名和子域匹配。过滤明确过期的结果，缺日期的资料带警告，不能据此推断发布日期。`snippets` 使用摘要，`deep` 在预算内补取已命中网页的相关段落。后端不直接请求检索结果或模型提供的任意链接。不同引擎并发请求、去除跟踪参数、合并多源排名和重复片段，兼顾子问题覆盖与站点多样性。聊天最多两轮检索，每次对话请求合计最多 12 次检索及提取请求，单批并发上限 4。单一来源失败可返回部分结果。
+一次工具请求支持 1–3 个互补查询，主题 `general`、`news`、`code`，可限制最多 8 个公开域名和日期范围 `day`、`week`、`month`、`year`，每轮 1–10 条。域名按完整域名和子域匹配。过滤明确过期的结果，缺日期的资料带警告，不能据此推断发布日期。`snippets` 使用摘要，`deep` 在预算内补取已命中网页的相关段落。后端不直接请求检索结果或模型提供的任意链接。不同引擎并发请求、去除跟踪参数、合并多源排名和重复片段，兼顾子问题覆盖与站点多样性。聊天最多两轮检索，每次对话请求合计最多 12 次检索及提取请求，单批并发上限 4。单一来源失败可返回部分结果。免密和自建源发生临时连接故障或返回 502–504 时，若有剩余预算可重试一次。不会重放付费搜索请求或自动重试 429。
 
-工具反馈的 `attempts` 显示各引擎的检索词摘要、状态和命中数，`sources` 保留编号、摘录、域名、URL、来源引擎、查询编号、可用的发布日期和 `snippet/passage` 类型。`uncovered`、`warnings` 与 `guidance` 帮助模型判断是否补查。回答检查本轮引用编号、常见技术实体、日期、部分带单位的数字、百分比及版本号。失败后给模型一次纠正机会，仍失败则返回证据不足的说明。校验无法确认每句的语义蕴含、来源独立性或事实真伪，重要结论应点开原始资料复核。
+工具反馈的 `attempts` 显示各引擎的检索词摘要、状态和命中数。聚合源未响应的上游数量在 `unavailable` 中，有结果但覆盖不全时为 `partial`，没有结果且有上游故障时标为 `error`。`sources` 保留编号、摘录、域名、URL、来源引擎、查询编号、可用的发布日期和 `snippet/passage` 类型。当不同站点在相同表述里给出不同数值时，`disagreements` 标记可能存在的口径差异和各自来源。`uncovered`、`warnings` 与 `guidance` 帮助模型判断是否补查。回答检查本轮引用编号、常见技术实体、日期、时刻、部分带单位的数字、百分比及版本号。常见事件与年份在同一短分句中能一一对应时，还会检查是否混淆始建、完工、发布或生效时间。单句只有一个相关时间或版本时，会区分停止入馆和闭馆、文档版本和功能引入版本。失败后给模型一次纠正机会，仍失败则返回证据不足的说明。校验无法确认每句的语义蕴含、来源独立性或事实真伪，重要结论应点开原始资料复核。
+
+## 验证实际接入的服务
+
+使用独立的测试账号。检查只发送内置公开问题和一张程序生成的蓝色小图，问答均为临时请求。搜索和模型调用仍可能计费。默认只检查健康、能力和一次检索。`--sites` 追加 8 条中英文检索，检查预设官网在不限制域名时的排名。`--questions` 追加 3 道公开题，`--vision` 追加 1 次图片识别，可单独使用。
+
+```powershell
+$env:MEW_WEB_USER_TOKEN = $token
+.\.venv\Scripts\python.exe -m mewcode.web.verify --base $base
+.\.venv\Scripts\python.exe -m mewcode.web.verify --base $base --sites
+.\.venv\Scripts\python.exe -m mewcode.web.verify --base $base --questions --vision
+```
+
+退出码 0 表示所选样本满足预设条件。`--sites` 需要通用搜索源，要求每个预设域名均排在前三，同时报告首位命中和前六条内的平均倒数排名。公开问答题要求答案和正文实际引用的同一条证据都包含预期信息。未配置模型、检索无结果或模型拒答时按未通过处理。详细结果和限制见[验收记录](assistant-validation.md)。

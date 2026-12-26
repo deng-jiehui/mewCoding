@@ -8,6 +8,8 @@ MewCode 在终端和桌面端提供编程助手，支持 Anthropic 和 OpenAI �
 | 记忆用户偏好、查看和回退技能经验 | `/learn show` 或 `mewcode-learn show` | [学习与撤销](docs/adaptive-coding.md#技能如何迭代) |
 | 多租户对话、图片、流式输出和多源检索 | `mewcode-web` | [启动服务和接入网页](docs/web-assistant.md) |
 
+[跨平台验收记录与复测方法](docs/assistant-validation.md)
+
 ## 主要功能
 
 - **交互式编程**：流式展示模型回复、工具调用和用量；支持中断当前任务。
