@@ -972,3 +972,125 @@ def test_search_quotes_need_a_literal_location_and_cannot_borrow_the_next_line()
         )
     )
     assert len(found) == 1 and found[0]["path"] == "src/api.py"
+
+
+@pytest.mark.parametrize("rounds", [1, 2])
+async def test_review_uses_edited_lines_and_finishes_within_budget(tmp_path, rounds):
+    source = [f"value_{i} = {i}" for i in range(1, 800)]
+    file = tmp_path / "task.py"
+    file.write_text("\n".join(source), encoding="utf-8")
+    source[150] = "first_edit = 1"
+    source[410] = "middle_edit = 3"
+    source[717] = "second_edit = 2"
+    (tmp_path / "use.py").write_text("caller = 1", encoding="utf-8")
+
+    class Reviewer:
+        def __init__(self):
+            self.lead = []
+            self.review = []
+
+        async def stream(self, messages, *, system=None, tools=None):
+            user = str(messages)
+            if system == "lead":
+                self.lead.append(user)
+                if len(self.lead) == 1:
+                    yield ToolCallDone(
+                        "write",
+                        "write_file",
+                        {"path": "task.py", "content": "\n".join(source)},
+                    )
+                else:
+                    yield TextDelta("已修改")
+            elif "独立复核" not in user:
+                yield TextDelta("无需补查")
+            elif tools:
+                self.review.append(user)
+                yield ToolCallDone("extra", "read_file", {"path": "use.py"})
+            else:
+                self.review.append(user)
+                yield TextDelta(
+                    '{"findings":[{"path":"task.py","line":718,'
+                    '"quote":"second_edit = 2","observation":"确认第二处变更"}]}'
+                )
+            yield Done("stop", {"input_tokens": 5, "output_tokens": 10})
+
+    model = Reviewer()
+    state, _, _ = await drive(tmp_path, model, max_rounds=rounds)
+    assert len(model.review) == rounds
+    for prompt in model.review:
+        assert "151│first_edit = 1" in prompt and "718│second_edit = 2" in prompt
+        assert "1│value_1 = 1" not in prompt
+    if rounds > 1:
+        assert "1│caller = 1" in model.review[-1]
+    worker = state.coordination.workers[-1]
+    assert worker.role == "review" and worker.status == "completed"
+    assert worker.verified_findings == 1
+    assert worker.tokens == rounds * 15 and worker.tool_count == rounds + 2
+    assert "确认第二处变更" in model.lead[-1]
+    assert "回归通过" in model.lead[-1] and "实际路径" in model.lead[0]
+
+
+def test_review_offsets_cover_deletion_and_ignore_line_ending_changes(tmp_path):
+    from mewcode.turn import TurnState
+
+    root = tmp_path.resolve()
+    rows = [f"entry({i})" for i in range(120)]
+    state = TurnState()
+    state.remember(
+        root,
+        root / "mod.py",
+        "\r\n".join(rows).encode(),
+        "\n".join(rows[:-1]).encode(),
+    )
+    offsets = state.changes[0].review_offsets()
+    assert len(offsets) == 1
+    assert 110 < offsets[0] <= 119
+
+
+async def test_implementation_review_sees_full_edit_before_verification(
+    tmp_path, monkeypatch
+):
+    from mewcode.agent.events import VerificationOut
+    from mewcode.subagent.coordination import Collaboration
+
+    text = "请在本仓库实际修复前端、后端和数据库不一致的问题，补回归测试"
+    reg = default_registry()
+    ctx = ToolContext(tmp_path)
+    model = BatchReviewProbe(["first.py", "second.py"])
+    conv = Conversation()
+    conv.add("user", text)
+    loop = AgentLoop(
+        model,
+        reg,
+        ctx,
+        collaboration=Collaboration(config(), text),
+        verification_commands=("test",),
+    )
+
+    async def verify(workspace):
+        yield VerificationOut("test", "passed", 0, "passed", str(workspace))
+
+    monkeypatch.setattr(loop, "_verify", verify)
+    try:
+        events = [e async for e in loop.run(conv, system="lead", tools=reg.specs())]
+    finally:
+        await ctx.session.aclose()
+    assert events[-1] == AgentDone("completed")
+    assert sum(w.role == "review" for w in ctx.turn.coordination.workers) == 1
+    assert model.worker_prompts[-1].count("│fixed = True") == 2
+    assert "独立复核" in model.worker_prompts[-1]
+    assert not any('"role": "review"' in msg for msg in model.prompts)
+
+
+async def test_review_does_not_expose_edited_text_without_read_access(tmp_path):
+    from mewcode.subagent.coordination import _Readers
+
+    registry = default_registry()
+    readers = _Readers(registry, {"search_code"})
+    (tmp_path / "limit.py").write_text("hidden = 1", encoding="utf-8")
+    ctx = ToolContext(tmp_path)
+    try:
+        count = await readers.seed(ctx, ["limit.py"], offsets={"limit.py": (1,)})
+        assert count == 0 and not readers.paths and not readers.snippets
+    finally:
+        await ctx.session.aclose()

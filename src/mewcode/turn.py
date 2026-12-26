@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import base64
 import asyncio
+import base64
 import difflib
 import os
 import secrets
@@ -49,6 +49,40 @@ class WorkspacePath(BaseModel):
 class FileChange(WorkspacePath):
     before: str | None
     after: str
+
+    def review_offsets(self) -> tuple[int, ...]:
+        """仅计算变更后的定位行。复核内容仍需通过有权限的工具重新读取。"""
+        before = (_decode(self.before) or b"").decode("utf-8", "replace").splitlines()
+        after = (_decode(self.after) or b"").decode("utf-8", "replace").splitlines()
+        if not before or not after:
+            return (1,)
+        # 缩小匹配区间，避免在包含大量重复行的大文件上反复比对。
+        prefix = 0
+        shorter = min(len(before), len(after))
+        while prefix < shorter and before[prefix] == after[prefix]:
+            prefix += 1
+        tail = 0
+        while tail < shorter - prefix and before[-1 - tail] == after[-1 - tail]:
+            tail += 1
+        left = before[prefix : len(before) - tail]
+        right = after[prefix : len(after) - tail]
+        if len(left) + len(right) > 20_000:
+            positions = [prefix, prefix + len(right) - 1]
+        else:
+            matcher = difflib.SequenceMatcher(None, left, right)
+            positions = [
+                prefix + start
+                for tag, _, _, start, _ in matcher.get_opcodes()
+                if tag != "equal"
+            ]
+        offsets = []
+        for position in positions:
+            start = max(1, min(position + 1, len(after)) - 3)
+            if not offsets or start >= offsets[-1] + 12:
+                offsets.append(start)
+        if len(offsets) > 3:
+            return offsets[0], offsets[len(offsets) // 2], offsets[-1]
+        return tuple(offsets) or (1,)
 
 
 class WorkerReport(BaseModel):

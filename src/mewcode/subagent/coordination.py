@@ -216,6 +216,7 @@ class _Readers(ToolRegistry):
         self.paths: list[str] = []
         self.snippets: list[dict] = []
         self.remaining = 12
+        self.excerpt_limit = 3
         for name in sorted(names):
             self.register(registry.get(name))
 
@@ -243,7 +244,7 @@ class _Readers(ToolRegistry):
                 f"（共 {len(lines)} 行，显示 1-{len(lines)}）"
             ) and all(line.startswith(f"{i}│") for i, line in enumerate(lines, 1))
         excerpt = "\n".join(line for line in lines if not private(line))[:1200]
-        if excerpt and len(self.snippets) < 3:
+        if excerpt and len(self.snippets) < self.excerpt_limit:
             self.snippets.append(
                 {
                     "tool": name,
@@ -313,11 +314,12 @@ class _Readers(ToolRegistry):
                 )
         return found
 
-    async def seed(self, ctx, paths: list[str], supplied=None) -> int:
-        """显式分配的文件由现有只读工具取证，不能用直接文件读取绕过规则和钩子。"""
+    async def seed(self, ctx, paths: list[str], supplied=None, *, offsets=None) -> int:
+        """分配的文件由现有只读工具取证，不能直接读取快照或绕过规则和钩子。"""
         if self.get("read_file") is None:
             return 0
         before = self.remaining
+        requests = []
         for name in paths[:3]:
             path = Path(name)
             if path.is_absolute() or any(p.startswith(".") for p in path.parts):
@@ -327,7 +329,14 @@ class _Readers(ToolRegistry):
                     self.paths.append(name)
                     self.snippets.append(snippet)
                 continue
-            await self.execute(ctx, "read_file", {"path": name, "limit": 60})
+            for rank, start in enumerate((offsets or {}).get(name, (1,))):
+                requests.append((rank, name, start))
+        # 每个文件先分到一段，再给相距较远的第二、三处变更分配窗口。
+        for _, name, start in sorted(requests, key=lambda item: item[0])[:3]:
+            args = {"path": name, "limit": 60}
+            if start > 1:
+                args["offset"] = start
+            await self.execute(ctx, "read_file", args)
         return before - self.remaining
 
 
@@ -563,41 +572,34 @@ class Collaboration:
         handle.ctx.allow_read_only = True
         handle.ctx.permission = ctx.permission
         paths = []
+        offsets = {}
         if role == "review":
             paths = self._changed_paths()
+            offsets = {
+                change.path: change.review_offsets()
+                for change in ctx.turn.changes
+                if change.workspace == str(ctx.cwd.resolve())
+                and change.path in paths[:3]
+            }
         elif self.decision.preload:
             paths = [p for p in focus.split("、") if p in self.decision.tasks]
         count = await readers.seed(
-            handle.ctx, paths, None if role == "review" else self.inputs
+            handle.ctx,
+            paths,
+            None if role == "review" else self.inputs,
+            offsets=offsets,
         )
-        seeded = bool(readers.snippets)
-        # 无预读的调查先用至多 N-1 轮查代码。最后一轮有行证据才收束，否则继续补查。
-        first = None
-        spent = 0
-        if not seeded and handle.max_iterations > 1:
-            handle.max_iterations -= 1
-            first = await run_once(handle)
-            if first.status == "max_iterations":
-                spent = first.usage["input"] + first.usage["output"]
-                first = None
-                handle.max_iterations = 1
-                seeded = next(readers.lines(), None) is not None
-        if seeded:
-            # 已预读文件且只剩一轮时，再查工具就没有机会提交证据。
-            if handle.max_iterations == 1:
-                handle.specs = []
-                handle.ctx.allowed_tools = frozenset()
-                handle.system = [
-                    *handle.system,
-                    SystemBlock(
-                        "只读调查仅剩汇总轮。只根据已给出的工具原文回答，不再调用工具。"
-                    ),
-                ]
+
+        if role == "review" and count:
+            # 变更预读占满三个片段时也要保留复核者补查的证据，主任务仍只接收三段。
+            readers.excerpt_limit += len(readers.snippets)
+
+        def present_evidence():
             payload = json.dumps(readers.snippets, ensure_ascii=False).replace(
                 "<", "\\u003c"
             )
             goal = (
-                '仅报告当前修改可确认的回归或遗漏，无问题返回 {"findings":[]}。'
+                '对照任务示例与原有接口，逐步推演具体反例。仅报告有行证据的回归或遗漏，无问题返回 {"findings":[]}。'
                 if role == "review"
                 else "仅报告与需求直接相关的接口、约束或风险。"
             )
@@ -611,6 +613,31 @@ class Collaboration:
                 + '\n只返回 JSON {"findings":[{"path":"文件相对路径","line":1,"quote":"该行准确原文",'
                 '"observation":"此文件内可确认的事实"}]}。跨文件的结论由主任务统一判断。',
             )
+
+        seeded = bool(readers.snippets)
+        first = None
+        spent = 0
+        if handle.max_iterations > 1:
+            # 预留一轮给证据交接。已经有片段时允许按需补查，也可以直接提交。
+            handle.max_iterations -= 1
+            if seeded:
+                present_evidence()
+            first = await run_once(handle)
+            if first.status == "max_iterations":
+                spent = first.usage["input"] + first.usage["output"]
+                first = None
+                handle.max_iterations = 1
+                seeded = next(readers.lines(), None) is not None
+        if first is None and seeded:
+            handle.specs = []
+            handle.ctx.allowed_tools = frozenset()
+            handle.system = [
+                *handle.system,
+                SystemBlock(
+                    "只读调查仅剩汇总轮。只根据已给出的工具原文回答，不再调用工具。"
+                ),
+            ]
+            present_evidence()
         result = first if first is not None else await run_once(handle)
         status = result.status
         if status == "completed" and not readers.snippets:
@@ -628,7 +655,7 @@ class Collaboration:
             report.verified_findings = len(findings)
             # 结构化输出无效时，主任务仍然能使用工具片段。
             output = json.dumps(findings, ensure_ascii=False)
-        return report, output, readers.snippets
+        return report, output, readers.snippets[:3]
 
     async def _collect(self, jobs: dict[str, str]):
         tasks = {
@@ -682,7 +709,18 @@ class Collaboration:
             instruction = "按用户要求仅输出调查结果，不改动工作区。"
         elif self.work_mode == "edit":
             instruction = "依据用户的当前要求统一修改相关文件并验证。"
-            if self.decision.preload and "review" not in jobs:
+            if "review" in jobs and not self.decision.preload:
+                instruction += (
+                    "原有回归通过也可能没有执行新行为。逐项核对用户示例、边界和同类调用，"
+                    "对照最接近的现有测试及调用方确认约定，包括返回结构和副作用。"
+                    "仅在授权范围内复现，未验证的部分需如实说明。"
+                )
+            elif not self.decision.preload:
+                instruction += (
+                    "沿用户示例的实际路径定位根因，先找最接近的原有测试，提取对外行为约定。"
+                    "从输入追踪到内部状态和下游输出，检查同类分支与边界，避免只改报错处或只适配样例。"
+                )
+            elif "review" not in jobs:
                 complete = {
                     item["path"]
                     for record in records
@@ -741,15 +779,16 @@ class Collaboration:
                 "不要粘贴代码或复述计划。缺少必要信息时先查证，无权操作时说明阻碍。"
             )
 
-    def needs_review(self, *, checkpoint: bool = False) -> bool:
-        # 多文件编辑经常分几次写入。保留唯一复核机会，等指定文件齐备、执行命令或进入可信验收。
-        if (
-            not checkpoint
-            and self.decision.preload
-            and self.work_mode == "edit"
-            and not set(self.decision.tasks).issubset(self._changed_paths())
-        ):
-            return False
+    def needs_review(
+        self, *, checkpoint: bool = False, has_verification: bool = False
+    ) -> bool:
+        # 显式文件齐备再复核。未知范围且有可信验收时，第一笔可能只是导入语句。
+        if not checkpoint and self.work_mode == "edit":
+            if self.decision.preload:
+                if not set(self.decision.tasks).issubset(self._changed_paths()):
+                    return False
+            elif has_verification:
+                return False
         remaining = self.remaining_requests()
         return bool(
             self.tasks

@@ -471,12 +471,10 @@ class AgentLoop:
                 self._team
                 and n < self.max_iterations
                 and self._team.needs_review(
-                    checkpoint=any(
-                        call.name == "run_command"
-                        and call.id in results
-                        and results[call.id].executed
-                        for call in collector.calls
-                    )
+                    checkpoint=progress.command_succeeded or progress.command_failed,
+                    has_verification=bool(
+                        self._verification_commands and self._verification_trusted
+                    ),
                 )
             ):
                 yield CoordinationOut("独立复核本批文件变更")
