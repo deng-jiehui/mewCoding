@@ -264,6 +264,8 @@ class AgentLoop:
             editing = False
             if self._team and self._team.tracks_progress:
                 msgs = progress.view(msgs, self._team.feedback)
+                if n == 1 and self._learning and progress.inputs_visible:
+                    self._learning.record_preload()
                 self._team.feedback = ""
                 round_tools = [t for t in tools if t.name not in progress.repeated]
                 editing = (

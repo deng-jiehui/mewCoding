@@ -56,6 +56,8 @@ async def exercise(
     enabled=True,
     reg=None,
     compactor=None,
+    learning=None,
+    commands=(),
 ):
     cfg = Config(
         "openai",
@@ -77,6 +79,8 @@ async def exercise(
         ctx,
         max_iterations=4,
         compactor=compactor,
+        learning=learning,
+        verification_commands=commands,
         collaboration=Collaboration(cfg, text),
     )
     try:
@@ -258,3 +262,62 @@ async def test_ambiguous_or_prohibited_read_is_never_implicit(project, text):
     probe, ctx, _, _ = await exercise(project, text)
     assert not tool_results(probe.lead[0])
     assert not ctx.read_spans
+
+
+async def test_verified_preloads_can_support_a_skill_without_saving_source(project):
+    from mewcode.evolution.adaptation import LearningTurn, LocalLearning
+    from mewcode.tools import Tool, ToolResult
+
+    class Verify(Tool):
+        name = "run_command"
+
+        async def run(self, ctx, **kwargs):
+            assert (ctx.cwd / "a.py").read_bytes().strip() == b"x = 3"
+            return ToolResult("ok", exit_code=0, executed=True)
+
+    home = project / "identity"
+    registry = default_registry()
+    registry.register(Verify())
+    for i in range(3):
+        (project / "a.py").write_text(
+            f"x = {10 + i}  # opaque-sample", encoding="utf-8"
+        )
+        task = f"修复 a.py 和 b.py 的计算问题 {i}"
+        store = LocalLearning(home, project)
+        turn = LearningTurn(store, task)
+        assert not store.hint(task, {"workflow-fix": "1"})
+        _, _, _, events = await exercise(
+            project, task, reg=registry, edit=True, learning=turn, commands=("check",)
+        )
+        assert events[-1].reason == "completed"
+        assert turn.steps == ["read_file", "edit_file"]
+    active = LocalLearning(home, project)
+    hint = active.hint("再修复", {"workflow-fix": "1"})
+    assert "技能经验" in hint and "read_file → edit_file" in hint
+    assert "opaque-sample" not in active.control("show") and "a.py" not in hint
+    assert not active.hint("再修复", {"workflow-fix": "2"})
+    assert not LocalLearning(home, project / "other").hint(
+        "修复", {"workflow-fix": "1"}
+    )
+
+
+@pytest.mark.parametrize(
+    "reason", ["preload_disabled", "tool_disabled", "large", "blocked"]
+)
+async def test_unavailable_preloads_never_become_skill_steps(project, reason):
+    from mewcode.evolution.adaptation import LearningTurn, LocalLearning
+
+    task = "修复 a.py 和 b.py 的错误"
+    if reason == "blocked":
+        task += "，禁止预读文件。"
+    if reason == "large":
+        for path in project.glob("*.py"):
+            path.write_text("x = 1\n" * 100, encoding="utf-8")
+    ctx = ToolContext(project)
+    if reason == "tool_disabled":
+        ctx.allowed_tools = frozenset({"edit_file"})
+    turn = LearningTurn(LocalLearning(project / "identity", project), task)
+    await exercise(
+        project, task, context=ctx, learning=turn, enabled=reason != "preload_disabled"
+    )
+    assert turn.steps == []

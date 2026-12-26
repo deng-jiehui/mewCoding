@@ -277,6 +277,11 @@ class LearningTurn:
         except (OSError, sqlite3.Error, ValueError):
             self.error = "无法读取自适应经验，本次跳过学习"
 
+    def record_preload(self) -> None:
+        """主任务首次看见获准的完整预读时，只记录步骤，不接收路径或文件内容。"""
+        if "read_file" not in self.steps:
+            self.steps.append("read_file")
+
     def record(self, name, result, *, target=""):
         self.trace.record(name, result, target=target)
         if not result.is_error:
