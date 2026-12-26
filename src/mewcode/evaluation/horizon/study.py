@@ -216,19 +216,32 @@ def build(
             raise ValueError("缺少报告标题")
         print("复判", label, flush=True)
         if kind == "coding":
-            a, b = item["before"], item["after"]
-            first, second = archive(a), archive(b)
-            result = report.compare(first, second)
-            for name in (a, b):
+            left, right = item["before"], item["after"]
+            if isinstance(left, str) and isinstance(right, str):
+                left, right = [left], [right]
+            if (
+                not isinstance(left, list)
+                or not isinstance(right, list)
+                or not all(isinstance(n, str) for n in left + right)
+                or len(left) != len(right)
+            ):
+                raise ValueError("批次名必须成对提供")
+            inputs = list(zip(left, right, strict=True))
+            result = report.compare_series(
+                [(archive(a), archive(b)) for a, b in inputs]
+            )
+            for name in left + right:
                 if name not in checks:
                     checks[name] = report.regrade(coding[name], baseline=baseline)
+            origins = {key: (a, b) for a, b in inputs for key in coding[a].rows}
             for pair in result["pairs"]:
                 project = pair["case_id"]
+                a, b = origins[project]
                 pair["initial"] = {
                     "before": checks[a]["initial"][project],
                     "after": checks[b]["initial"][project],
                 }
-            ok = all(checks[name]["identical"] for name in (a, b))
+            ok = all(checks[name]["identical"] for name in left + right)
             panels.append({**result, "label": label, "note": note})
         elif kind == "verified":
             first = _child(root, item["before"])

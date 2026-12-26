@@ -255,6 +255,53 @@ def compare(before: Batch, after: Batch):
     }
 
 
+def compare_series(batches: list[tuple[Batch, Batch]]) -> dict:
+    """先独立核对每组请求和参数，再按不同项目汇总，不改写原始预算或请求号。"""
+    if not batches:
+        raise ValueError("没有可比较的批次")
+    if len(batches) == 1:
+        return compare(*batches[0])
+    reports = [compare(a, b) for a, b in batches]
+    common = reports[0]
+    cases = {}
+    total = 0
+    pairs, unavailable = [], []
+    selected = {"before": [], "after": []}
+    for (first, second), report in zip(batches, reports, strict=True):
+        settings = report["conditions"]
+        if report["variants"] != common["variants"] or any(
+            settings[k] != common["conditions"][k]
+            for k in _LOCKED
+            if k not in {"cases", "max_calls"}
+        ):
+            raise ValueError("组间模型、运行版本或验收参数不一致")
+        if cases.keys() & settings["cases"].keys():
+            raise ValueError("批次出现重复项目")
+        if (
+            settings["max_calls"]
+            != len(settings["cases"]) * 3 * settings["stage_calls"]
+        ):
+            raise ValueError("组间预算需要按项目和阶段独立锁定")
+        cases.update(settings["cases"])
+        total += settings["max_calls"]
+        pairs.extend(report["pairs"])
+        unavailable.extend(report["unavailable"])
+        for label, batch in (("before", first), ("after", second)):
+            selected[label].extend(batch.rows[p["case_id"]] for p in report["pairs"])
+    return {
+        "conditions": {**common["conditions"], "cases": cases, "max_calls": total},
+        "variants": common["variants"],
+        "paired": len(pairs),
+        "outcomes": {
+            key: sum(r["outcomes"][key] for r in reports) for key in common["outcomes"]
+        },
+        "attempts": {key: sum(r["attempts"][key] for r in reports) for key in selected},
+        "unavailable": unavailable,
+        "pairs": pairs,
+        **{key: _summary(rows) for key, rows in selected.items()},
+    }
+
+
 def regrade(batch: Batch, *, baseline=None):
     image = batch.manifest["image"]
     if resolve_image(image) != image:

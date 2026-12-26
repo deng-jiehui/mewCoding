@@ -14,9 +14,9 @@ def write(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
-def batch(path, *, passed=False, unavailable=False):
+def batch(path, *, passed=False, unavailable=False, case="inventory"):
     path.mkdir()
-    project = select("dev", ["inventory"])[0]
+    project = select("dev", [case])[0]
     manifest = {
         "model": "fixture",
         "temperature": 0,
@@ -37,7 +37,7 @@ def batch(path, *, passed=False, unavailable=False):
     }
     write(path / "manifest.json", manifest)
     stages = []
-    artifact = path / "inventory-auto"
+    artifact = path / f"{case}-auto"
     artifact.mkdir()
     for i in range(1, 4):
         rows = [
@@ -74,7 +74,7 @@ def batch(path, *, passed=False, unavailable=False):
         path / "results.json",
         [
             {
-                "case_id": "inventory",
+                "case_id": case,
                 "group": "auto",
                 "case_sha256": project.fingerprint,
                 "artifact_path": artifact.name,
@@ -503,3 +503,70 @@ async def test_gateway_lead_matches_endpoint_and_obeys_same_cap(tmp_path, monkey
     assert await lead.run(auto.root, config, out, 30, allow_remote=True) == 1
     assert attempts == ["inventory"]
     assert read_batch(out).manifest["endpoint_type"] == "remote"
+
+
+def test_pool_independent_archives_keeps_case_weights_and_request_ids(
+    tmp_path, monkeypatch
+):
+    from mewcode.evaluation.horizon import study
+
+    trial = {
+        "kind": "coding",
+        "label": "分批同条件",
+        "before": ["base-a", "base-b"],
+        "after": ["new-a", "new-b"],
+    }
+    for label in trial["before"] + trial["after"]:
+        project = "inventory" if label.endswith("a") else "routes"
+        batch(tmp_path / label, case=project, passed=label.startswith("new"))
+    calls = []
+
+    def replay(archive, *, baseline):
+        calls.append(archive.root.name)
+        return {
+            "identical": True,
+            "initial": {
+                key: {"passed": 2, "changed_files": []} for key in archive.rows
+            },
+        }
+
+    monkeypatch.setattr(study.report, "regrade", replay)
+    monkeypatch.setattr(study, "evaluator_digest", lambda: "b" * 64)
+    write(tmp_path / "study.json", {"schema": 1, "trials": [trial]})
+    out = tmp_path / "output"
+    assert study.build(tmp_path, out)
+    report = json.loads((out / "verification.json").read_text("utf-8"))["trials"][0][
+        "result"
+    ]
+    assert report["paired"] == 2 and report["outcomes"]["wins"] == 2
+    assert report["attempts"] == {"before": 6, "after": 6}
+    assert report["after"]["passed"] == 17 + 22
+    assert report["conditions"]["max_calls"] == 60
+    assert report["pairs"][1]["initial"]["before"]["passed"] == 2
+    assert set(calls) == {"base-a", "new-a", "base-b", "new-b"}
+    assert all(
+        read_batch(tmp_path / name).manifest["max_calls"] == 30 for name in calls
+    )
+
+
+@pytest.mark.parametrize(
+    "bad", ["duplicate", "mixed", "unequal", "different", "inflated"]
+)
+def test_reject_unmatched_pooled_or_duplicate_arms(tmp_path, bad):
+    from mewcode.evaluation.horizon import report
+
+    a, b = [batch(tmp_path / key) for key in ("a", "b")]
+    c, d = [batch(tmp_path / key, case="telemetry") for key in ("c", "d")]
+    items = [(a, b), (c, d)]
+    if bad == "duplicate":
+        items[1] = (a, b)
+    elif bad == "mixed":
+        d.manifest["runtime_sha256"] = "2" * 64
+    elif bad == "unequal":
+        items[1] = (c, b)
+    elif bad == "inflated":
+        c.manifest["max_calls"] = d.manifest["max_calls"] = 400
+    else:
+        c.manifest["model"] = d.manifest["model"] = "another"
+    with pytest.raises(ValueError):
+        report.compare_series(items)
