@@ -164,10 +164,14 @@ Qwen 在迁移操作题中使用过于具体的正则。搜索找到了同名子
 | `a1b373c` 本机 | 开 | 8/8 | 18/18 | 4/6 | 1/3 | 38 |
 | `7c90e07` 本机 | 关 | 7/8 | 18/18 | 2/6 | 0/3 | 41 |
 | `7c90e07` 本机 | 开 | 8/8 | 18/18 | 3/6 | 1/3 | 41 |
+| `53e3685` 本机 | 关 | 7/8 | 18/18 | 2/6 | 0/3 | 41 |
+| `53e3685` 本机 | 开 | 1/8 | 14/18 | 5/6 | 3/3 | 43 |
 | `acae871` 网关 | 关 | 8/8 | 18/18 | 4/6 | 1/3 | 41 |
 | `acae871` 网关 | 开 | 8/8 | 18/18 | 6/6 | 3/3 | 43 |
 
 上表各组的隔离检查均通过。网关开启时，第 2、4、6 轮注入偏好，第 5 至 8 轮取回已学习的操作。观察到用户无需反复提醒时的格式遵从改善。该开关同时控制技能和偏好，八轮不足以辨别各自贡献，也没有证明持续学习必然提高复杂代码的正确率。
+
+第十版本机开启学习后，三次免提醒均按偏好回复，但这三次没有按时交付正确代码。第 2 轮把单行修改当成了整段定义替换。语法检查拦下写入，模型仍在表格中宣称测试通过。累积状态使后续轮次继续受影响。`c8edeb2` 加入清单和表格中的验证声明核查，`a5199bd` 对明确要求只改一行的本机任务保留行号修改方式。
 
 ### 连续使用中的修改、撤回与恢复
 
@@ -179,6 +183,7 @@ Qwen 在迁移操作题中使用过于具体的正则。搜索找到了同名子
 | `6637b5e` | 9/9 | 4/9 | 4/8 | 10/10 | 8/9 | 5/6 | 40/51 |
 | `c052d40` | 9/9 | 4/9 | 4/8 | 10/10 | 9/9 | 6/6 | 42/51 |
 | `94b64a2` | 9/9 | 9/9 | 8/8 | 10/10 | 9/9 | 6/6 | 51/51 |
+| `a5199bd` | 9/9 | 9/9 | 8/8 | 10/10 | 9/9 | 6/6 | 51/51 |
 
 `6637b5e` 与 `c052d40` 的差异包括旧技能自动回退后的复核与用户否决。`94b64a2` 解决了同轮先撤回再指定时丢掉后半句、跨语言撤回失效等问题。单个缺陷可能造成后面多项失分。最后一版是在已见失败上改进的回归结果，不能外推到所有自然语言或实际用户。
 
@@ -259,6 +264,33 @@ V15 会优先取回完整标题并保留接口确认的重定向。中文差的�
 
 - 开发集目标按题目顺序为[TypeScript](https://www.typescriptlang.org/docs/handbook/2/narrowing.html)、[Rust](https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html)、[ESO](https://elt.eso.org/)、[联合国可持续发展目标](https://sdgs.un.org/goals)、[世界银行](https://data.worldbank.org/)、[CERN](https://home.cern/science/accelerators/large-hadron-collider)、[敦煌研究院](https://www.dha.ac.cn/)、[中国气象局](https://www.cma.gov.cn/)、[南京博物院](https://www.njmuseum.com/)、[浙大招生](https://zdzsc.zju.edu.cn/)、[中国科学院](https://www.cas.cn/)、[清华图书馆](https://lib.tsinghua.edu.cn/)。
 - 保留集目标按题目顺序为[MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_grid_layout)、[Kubernetes](https://kubernetes.io/docs/concepts/workloads/pods/)、[NOAA](https://tidesandcurrents.noaa.gov/)、[IMF](https://data.imf.org/)、[红十字国际委员会](https://www.icrc.org/en/law-and-policy/geneva-conventions-and-their-commentaries)、[RISC-V](https://riscv.org/specifications/ratified/)、[基金委](https://www.nsfc.gov.cn/)、[中国互联网络信息中心](https://www.cnnic.cn/)、[中国科大招生](https://zsb.ustc.edu.cn/)、[上海博物馆](https://www.shanghaimuseum.net/)、[苏州博物馆](https://www.szmuseum.com/)、[北京大学](https://www.pku.edu.cn/)。
+
+## 联网检索与正文证据
+
+用临时用户、独立 SQLite、真实 Uvicorn、HTTP 和自建 SearXNG 测试。请求经过正常的鉴权与配额检查。未使用付费搜索密钥。下表是开发诊断，同一题在不同时间重新联网。无法把前后差异都归因于代码。
+
+验收从“找到官网”收紧到“前六条中存在目标网址且有非空摘录”。组合查询还要求这条来源匹配到相应子问题。8 个目标为 [Python tomllib 文档](https://docs.python.org/3/library/tomllib.html)、[MDN 429](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429)、[NASA 木星资料](https://science.nasa.gov/jupiter/jupiter-facts/)、[吴哥古迹](https://whc.unesco.org/en/list/668/)、[中国博物馆协会](https://chinamuseum.org.cn/)、[故宫博物院参观指南](https://www.dpm.org.cn/Visit.html)、[国务院政策文件库](https://sousuo.www.gov.cn/zcwjk/)、[香港故宫文化博物馆参观指南](https://www.hkpm.org.hk/tc/visit/plan-your-visit)。可接受的首页及语言版本见[检查程序](../src/mewcode/web/check_pages.py)。
+
+| 在线批次 | 方式 | 后端请求 | 后端发给上游 | 单题命中 | 组合子题命中 | 上游全部失败的请求 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `online-v25` | 通用与百科，不限域 | 11 | 33 | 6/8 | 6/8 | 0 |
+| `live-domains-v25` | 通用，限定官网 | 8 | 8 | 7/8 | 未测 | 0 |
+| `live-domains-v26` | 通用，允许站点补查 | 8 | 9 | 7/8 | 未测 | 0 |
+| `live-domains-v27` | 通用，上游故障期 | 8 | 16 | 0/8 | 未测 | 8 |
+
+第一批按宽域名有 8/8 命中，但协会的站内搜索页和地方政府转载不满足完整网址标准。限域属于提供额外先验，不能直接和不限域作优劣对照。后来上游出现拒绝访问与限流，`f46b8a7` 起在搜索源全失败时报告故障，不继续做同站补查。聚合源内部还可能访问多个引擎，表中计数只到后端直接调用的上游为止。
+
+### 编程工具实际联调
+
+编程端 `web_search` 使用 `provider: mewcode`，通过用户令牌调用上面的真实服务。一次查询从 GitHub 找到 [Flask 主仓库](https://github.com/pallets/flask)，英文百科超时。另一次查询取回 [Voyager 2 正文](https://en.wikipedia.org/wiki/Voyager_2)，GitHub 超时。两个批次不能合并为一次全通过。查国务院政策文件库时，一次上游部分成功，一次失败，最终返回准确的入口链接，但没有可验证的摘录。链接不带来源编号，也不计作事实证据。`9b373e3` 起只对唯一的免密专用索引超时增加一次短重试，仍受总预算限制。
+
+### 摘录能否回答问题
+
+在 `live-domains-v26` 的同一份已排序结果上复用目标网址作为管理员清单，重新联网读站点规则与正文。只测试补读，未重发搜索或调用模型。7 个目标已召回，读取了 7 份访问规则和 5 个页面，另外 2 页因保守处理通配规则而保留摘要。未召回的目标没有补读。补读不改变检索排名。
+
+两道入口题没有指定事实值。其余 6 个页面在改动前有 4 份摘录含预期值，补读后为 6 份。原先木星的摘要给出半径，故宫的摘要给出路线。补读后分别包含 [NASA 的自转时长](https://science.nasa.gov/jupiter/jupiter-facts/)与[故宫的入馆时间](https://www.dpm.org.cn/Visit.html)。该诊断使用了已知目标页，词句检查也是看过失败后增加的。它衡量证据是否到达工具输出，无法代表模型回答正确率或未知网页上的提升。
+
+真实请求的时间、状态、来源域名、目标页名次、摘录摘要值和正文补读状态见 `online-evidence.json`，不包含网页全文。运行方法见[实际网页验收](web-assistant.md#核对实际网页)。
 
 ## 网页后端与网关请求
 
