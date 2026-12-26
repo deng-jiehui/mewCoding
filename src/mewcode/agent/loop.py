@@ -31,7 +31,6 @@ from mewcode.agent.progress import (
     TurnProgress,
     claims_change,
     claims_tests_passed,
-    prioritize_check,
     requested_baseline,
     with_note,
 )
@@ -188,11 +187,6 @@ class AgentLoop:
             focused = editor.action_spec(
                 self._ctx, prefer_lines=requested_line_edit(self._team.prompt)
             )
-        if (
-            progress.offer_baseline and progress.inputs_visible and remaining >= 5
-            and len(self._team.complete_inputs) == len(self._team.decision.tasks) >= 2
-        ):
-            tools = prioritize_check(tools, self._team.prompt, self._verification_commands[0])
         # 行号必填与要求模型做出明确选择是两件事。编辑失败后仍可主动说明障碍。
         return ActionTools(tools, focused=focused, require_choice=choose)
 
@@ -244,8 +238,6 @@ class AgentLoop:
         unknown_streak = 0
         for n in range(1, self.max_iterations + 1):
             yield RoundStart(n)
-            if n > 1:
-                progress.offer_baseline = False
 
             # ---- 压缩：轻层视图 → 必要时重层（先轻后重）----
             msgs = conv.messages
