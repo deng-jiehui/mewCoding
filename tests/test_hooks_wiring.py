@@ -65,6 +65,8 @@ async def test_no_hooks_regression(tmp_path):
 
 async def test_real_engine_in_execute(tmp_path, monkeypatch):
     """真实 engine 走通 execute：yaml 拦截规则 → run 不被调用。"""
+    # 仅验证本地测试命令的拒绝语义，与真实隔离后端无关。
+    monkeypatch.setenv("MEWCODE_COMMAND_SANDBOX", "off")
     (tmp_path / "hooks.yaml").write_text(
         "hooks:\n"
         "  - event: tool_pre\n"

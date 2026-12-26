@@ -166,6 +166,11 @@ class TestDirSkill:
 
 
 class TestScriptTool:
+    @pytest.fixture(autouse=True)
+    def script_backend(self, monkeypatch):
+        """固定测试脚本的标准输入输出不依赖本机是否有隔离后端。"""
+        monkeypatch.setenv("MEWCODE_COMMAND_SANDBOX", "off")
+
     async def test_run_ok(self, tmp_path):
         script = tmp_path / "up.py"
         script.write_text(

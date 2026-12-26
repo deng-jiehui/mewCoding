@@ -23,7 +23,9 @@ SLEEP = command("import time; time.sleep(20)")
 
 @pytest.fixture
 def spawning(monkeypatch):
-    spawn = asyncio.create_subprocess_exec
+    # Windows 需要将整条命令交给 shell，不能按 C 参数重新转义。
+    api = "create_subprocess_shell" if os.name == "nt" else "create_subprocess_exec"
+    spawn = getattr(asyncio, api)
     created = asyncio.Queue()
     release = asyncio.Event()
 
@@ -33,7 +35,7 @@ def spawning(monkeypatch):
         await release.wait()
         return proc
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", delayed)
+    monkeypatch.setattr(asyncio, api, delayed)
     return created, release
 
 

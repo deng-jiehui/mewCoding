@@ -150,19 +150,23 @@ async def _reap(start: asyncio.Task, output: asyncio.Task | None) -> None:
 async def run_shell(
     command: str, cwd: Path, timeout: float, *, isolated: bool,
 ) -> CommandOutput:
-    argv = ([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", command]
-            if os.name == "nt" else ["/bin/sh", "-c", command])
+    # cmd 的引号规则与 C 运行库不同，不能用 list2cmdline 再转义一次。
+    argv = command if os.name == "nt" else ["/bin/sh", "-c", command]
     return await run_process(argv, cwd, timeout, isolated=isolated)
 
 
 async def run_process(
-    argv: list[str], cwd: Path, timeout: float, *, isolated: bool, data: bytes | None = None,
+    argv: list[str] | str, cwd: Path, timeout: float, *, isolated: bool, data: bytes | None = None,
 ) -> CommandOutput:
     cwd = cwd.resolve()
     with TemporaryDirectory(prefix="mewcode-command-") as temp:
         scratch = Path(temp).resolve()
         env = {key: value for key, value in os.environ.items() if key in _ENV_KEYS}
+        # 输出按 UTF-8 解码，避免 Windows 子 Python 随系统代码页切换。
+        env.setdefault("PYTHONIOENCODING", "utf-8")
         if isolated:
+            if isinstance(argv, str):
+                raise IsolationError("本机缺少支持的命令隔离后端")
             git_dir = _linked_git_dir(cwd)
             argv, shell_home = _isolated_command(argv, cwd, scratch, git_dir)
             if git_dir is not None:
@@ -173,12 +177,17 @@ async def run_process(
             env[key] = str(shell_home)
         options = ({"start_new_session": True} if os.name == "posix"
                    else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
-        start = asyncio.create_task(asyncio.create_subprocess_exec(
-            *argv, cwd=cwd, env=env,
+        options.update(
+            cwd=cwd, env=env,
             stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, **options,
-        ))
+            stderr=asyncio.subprocess.PIPE,
+        )
+        start = asyncio.create_task(
+            asyncio.create_subprocess_shell(argv, **options)
+            if isinstance(argv, str)
+            else asyncio.create_subprocess_exec(*argv, **options)
+        )
         output = None
         try:
             proc = await asyncio.shield(start)
