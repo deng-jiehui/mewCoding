@@ -45,6 +45,63 @@ def _free_names(source: str) -> set[str]:
     return used - defined
 
 
+def guard_method_tail(original: bytes, source: str, first: int, last: int) -> None:
+    """保护被整行替换截断的方法。只拒绝未改动的尾部产生新未绑定引用的情形。"""
+    if len(original) > _MAX_CHARS or len(source) > _MAX_CHARS:
+        return
+    try:
+        before = original.decode("utf-8")
+        if _DYNAMIC.search(before) or _DYNAMIC.search(source):
+            return
+        if re.search(r"[\v\f\x1c-\x1e\x85\u2028\u2029]", before + source):
+            return
+        old = before.splitlines()
+        if last >= len(old) or not any(
+            re.match(r"\s*(?:async\s+)?def\s+", row) for row in old[first - 1 : last]
+        ):
+            return
+        if sum(c in "+-*/~^@&|%<>()[]{}:" for c in before + source) > 8192:
+            return
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(before)
+            tails = [
+                node.end_lineno
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.end_lineno
+                and first <= node.lineno <= last < node.end_lineno
+            ]
+            if not tails:
+                return
+            missing = _free_names(source) - _free_names(before)
+            if not missing:
+                return
+            shift = len(source.splitlines()) - len(old)
+            end = max(tails)
+            broken = any(
+                isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Load)
+                and node.id in missing
+                and last < node.lineno - shift <= end
+                for node in ast.walk(ast.parse(source))
+            )
+    except (
+        SyntaxError,
+        ValueError,
+        RecursionError,
+        OverflowError,
+        MemoryError,
+        SystemError,
+    ):
+        return
+    if broken:
+        raise ValueError(
+            "文件预检未写入。替换跨入了未完整覆盖的函数，保留的函数体出现新的未定义引用。"
+            "原文件未变。请在下一定义或装饰器之前结束替换，或先读取并处理完整函数。"
+        )
+
+
 def _optional_assignments(init: ast.FunctionDef) -> set[str]:
     """仅识别默认值为 None 的同名参数直接赋值，不推断复杂控制流。"""
     args = init.args

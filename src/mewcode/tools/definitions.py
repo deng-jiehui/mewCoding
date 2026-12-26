@@ -74,6 +74,74 @@ def definitions(data: bytes) -> tuple[Definition, ...]:
     return tuple(found)
 
 
+def visible_functions(data: bytes, first: int, last: int) -> tuple[Definition, ...]:
+    """行号编辑的补充提示。只保留完整可见的函数名及行号，绝不扩大读取范围。"""
+    if len(data) > 96 * 1024 or last < first:
+        return ()
+    try:
+        source = data.decode("utf-8")
+        if re.search(r"[\v\f\x1c-\x1e\x85\u2028\u2029]", source):
+            return ()
+        if len(_PUNCTUATION.findall(source)) > 8192:
+            return ()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, OverflowError, MemoryError):
+        return ()
+    items = []
+    for block in tree.body:
+        for node in block.body if isinstance(block, ast.ClassDef) else (block,):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            start = (
+                node.decorator_list[0].lineno if node.decorator_list else node.lineno
+            )
+            if (
+                node.end_lineno
+                and first <= start <= node.end_lineno <= last
+                and _IDENTIFIER.fullmatch(node.name)
+            ):
+                items.append((node.name, start, node.end_lineno))
+                if len(items) == 12:
+                    return tuple(items)
+    return tuple(items)
+
+
+def function_hint(ctx: ToolContext) -> str:
+    """只提示最近显示的文件。多文件时明确相对路径，避免行号被当作另一文件的。"""
+    turn = ctx.turn.id if ctx.turn else ""
+    if not ctx.read_spans:
+        return ""
+    path, span = next(reversed(ctx.read_spans.items()))
+    if span.turn_id != turn or not span.functions:
+        return ""
+    prefix = ""
+    if len(ctx.read_spans) > 1:
+        try:
+            prefix = path.relative_to(ctx.cwd).as_posix()
+        except ValueError:
+            return ""
+        if not _PATH.fullmatch(prefix) or any(
+            part.startswith(".") for part in prefix.split("/")
+        ):
+            return ""
+        prefix += " "
+    labels = []
+    for name, first, last in span.functions:
+        if sum(map(len, labels)) + len(name) > 280:
+            break
+        labels.append(f"{name} {first}-{last}")
+    if not labels:
+        return ""
+    return (
+        prefix
+        + "当前完整可见的函数范围（含装饰器）："
+        + "，".join(labels)
+        + "。避免误删相邻定义。"
+    )
+
+
 def _preview(source: str) -> bool:
     if len(source) > 96 * 1024 or len(_PUNCTUATION.findall(source)) > 8192:
         return False

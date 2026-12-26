@@ -8,8 +8,14 @@ from pydantic import BaseModel, Field, model_validator
 
 from mewcode.providers.base import ToolSpec
 from mewcode.tools.base import Tool, ToolContext, ToolResult
-from mewcode.tools.definitions import definition_edit, definitions, guard_python
-from mewcode.tools.diagnostics import feedback
+from mewcode.tools.definitions import (
+    definition_edit,
+    definitions,
+    function_hint,
+    guard_python,
+    visible_functions,
+)
+from mewcode.tools.diagnostics import feedback, guard_method_tail
 from mewcode.tools.registry import truncate
 from mewcode.tools.source_page import page
 from mewcode.tools.spans import ReadSpan, edit_exact, lf, newline
@@ -22,7 +28,12 @@ def _is_binary(data: bytes) -> bool:
 
 
 def _write_text(
-    ctx: ToolContext, file: WorkspaceFile, content: str, before: bytes | None
+    ctx: ToolContext,
+    file: WorkspaceFile,
+    content: str,
+    before: bytes | None,
+    *,
+    line_range: tuple[int, int] | None = None,
 ) -> None:
     if (
         ctx.syntax_guard == "verified"
@@ -30,6 +41,8 @@ def _write_text(
         and file.path.suffix.lower() == ".py"
     ):
         guard_python(content, original=before)
+        if line_range:
+            guard_method_tail(before, content, *line_range)
     after = content.encode("utf-8")
     file.stream.seek(0)
     file.stream.write(after)
@@ -92,6 +105,9 @@ class ReadFileTool(Tool):
                 start + 1,
                 start + shown,
                 definitions=definitions(data) if complete else (),
+                functions=visible_functions(data, start + 1, start + shown)
+                if p.suffix == ".py"
+                else (),
             )
         return ToolResult(output)
 
@@ -191,6 +207,8 @@ class EditFileTool(Tool):
             )
             if prefer_lines:
                 how += "用户限定一行，start_line 与 end_line 选同一行，new_string 只写该行。"
+            else:
+                how += function_hint(ctx)
         else:
             props["old_string"] = {"type": "string", "description": "唯一匹配的原文"}
             how = "先读取文件，给出唯一匹配的 old_string。"
@@ -265,7 +283,15 @@ class EditFileTool(Tool):
                         "若此处已满足要求，请核对其他调用处或进行获准的检查。",
                         is_error=True,
                     )
-                _write_text(ctx, file, updated, before)
+                _write_text(
+                    ctx,
+                    file,
+                    updated,
+                    before,
+                    line_range=(start_line, end_line)
+                    if start_line is not None and end_line is not None
+                    else None,
+                )
                 ctx.read_spans.pop(file.path, None)
                 return ToolResult(
                     f"已更新 {file.path}"

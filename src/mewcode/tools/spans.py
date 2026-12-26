@@ -52,12 +52,27 @@ class ReadSpan:
     first: int
     last: int
     definitions: tuple[Definition, ...] = field(default=(), repr=False)
+    functions: tuple[Definition, ...] = field(default=(), repr=False)
 
     @classmethod
     def record(
-        cls, turn_id: str, content: bytes, first: int, last: int, *, definitions=()
+        cls,
+        turn_id: str,
+        content: bytes,
+        first: int,
+        last: int,
+        *,
+        definitions=(),
+        functions=(),
     ):
-        return cls(turn_id, hashlib.sha256(content).digest(), first, last, definitions)
+        return cls(
+            turn_id,
+            hashlib.sha256(content).digest(),
+            first,
+            last,
+            definitions,
+            functions,
+        )
 
     def replace(self, turn_id: str, data: bytes, start: int, end: int, new: str) -> str:
         if self.turn_id != turn_id:
