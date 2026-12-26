@@ -172,18 +172,23 @@ class EditFileTool(Tool):
         if not prefer_lines and (selected := definition_edit(ctx)):
             return selected
         turn = ctx.turn.id if ctx.turn else ""
-        by_line = any(span.turn_id == turn for span in ctx.read_spans.values())
+        ranges = [span for span in ctx.read_spans.values() if span.turn_id == turn]
         props = {"path": {"type": "string", "description": "目标文件路径"}}
-        if by_line:
+        if ranges:
+            # 模型看到当前批次可能的行号上下限，执行时仍需核对单个文件的最新版本和范围。
+            bounds = {
+                "type": "integer",
+                "minimum": min(span.first for span in ranges),
+                "maximum": max(span.last for span in ranges),
+            }
             props.update(
-                start_line={"type": "integer", "minimum": 1, "description": "首行号"},
-                end_line={
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "末行号，包含该行",
-                },
+                start_line={**bounds, "description": "原文件首行号"},
+                end_line={**bounds, "description": "原文件末行号，包含该行"},
             )
-            how = "按本轮最近一次 read_file 的行号替换整行，包含首末行。"
+            how = (
+                "按该文件最近一次 read_file 显示的原文件行号替换整行，包含首末行。"
+                "新内容可有更多行，不要据此增大 end_line。"
+            )
             if prefer_lines:
                 how += "用户限定一行，start_line 与 end_line 选同一行，new_string 只写该行。"
         else:
@@ -255,7 +260,11 @@ class EditFileTool(Tool):
                     ):
                         guard_python(updated)
                 if before == updated.encode("utf-8"):
-                    return ToolResult("替换前后内容相同，无变化。", is_error=True)
+                    return ToolResult(
+                        "替换前后内容相同，无变化。不要重复相同替换。"
+                        "若此处已满足要求，请核对其他调用处或进行获准的检查。",
+                        is_error=True,
+                    )
                 _write_text(ctx, file, updated, before)
                 ctx.read_spans.pop(file.path, None)
                 return ToolResult(

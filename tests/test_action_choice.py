@@ -340,3 +340,68 @@ async def test_local_line_fields_remain_required_between_edits_and_after_a_rejec
         assert "tool_choice" not in body
     assert "start_line" not in required(bodies[4])
     assert all((tmp_path / p).read_text() == "n = 2\n" for p in ("a.py", "b.py"))
+
+
+async def test_local_bounds_follow_current_reads_and_never_expand_edit_rights(tmp_path):
+    from mewcode.tools import ToolContext, default_registry
+    from mewcode.tools.spans import ReadSpan
+    from mewcode.turn import TurnState
+
+    ctx = ToolContext(tmp_path, turn=TurnState())
+    reg = default_registry()
+    editor = reg.get("edit_file")
+
+    def bounds(first, last):
+        spec = editor.action_spec(ctx)
+        for field in ("start_line", "end_line"):
+            schema = spec.parameters["properties"][field]
+            assert (schema["minimum"], schema["maximum"]) == (first, last)
+        assert "新内容" in spec.description and "原文件" in spec.description
+        assert str(tmp_path) not in str(spec.parameters)
+
+    path = tmp_path / "notes.txt"
+    data = b"a\nb\nc\nd\ne\n"
+    path.write_bytes(data)
+    ctx.read_spans[tmp_path / "prior"] = ReadSpan.record("old", b"w", 1, 900)
+    await reg.execute(ctx, "read_file", {"path": path.name, "offset": 2, "limit": 2})
+    bounds(2, 3)
+    other = tmp_path / "second.txt"
+    other.write_bytes(data)
+    await reg.execute(ctx, "read_file", {"path": other.name, "offset": 5})
+    bounds(2, 5)
+    bad = await reg.execute(
+        ctx,
+        "edit_file",
+        {"path": path.name, "start_line": 2, "end_line": 5, "new_string": "skip"},
+    )
+    assert bad.is_error and path.read_bytes() == data and not ctx.turn.changes
+    await reg.execute(ctx, "read_file", {"path": other.name, "offset": 50})
+    bounds(2, 3)
+    await reg.execute(ctx, "read_file", {"path": path.name, "offset": 4})
+    bounds(4, 5)
+    assert "maximum" not in editor.spec().parameters["properties"]["start_line"]
+    await ctx.session.aclose()
+
+
+async def test_identical_edit_is_not_a_change_and_keeps_the_read_version(tmp_path):
+    from mewcode.tools import ToolContext, default_registry
+    from mewcode.turn import TurnState
+
+    ctx = ToolContext(tmp_path, turn=TurnState())
+    reg = default_registry()
+    path = tmp_path / "job.py"
+    path.write_bytes(b"value = 1\n")
+    await reg.execute(ctx, "read_file", {"path": path.name})
+    args = {
+        "path": path.name,
+        "start_line": 1,
+        "end_line": 1,
+        "new_string": "value = 1",
+    }
+    result = await reg.execute(ctx, "edit_file", args)
+    assert result.is_error and "无变化" in result.content
+    assert "不要重复" in result.content
+    assert not ctx.turn.changes and path in ctx.read_spans
+    changed = await reg.execute(ctx, "edit_file", {**args, "new_string": "value = 2"})
+    assert not changed.is_error and len(ctx.turn.changes) == 1
+    await ctx.session.aclose()
