@@ -212,3 +212,52 @@ async def test_github_programming_language_is_first_party_structured_evidence():
             Query(queries=[QUESTION], topic="code")
         )
     assert "Python" in report.sources[0].excerpt
+
+
+@pytest.mark.parametrize(
+    "response,budget,expected",
+    [("connect", 2, 2), (503, 2, 2), (429, 2, 1), (503, 1, 1)],
+)
+async def test_budgeted_transient_retry_for_public_lookups(response, budget, expected):
+    calls = []
+
+    def receive(request):
+        calls.append(request)
+        if len(calls) == 1:
+            if response == "connect":
+                raise httpx.ConnectError("private diagnostic")
+            return httpx.Response(response)
+        return httpx.Response(
+            200,
+            json={
+                "pages": [
+                    {
+                        "key": "Python",
+                        "title": "Python",
+                        "excerpt": "Python is a language.",
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as h:
+        report = await Research(Sources(h, public=True)).search(
+            Query(queries=["Python"]), budget=budget
+        )
+    assert len(calls) == report.calls == expected
+    assert len(report.attempts) == expected and report.attempts[0].status == "error"
+    assert bool(report.sources) == (expected == 2)
+    assert "diagnostic" not in report.model_dump_json()
+    if expected == 2:
+        assert report.attempts[1].status == "ok" and not report.uncovered
+
+
+async def test_no_automatic_paid_retry_after_ambiguous_transport_failure():
+    def down(request):
+        raise httpx.ConnectError("down")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(down)) as h:
+        report = await Research(Sources(h, tavily="x", brave="y", deepseek="z")).search(
+            Query(queries=["Python"])
+        )
+    assert report.calls == 3 and not report.sources

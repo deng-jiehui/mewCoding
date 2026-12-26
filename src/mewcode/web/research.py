@@ -257,24 +257,56 @@ class Research:
                 entities[i] if engine in {"wikipedia", "github"} else query.queries[i]
             )
 
+        def record(engine, i, hits, warning):
+            report.attempts.append(
+                Attempt(
+                    engine=engine,
+                    index=i + 1,
+                    query=lookup(engine, i)[:80],
+                    returned=len(hits),
+                    status="error" if warning else "ok" if hits else "empty",
+                )
+            )
+
         async def run(engine, index):
+            transient = False
             try:
                 async with asyncio.timeout(self.timeout), gate:
                     hits = await self.sources.fetch(
                         engine, lookup(engine, index), query
                     )
-                    return hits, ""
+                    return hits, "", False
             except httpx.HTTPStatusError as error:
+                transient = error.response.status_code in {502, 503, 504}
                 reason = f"HTTP {error.response.status_code}"
             except (TimeoutError, httpx.TimeoutException):
                 reason = "超时"
-            except httpx.HTTPError:
+            except httpx.HTTPError as error:
+                transient = isinstance(
+                    error, (httpx.NetworkError, httpx.RemoteProtocolError)
+                )
                 reason = "连接失败"
             except (TypeError, ValueError):
                 reason = "响应无效"
-            return [], f"{engine} 查询{index + 1} {reason}"
+            return [], f"{engine} 查询{index + 1} {reason}", transient
 
         batches = await asyncio.gather(*(run(*job) for job in jobs))
+        # 只对免密或自建源的瞬时故障重试一次，不重放外部计费请求或限流响应。
+        retry = []
+        for pos, ((engine, i), (hits, warning, transient)) in enumerate(
+            zip(jobs, batches)
+        ):
+            record(engine, i, hits, warning)
+            if transient and engine in {"github", "wikipedia", "searxng"}:
+                retry.append(pos)
+        retry = retry[: search_budget - len(jobs)]
+        if retry:
+            await asyncio.sleep(0.15)
+            again = await asyncio.gather(*(run(*jobs[pos]) for pos in retry))
+            report.calls += len(retry)
+            for pos, batch in zip(retry, again):
+                batches[pos] = batch
+                record(*jobs[pos], batch[0], batch[1])
         records: dict[str, Evidence] = {}
         scores: dict[str, float] = {}
         today = datetime.now(UTC).date()
@@ -289,16 +321,7 @@ class Research:
             else set()
             for q, entity, tokens in zip(query.queries, entities, keywords)
         ]
-        for (engine, i), (hits, warning) in zip(jobs, batches):
-            report.attempts.append(
-                Attempt(
-                    engine=engine,
-                    index=i + 1,
-                    query=lookup(engine, i)[:80],
-                    returned=len(hits),
-                    status="error" if warning else "ok" if hits else "empty",
-                )
-            )
+        for (engine, i), (hits, warning, _) in zip(jobs, batches):
             if warning:
                 report.warnings.append(warning)
             seen = set()
