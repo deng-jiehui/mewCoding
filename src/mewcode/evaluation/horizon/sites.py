@@ -31,12 +31,34 @@ CASES = (
 )
 
 
+RESERVE = (
+    ("CSS grid layout MDN", "developer.mozilla.org"),
+    ("Kubernetes Pods concepts", "kubernetes.io"),
+    ("NOAA Tides and Currents", "noaa.gov"),
+    ("IMF data portal", "imf.org"),
+    ("International Committee of the Red Cross Geneva Conventions", "icrc.org"),
+    ("RISC-V ratified specifications", "riscv.org"),
+    ("国家自然科学基金委员会 项目指南", "nsfc.gov.cn"),
+    ("中国互联网络信息中心 统计报告", "cnnic.cn"),
+    ("中国科学技术大学 本科招生", "ustc.edu.cn"),
+    ("上海博物馆 参观预约", "shanghaimuseum.net"),
+    ("苏州博物馆 开放时间", "szmuseum.com"),
+    ("北京大学 官网", "pku.edu.cn"),
+)
+
+
+def _cases(split):
+    if split not in {"dev", "holdout"}:
+        raise ValueError("未知的检索组")
+    return CASES if split == "dev" else RESERVE
+
+
 def plan():
     items = list(range(len(CASES)))
     return [[i] for i in items] + [items[i::4] for i in range(4)]
 
 
-def _ranks(row, indices):
+def _ranks(row, indices, cases):
     sources = row["sources"]
     if (
         not isinstance(sources, list)
@@ -65,7 +87,7 @@ def _ranks(row, indices):
             raise ValueError("来源域名或子查询编号有误")
         for match in matches:
             pos = match - 1
-            target = CASES[indices[pos]][1]
+            target = cases[indices[pos]][1]
             if not ranks[pos] and (host == target or host.endswith("." + target)):
                 ranks[pos] = rank
     return ranks
@@ -84,16 +106,17 @@ def _summary(groups):
     }
 
 
-def score(rows: list[dict]) -> dict:
+def score(rows: list[dict], *, split="dev") -> dict:
+    cases = _cases(split)
     if not isinstance(rows, list) or len(rows) != len(plan()):
         raise ValueError("缺少独立或组合查询")
     try:
-        ranks = [_ranks(r, group) for r, group in zip(rows, plan(), strict=True)]
+        ranks = [_ranks(r, group, cases) for r, group in zip(rows, plan(), strict=True)]
     except (TypeError, KeyError, AttributeError) as exc:
         raise ValueError("站点检索归档无效") from exc
     return {
-        "schema": "general-sites-1",
-        "suite": hashlib.sha256(json.dumps([CASES, plan()]).encode()).hexdigest(),
+        "schema": "general-sites-1" if split == "dev" else "general-sites-holdout-1",
+        "suite": hashlib.sha256(json.dumps([cases, plan()]).encode()).hexdigest(),
         "singles": _summary(ranks[: len(CASES)]),
         "groups": _summary(ranks[len(CASES) :]),
         "calls": sum(r["calls"] for r in rows),
@@ -103,16 +126,20 @@ def score(rows: list[dict]) -> dict:
 
 
 def regrade(record: dict):
-    if not isinstance(record, dict) or score(record.get("rows")) != record:
+    if not isinstance(record, dict):
+        raise ValueError("无效站点记录")
+    split = "holdout" if record.get("schema") == "general-sites-holdout-1" else "dev"
+    if score(record.get("rows"), split=split) != record:
         raise ValueError("复判与原始站点记录不一致")
     return record
 
 
-async def run(client):
+async def run(client, *, split="dev"):
+    cases = _cases(split)
     rows = []
     for group in plan():
         response = await client.post(
-            "/v1/search", json={"queries": [CASES[i][0] for i in group], "limit": 6}
+            "/v1/search", json={"queries": [cases[i][0] for i in group], "limit": 6}
         )
         payload = response.raise_for_status().json()
         sources = []
@@ -129,12 +156,13 @@ async def run(client):
                 "sources": sources,
             }
         )
-    return score(rows)
+    return score(rows, split=split)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=endpoint, default="http://127.0.0.1:8080")
+    parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--output", type=Path)
     mode.add_argument("--regrade", type=Path)
@@ -153,7 +181,7 @@ def main():
             follow_redirects=False,
             timeout=150,
         ) as client:
-            return await run(client)
+            return await run(client, split=args.split)
 
     if args.regrade:
         result = regrade(json.loads(args.regrade.read_text("utf8")))

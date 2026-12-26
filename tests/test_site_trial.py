@@ -102,3 +102,30 @@ async def test_site_trial_refuses_inconsistent_hosts():
     ) as client:
         with pytest.raises(ValueError):
             await sites.run(client)
+
+
+async def test_second_set_is_disjoint_and_not_interchangeable():
+    from mewcode.evaluation.horizon import sites
+
+    first = set(dict(sites.CASES).values())
+    sent = set()
+
+    def collect(req):
+        payload = json.loads(req.content)
+        sent.update(payload["queries"])
+        return httpx.Response(
+            200, json={"sources": [], "calls": 1, "warnings": ["partial"]}
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(collect), base_url="http://test"
+    ) as client:
+        record = await sites.run(client, split="holdout")
+    assert sent == set(dict(sites.RESERVE)) and not sent.intersection(dict(sites.CASES))
+    assert len(sites.RESERVE) == 12
+    assert not first.intersection(dict(sites.RESERVE).values())
+    assert record["warnings"] == len(sites.plan())
+    assert sites.regrade(record)["singles"]["top6"] == 0
+    record["schema"] = "general-sites-1"
+    with pytest.raises(ValueError):
+        sites.regrade(record)
