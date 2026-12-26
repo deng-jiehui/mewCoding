@@ -28,6 +28,7 @@ dev = [
 
 [project.scripts]
 mewcode = "mewcode.cli:main"
+mewcode-learn = "mewcode.evolution.adaptation:main"
 mewcode-eval = "mewcode.evaluation.web:main"
 mewcode-regression = "mewcode.evaluation.regression:main"
 

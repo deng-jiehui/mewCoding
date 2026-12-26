@@ -106,6 +106,15 @@ class SkillManager:
         out.add(SKILL_TOOL_NAME)  # 激活入口恒在，不被白名单锁死
         return frozenset(out)
 
+    def active_versions(self) -> dict[str, str]:
+        """仅同来源、同正文、同工具边界的技能复用经验。"""
+        from mewcode.evolution.adaptation import digest
+
+        return {
+            name: digest(repr((s.stub.layer, s.stub.mode, s.stub.tools, s.body)))
+            for name, (s, _) in self._active.items() if s.stub.mode == "shared"
+        }
+
     def active_names(self) -> set[str]:
         return set(self._active)
 

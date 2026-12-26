@@ -6,6 +6,7 @@ from pathlib import Path
 
 from mewcode.agent.events import AgentDone
 from mewcode.subagent.coordination import Collaboration
+from mewcode.evolution.adaptation import learning_turn
 from mewcode.agent.loop import AgentLoop
 from mewcode.turn import TurnState
 from mewcode.compaction import Compactor
@@ -36,6 +37,7 @@ async def run_once(config, provider, registry, permission, prompt, *, plan, allo
         verification_commands=config.verification_commands,
         verification_trusted=trusted,
         collaboration=Collaboration(config, prompt),
+        learning=learning_turn(config, cwd, prompt),
     )
     try:
         async for event in loop.run(

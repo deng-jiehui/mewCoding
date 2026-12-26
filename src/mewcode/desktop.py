@@ -36,6 +36,7 @@ from mewcode.skills.loader import scan_layers
 from mewcode.skills.manager import SkillManager
 from mewcode.skills.tool import SkillTool
 from mewcode.subagent.coordination import Collaboration
+from mewcode.evolution.adaptation import allow_legacy_note, learning_turn
 from mewcode.subagent.manager import BackgroundManager
 from mewcode.subagent.model import scan as scan_agent_roles
 from mewcode.subagent.runner import RunnerDeps, launch_fork
@@ -297,6 +298,7 @@ async def serve(config: Config, warnings: list[str]) -> None:
                              compactor=compactor,
                              verification_commands=config.verification_commands,
                              collaboration=Collaboration(config, text),
+                             learning=learning_turn(config, context.cwd, text, skills),
                              verification_trusted=trusted)
             reply = []
             async for event in loop.run(conv, system=build_system(config, extra_modules=modules,
@@ -331,7 +333,7 @@ async def serve(config: Config, warnings: list[str]) -> None:
             if reason == "completed":
                 if enabled_hooks:
                     await enabled_hooks.fire("assistant_message", {"text": "".join(reply)})
-                if notes and not context.allow_read_only and notes.should_update(text):
+                if notes and not context.allow_read_only and allow_legacy_note(text) and notes.should_update(text):
                     context.session.start_job(update_notes(text, "".join(reply)))
         except asyncio.CancelledError:
             reason = "cancelled"

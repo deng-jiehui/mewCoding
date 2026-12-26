@@ -90,6 +90,18 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
             host.show(f"  · 压缩[{ce.kind}]: {ce.detail}", "dim")
         host.show(f"已恢复会话 {path.stem}（{len(msgs)} 条消息）", "dim")
 
+    async def learn(host: CommandHost, args: str) -> None:
+        from mewcode.evolution.adaptation import LocalLearning
+
+        cwd = env.tool_ctx.cwd if env.tool_ctx else Path.cwd()
+        if not env.config.memory_enabled or not env.config.adaptive_learning:
+            host.show("自适应学习已关闭", "dim")
+            return
+        try:
+            host.show(LocalLearning(Path.home(), cwd).control(args))
+        except (OSError, ValueError) as error:
+            host.show(str(error), "warn")
+
     async def memory(host: CommandHost, args: str) -> None:
         if env.note_store is None:
             host.show("记忆功能已禁用（memory_enabled=false）", "dim")
@@ -243,6 +255,11 @@ def register_builtins(reg: CommandRegistry, env: CommandEnv) -> None:
         desc="会话存档列表 / 恢复历史会话",
         usage="/session [N|id前缀]", aliases=("resume",),
         arg_hint="N 或 id 前缀",
+    ))
+    reg.register(Command(
+        name="learn", handler=learn, kind="local",
+        desc="查看、评价、回滚或清除自适应经验",
+        usage="/learn [show|good|bad|rollback 技能名|forget]",
     ))
     reg.register(Command(
         name="memory", handler=memory, kind="local",

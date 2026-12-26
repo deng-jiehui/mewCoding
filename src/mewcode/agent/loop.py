@@ -46,6 +46,7 @@ from mewcode.turn import TurnState
 if TYPE_CHECKING:
     from mewcode.compaction import Compactor
     from mewcode.subagent.coordination import Collaboration
+    from mewcode.evolution.adaptation import LearningTurn
 
 # 执行被取消时补进历史的中断结果（保证悬空 tool_use 都有 tool_result）
 _INTERRUPTED = "（执行被用户中断）"
@@ -81,6 +82,7 @@ class AgentLoop:
         verification_commands: tuple[str, ...] = (),
         verification_trusted: bool = True,
         collaboration: "Collaboration | None" = None,
+        learning: "LearningTurn | None" = None,
     ) -> None:
         self._provider = provider
         self._reg = registry
@@ -92,6 +94,7 @@ class AgentLoop:
         self._verification_commands = verification_commands
         self._verification_trusted = verification_trusted
         self._team = None if ctx.subagent_kind else collaboration
+        self._learning = None if ctx.subagent_kind else learning
 
     async def run(
         self,
@@ -127,6 +130,10 @@ class AgentLoop:
             raise
         finally:
             await run.finish(reason)
+        if self._learning and not self._ctx.allow_read_only:
+            await self._learning.finish(self._ctx.turn, reason)
+            if self._learning.error:
+                yield CoordinationOut(self._learning.error)
         # 终态发布前完成回收，即使调用方收到 AgentDone 就停止迭代。
         yield AgentDone(reason)
 
@@ -153,6 +160,9 @@ class AgentLoop:
             rtext = (
                 self._reminder.reminder_for(n) if self._reminder else None
             )
+            if self._learning:
+                await self._learning.refresh()
+                rtext = "\n\n".join(filter(None, (rtext, self._learning.feedback)))
             if self._team and self._team.feedback:
                 rtext = "\n\n".join(filter(None, (rtext, self._team.feedback)))
             if rtext:
@@ -242,6 +252,8 @@ class AgentLoop:
                     yield out
                     if isinstance(out, ToolCallEnd):
                         results[out.id] = out.result
+                        if self._learning:
+                            self._learning.record(out.name, out.result)
             except asyncio.CancelledError:
                 interrupted = True
 

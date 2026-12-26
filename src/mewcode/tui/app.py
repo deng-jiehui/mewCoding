@@ -56,6 +56,7 @@ from mewcode.skills import scan_layers
 from mewcode.skills.manager import SkillManager
 from mewcode.skills.tool import SkillTool
 from mewcode.subagent.coordination import Collaboration
+from mewcode.evolution.adaptation import allow_legacy_note, learning_turn
 from mewcode.subagent.manager import BackgroundManager
 from mewcode.subagent.model import scan as scan_agent_roles
 from mewcode.subagent.runner import RunnerDeps, launch_fork
@@ -547,6 +548,7 @@ async def run_repl(
             verification_commands=config.verification_commands,
             verification_trusted=trusted,
             collaboration=Collaboration(config, text) if turn is None else None,
+            learning=learning_turn(config, ctx.cwd, text, skill_manager) if turn is None else None,
         )
         modules = build_extra()
         if plan_text := ctx.turn.plan_text():
@@ -635,7 +637,7 @@ async def run_repl(
                 "assistant_message", {"text": "".join(reply_parts)}
             )
         if reason == "completed" and not in_plan and note_store is not None:
-            if note_store.should_update(text):
+            if turn is None and allow_legacy_note(text) and note_store.should_update(text):
                 reply = "".join(reply_parts)
 
                 async def _update() -> None:

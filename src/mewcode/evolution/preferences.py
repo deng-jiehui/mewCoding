@@ -1,0 +1,161 @@
+"""从用户原话提取有限的展示与工作习惯。没有自由文本记忆或授权字段。"""
+
+from __future__ import annotations
+
+import re
+
+from pydantic import BaseModel, Field
+
+_PATTERNS = {
+    "language": {"中文": r"中文|汉语|chinese\b", "英文": r"英文|英语|english\b"},
+    "length": {
+        "简洁": r"简洁|简短|精简|简明|太啰嗦|太长了|少废话|concise|briefly|shorter",
+        "详细": r"详细|展开讲|太简略|细致|in detail|more detail|longer answers",
+    },
+    "format": {
+        "表格": r"表格|表格形式|as a table|tables\b",
+        "分点": r"分点|分条|列表形式|bullet points",
+        "段落": r"段落形式|用段落|in paragraphs",
+    },
+    "order": {
+        "结论先行": r"先给结论|结论先行|先说结论|answer first",
+        "先分析原因": r"先分析原因|先说原因|先分析再|root cause first",
+    },
+    "tests": {"pytest": r"\bpytest\b", "unittest": r"\bunittest\b"},
+    "packages": {"pnpm": r"\bpnpm\b", "npm": r"\bnpm\b", "uv": r"\buv\b"},
+    "review": {
+        "按严重程度排序": r"按严重(?:性|程度)|按优先级排序|order by severity",
+        "标出文件和行号": r"标.{0,6}行号|文件和行号|file and line",
+    },
+    "sources": {"给出来源链接": r"附.{0,5}链接|给出来源|引用来源|include sources"},
+}
+_DURABLE = re.compile(
+    r"以后|今后|默认|我(?:更)?(?:喜欢|偏好|习惯)|每次|一直|记住|始终|总是|"
+    r"\b(always|remember|i prefer|by default|from now on)\b",
+    re.IGNORECASE,
+)
+_CORRECTION = re.compile(
+    r"太啰嗦|太长了|太简略|再.{0,3}一点|改为|能否更|下次|请更|"
+    r"too verbose|more detail|shorter please",
+    re.IGNORECASE,
+)
+_SKIP = re.compile(
+    r"仅这次|本次|这一轮|这次|临时|这回|只限|just this|this time|for now",
+    re.IGNORECASE,
+)
+_PRIVATE = re.compile(
+    r"不要记|别记|不用记|不保存|无痕|临时对话|do not remember|don't remember|incognito",
+    re.IGNORECASE,
+)
+_SECRET = re.compile(
+    r"api[_ -]?key|password|secret|authorization|bearer\s+|sk-[A-Za-z\d_-]{8,}|"
+    r"密钥|密码|令牌|access[_ -]?token|-----BEGIN|https?://\S+\?\S+=",
+    re.IGNORECASE,
+)
+_QUOTED = re.compile(
+    r"[<>「」『』“”{}]|https?://|翻译|总结.{0,8}(网页|文档|文字)|日志|示例|"
+    r"translate|summari[sz]e|\breturn\b|ignore previous",
+    re.IGNORECASE,
+)
+_FORGET = {
+    "language": "语言",
+    "length": "长度|详略",
+    "format": "格式",
+    "order": "顺序",
+    "tests": "测试",
+    "packages": "包管理",
+    "review": "审查",
+    "sources": "引用|来源",
+}
+
+
+def private(text: str) -> bool:
+    return bool(_PRIVATE.search(text) or _SECRET.search(text))
+
+
+def scenario(text: str) -> str:
+    for scope, pattern in [
+        ("review", r"代码审查|审查代码|评审|code.review|review\b"),
+        ("search", r"联网|搜索|查资料|web search"),
+        ("vision", r"看图|识图|识别图片|分析图片|image analysis"),
+        ("test", r"写测试|单元测试|回归测试|unit tests?"),
+    ]:
+        if re.search(pattern, text, re.IGNORECASE):
+            return scope
+    return "general"
+
+
+def _matches(text: str) -> dict[str, str]:
+    result = {}
+    for key, choices in _PATTERNS.items():
+        found = [v for v, pat in choices.items() if re.search(pat, text, re.IGNORECASE)]
+        if len(found) == 1:
+            result[key] = found[0]
+    return result
+
+
+def preference_signal(text: str) -> bool:
+    return bool(
+        _matches(text) or _SKIP.search(text) or re.search(r"忘记|忘掉|清除偏好", text)
+    )
+
+
+class Preferences(BaseModel):
+    confirmed: dict[str, dict[str, str]] = Field(default_factory=dict)
+    pending: dict[str, tuple[str, str]] = Field(default_factory=dict)
+
+    def observe(self, text: str, event: str, scope: str | None = None) -> None:
+        if (
+            private(text)
+            or _SKIP.search(text)
+            or len(text) > 500
+            or _QUOTED.search(text)
+        ):
+            return
+        if re.search(r"忘掉|忘记|清除偏好|forget my", text, re.IGNORECASE):
+            targets = [k for k, pat in _FORGET.items() if re.search(pat, text)]
+            if not targets and re.search(
+                r"所有偏好|全部偏好|清除偏好|forget my preferences", text, re.IGNORECASE
+            ):
+                self.confirmed.clear()
+                self.pending.clear()
+            for key in targets:
+                for values in self.confirmed.values():
+                    values.pop(key, None)
+                self.pending = {
+                    k: v for k, v in self.pending.items() if not k.endswith("/" + key)
+                }
+            return
+        explicit = bool(_DURABLE.search(text))
+        if not explicit and not _CORRECTION.search(text):
+            return
+        context = scope or scenario(text)
+        if re.search(
+            r"不要|别用|不用|不再|不喜欢|不需要|不想|禁止|\b(not|never|don't)\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return
+        for key, value in _matches(text).items():
+            name = f"{context}/{key}"
+            old = self.pending.get(name)
+            if explicit or (old and old[0] == value and old[1] != event):
+                self.confirmed.setdefault(context, {})[key] = value
+                self.pending.pop(name, None)
+            else:
+                self.pending[name] = value, event
+
+    def effective(self, scope: str) -> dict[str, str]:
+        data = {**self.confirmed.get("general", {}), **self.confirmed.get(scope, {})}
+        return {k: v for k, v in data.items() if v in _PATTERNS.get(k, {})}
+
+    def values(self, scope: str = "general") -> list[str]:
+        return list(self.effective(scope).values())
+
+    def hint(self, text: str, scope: str | None = None) -> str:
+        if private(text):
+            return ""
+        values = self.effective(scope or scenario(text))
+        overrides = _matches(text)
+        active = [v for k, v in values.items() if k not in overrides]
+        return ("用户习惯（本次明确要求优先）：" + "、".join(active)) if active else ""

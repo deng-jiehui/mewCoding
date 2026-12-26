@@ -63,6 +63,7 @@ class Config:
     worktrees: dict = field(default_factory=dict)
     web_search: WebSearchConfig | None = None
     verification_commands: tuple[str, ...] = ()
+    adaptive_learning: bool = True
     collaboration: CollaborationConfig = field(default_factory=CollaborationConfig)
 
 
@@ -181,6 +182,7 @@ def parse_config(raw: dict) -> Config:
             },
             worktrees=raw.get("worktrees") or {},
             web_search=_parse_web_search(raw.get("web_search")),
+            adaptive_learning=_opt_bool(raw, "adaptive_learning", True),
             collaboration=CollaborationConfig.model_validate(raw.get("collaboration", {})),
             verification_commands=_verification_commands(raw.get("verification_commands")),
         )
