@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from mewcode.tools.definitions import Definition
 
 
 def lf(text: str) -> str:
@@ -49,10 +51,13 @@ class ReadSpan:
     fingerprint: bytes
     first: int
     last: int
+    definitions: tuple[Definition, ...] = field(default=(), repr=False)
 
     @classmethod
-    def record(cls, turn_id: str, content: bytes, first: int, last: int):
-        return cls(turn_id, hashlib.sha256(content).digest(), first, last)
+    def record(
+        cls, turn_id: str, content: bytes, first: int, last: int, *, definitions=()
+    ):
+        return cls(turn_id, hashlib.sha256(content).digest(), first, last, definitions)
 
     def replace(self, turn_id: str, data: bytes, start: int, end: int, new: str) -> str:
         if self.turn_id != turn_id or not self.first <= start <= end <= self.last:

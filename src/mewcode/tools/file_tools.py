@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from mewcode.providers.base import ToolSpec
 from mewcode.tools.base import Tool, ToolContext, ToolResult
+from mewcode.tools.definitions import definition_edit, definitions
 from mewcode.tools.diagnostics import feedback
 from mewcode.tools.registry import truncate
 from mewcode.tools.source_page import page
@@ -78,8 +79,13 @@ class ReadFileTool(Tool):
         if shown and truncate(output) == output:
             if len(ctx.read_spans) >= 128:
                 ctx.read_spans.pop(next(iter(ctx.read_spans)))
+            complete = start == 0 and shown == len(lines) and p.suffix == ".py"
             ctx.read_spans[p] = ReadSpan.record(
-                ctx.turn.id if ctx.turn else "", data, start + 1, start + shown
+                ctx.turn.id if ctx.turn else "",
+                data,
+                start + 1,
+                start + shown,
+                definitions=definitions(data) if complete else (),
             )
         return ToolResult(output)
 
@@ -157,6 +163,8 @@ class EditFileTool(Tool):
 
     def action_spec(self, ctx: ToolContext) -> ToolSpec:
         """本地结构化选择每轮只暴露一种定位格式，实际写入仍走同一校验与授权。"""
+        if selected := definition_edit(ctx):
+            return selected
         turn = ctx.turn.id if ctx.turn else ""
         by_line = any(span.turn_id == turn for span in ctx.read_spans.values())
         props = {"path": {"type": "string", "description": "目标文件路径"}}
@@ -164,7 +172,9 @@ class EditFileTool(Tool):
             props.update(
                 start_line={"type": "integer", "minimum": 1, "description": "首行号"},
                 end_line={
-                    "type": "integer", "minimum": 1, "description": "末行号，包含该行"
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "末行号，包含该行",
                 },
             )
             how = "按本轮最近一次 read_file 的行号替换整行，包含首末行。"
@@ -172,7 +182,8 @@ class EditFileTool(Tool):
             props["old_string"] = {"type": "string", "description": "唯一匹配的原文"}
             how = "先读取文件，给出唯一匹配的 old_string。"
         props["new_string"] = {
-            "type": "string", "description": "替换内容保留缩进，不带行号前缀"
+            "type": "string",
+            "description": "替换内容保留缩进，不带行号前缀",
         }
         return ToolSpec(
             self.name,
@@ -215,6 +226,13 @@ class EditFileTool(Tool):
                     if span is None:
                         raise ValueError(
                             "请先用 read_file 直接读取完整的目标行，过长时用 offset 和 limit 分段。"
+                        )
+                    if (
+                        ctx.visible_reads is not None
+                        and ctx.visible_reads.get(file.path) != span
+                    ):
+                        raise ValueError(
+                            "同批读取结果尚未交给模型。请核对本次回执中的版本和范围后再编辑。"
                         )
                     updated = span.replace(
                         ctx.turn.id if ctx.turn else "",

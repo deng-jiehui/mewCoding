@@ -1,0 +1,139 @@
+"""为完整可见的短 Python 模块提供确定的替换范围，不自行读取文件。"""
+
+from __future__ import annotations
+
+import ast
+import re
+import warnings
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
+
+from mewcode.providers.base import ToolCallDone, ToolSpec
+
+if TYPE_CHECKING:
+    from mewcode.tools.base import ToolContext
+
+Definition = tuple[str, int, int]
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w{0,63}", re.ASCII)
+_PATH = re.compile(r"[\w./-]{1,120}", re.ASCII)
+
+
+def definitions(data: bytes) -> tuple[Definition, ...]:
+    """仅从已完整显示的小文件提取顶层定义，不导入代码或保存源码。"""
+    if len(data) > 8192 or len(data.splitlines()) > 60:
+        return ()
+    try:
+        source = data.decode("utf-8")
+        # ast 行号只认常规换行，必须与 read_file 的行号相符。
+        if re.search(r"[\v\f\x1c-\x1e\x85\u2028\u2029]", source):
+            return ()
+        if len(re.findall(r"[+\-*/~^@&|%<>()[\]{}:]", source)) > 512:
+            return ()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, OverflowError, MemoryError):
+        return ()
+    found = []
+    seen = set()
+    has_function = False
+    previous = 0
+    for node in tree.body:
+        first = node.lineno
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.decorator_list
+        ):
+            first = node.decorator_list[0].lineno
+        # 同一整行不能包含相邻语句，装饰器同属函数。
+        if not node.end_lineno or first <= previous:
+            return ()
+        previous = node.end_lineno
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = node.name
+            has_function = True
+        elif (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            name = node.targets[0].id
+        else:
+            return ()
+        if not _IDENTIFIER.fullmatch(name) or name in seen:
+            return ()
+        seen.add(name)
+        found.append((name, first, node.end_lineno))
+    if not has_function or len(found) > 12:
+        return ()
+    return tuple(found)
+
+
+@dataclass(frozen=True)
+class DefinitionEdit(ToolSpec):
+    """选择只负责还原参数。权限、钩子、版本、行号和快照仍由原流程处理。"""
+
+    ranges: dict[str, tuple[str, int, int]] = field(repr=False)
+
+    def expand(self, call: ToolCallDone) -> ToolCallDone:
+        args = call.input
+        if call.name != self.name or not isinstance(args, dict) or "target" not in args:
+            return call
+        label = args["target"]
+        if (
+            not isinstance(label, str)
+            or label not in self.ranges
+            or set(args) != {"target", "new_string"}
+        ):
+            # 不在无效标签和另行提供的路径中猜选，保留参数校验失败。
+            return replace(call, input={"target": label})
+        path, first, last = self.ranges[label]
+        return replace(
+            call,
+            input={
+                "path": path,
+                "start_line": first,
+                "end_line": last,
+                "new_string": args["new_string"],
+            },
+        )
+
+
+def definition_edit(ctx: ToolContext) -> DefinitionEdit | None:
+    if not ctx.turn or not 1 <= len(ctx.read_spans) <= 4:
+        return None
+    ranges = {}
+    for file, span in ctx.read_spans.items():
+        if span.turn_id != ctx.turn.id or not span.definitions:
+            return None
+        try:
+            path = file.relative_to(ctx.cwd).as_posix()
+        except ValueError:
+            return None
+        if not _PATH.fullmatch(path) or ".." in path.split("/"):
+            return None
+        for name, first, last in span.definitions:
+            if not span.first <= first <= last <= span.last:
+                return None
+            ranges[f"{path}::{name} [{first}-{last}]"] = (path, first, last)
+    if not ranges or len(ranges) > 12 or sum(map(len, ranges)) > 800:
+        return None
+    return DefinitionEdit(
+        "edit_file",
+        "在已读文件中选择一个函数或变量定义，完整替换该定义（含装饰器），保留其余行。"
+        "不要复制原文件的导入或行号。修改多个文件可分别调用，重复修改同一文件须重读。",
+        {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "enum": list(ranges)},
+                "new_string": {"type": "string", "description": "完整的新定义及函数体"},
+            },
+            "required": ["target", "new_string"],
+            "additionalProperties": False,
+        },
+        ranges,
+    )

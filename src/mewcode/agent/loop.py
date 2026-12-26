@@ -47,6 +47,7 @@ from mewcode.providers.base import (
 from mewcode.runtime import RunContext
 from mewcode.sysprompt.reminders import ReminderPolicy
 from mewcode.tools.base import ToolContext, ToolResult
+from mewcode.tools.definitions import DefinitionEdit
 from mewcode.tools.file_tools import EditFileTool, ReadFileTool
 from mewcode.tools.registry import ToolRegistry
 from mewcode.turn import TurnState
@@ -291,6 +292,11 @@ class AgentLoop:
                 yield AgentDone("error")
                 return
 
+            if isinstance(round_tools, ActionTools) and isinstance(
+                round_tools.focused, DefinitionEdit
+            ):
+                collector.calls = [round_tools.focused.expand(c) for c in collector.calls]
+
             if self._compactor and collector.usage:
                 # 锚点按"发送时 conv 条数"计（reminder 视图与 conv 同长）
                 self._compactor.observe_usage(
@@ -517,6 +523,9 @@ class AgentLoop:
         registry.execute 统一回灌"未知工具"错误。
         """
         n, i = len(calls), 0
+        edit_ctx = self._ctx
+        if {"read_file", "edit_file"} <= {c.name for c in calls}:
+            edit_ctx = replace(self._ctx, visible_reads=self._ctx.read_spans.copy())
         while i < n:
             if self._reg.is_read_only(calls[i].name):
                 # 收集连续只读段
@@ -537,6 +546,7 @@ class AgentLoop:
             else:
                 c = calls[i]
                 yield ToolCallStart(c.id, c.name, c.input)
-                r = await self._reg.execute(self._ctx, c.name, c.input or {})
+                ctx = edit_ctx if c.name == "edit_file" else self._ctx
+                r = await self._reg.execute(ctx, c.name, c.input or {})
                 yield ToolCallEnd(c.id, c.name, r)
                 i += 1
