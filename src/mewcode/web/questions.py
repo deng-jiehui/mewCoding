@@ -33,20 +33,31 @@ _QUESTION = re.compile(
 )
 
 
+_ANSWER_SUFFIX = re.compile(
+    r"[，,。；;？?!！]\s*(?=(?:请)?(?:只(?:需|要)?(?:答|报|说|写|列|输出|回复|回答)"
+    r"|分(?:[一二两三四\d])(?:句|点|行)写|(?:未|若未|如果没).{0,18}就只(?:说|回复|答))"
+    r"|(?:please )?(?:answer|respond|reply|cite)\b)",
+    re.IGNORECASE,
+)
+
+
 def public_question(text: str) -> Query | None:
-    """保留短查询的原有校验，不把换行后的指示、代码或整段长输入发给搜索服务。"""
+    """原样外发前排除私人内容、代码和回答指令，长问句只取公开专名。"""
     if (
         not text.strip()
         or len(text) > 1024
         or re.search(r"https?://", text, re.IGNORECASE)
     ):
         return None
-    if private(text):
+    if private(text) or _RESTRICTED.search(text):
         return None
     topic = "news" if "新闻" in text else "general"
     try:
         if len(text) <= 240 and not re.search(r"[\r\n]", text):
-            return Query(queries=[text], topic=topic)
+            # 先校验整段，再去掉明确分隔的答复格式，防止截掉敏感标志后误发。
+            query = Query(queries=[text], topic=topic)
+            question = _ANSWER_SUFFIX.split(text, maxsplit=1)[0]
+            return Query(queries=[question], topic=topic) if question != text else query
         parts = text.strip().replace("\r\n", "\n").split("\n")
         question = parts[0].strip()
         if (
@@ -54,7 +65,6 @@ def public_question(text: str) -> Query | None:
             or len(question) > 512
             or not question.endswith(("?", "？"))
             or _SENSITIVE.search(" ".join(parts))
-            or _RESTRICTED.search(text)
             or any(not _STYLE.match(p.strip()) for p in parts[1:] if p.strip())
         ):
             return None

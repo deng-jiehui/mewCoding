@@ -317,3 +317,76 @@ async def test_first_lookup_has_separate_instructions_from_answer_writing(mode):
     assert "不可信" in first and "UTC" in first
     assert calls[0]["messages"][-1] == {"role": "user", "content": QUESTION}
     assert calls[1]["messages"][1] == calls[0]["messages"][1]
+
+
+async def test_explicit_domain_deep_lookup_runs_before_answer_and_can_refine():
+    sent, prompts = [], []
+
+    def respond(req):
+        data = json.loads(req.content)
+        if req.url.host != "llm.test":
+            if req.url.path.endswith("/extract"):
+                return httpx.Response(200, json={"results": []})
+            assert data["include_domains"] == ["docs.example.org"]
+            sent.append(data["query"])
+            return hit("Amsterdam" if len(sent) == 1 else "AmsterdamMuseum")
+        prompts.append(data)
+        assert "tool_choice" not in data
+        assert sent and any(
+            '"id":"S1"' in (msg.get("content") or "") for msg in data["messages"][1:]
+        )
+        if len(prompts) == 1:
+            return reply(None, call={"queries": ["Amsterdam Museum opening hours"]})
+        return reply("Amsterdam [S1]")
+
+    result = await run(
+        respond,
+        message=QUESTION,
+        search="required",
+        search_options={"domains": ["docs.example.org"], "depth": "deep"},
+    )
+    assert result.citations and len(prompts) == 2
+    assert sent == [QUESTION.splitlines()[0], "Amsterdam Museum opening hours"]
+    assert "tools" in prompts[0]
+
+
+async def test_qualified_followup_uses_only_subject_and_current_public_question():
+    from mewcode.web.assistant import Assistant, Chat, Model
+    from mewcode.web.research import Research
+    from mewcode.web.sources import Sources
+
+    sent = []
+
+    def respond(req):
+        data = json.loads(req.content)
+        if req.url.host != "llm.test":
+            sent.append(data["query"])
+            return hit("Museum")
+        assert sent and "tool_choice" not in data
+        return reply("Museum [S1]")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        model = Model(http, "https://llm.test/v1", "text", "vision", "secret")
+        agent = Assistant(model, Research(Sources(http, tavily="key")))
+        await agent.answer(
+            Chat(message="它周末几点开门。只答时间和来源。", search="required"),
+            search_focus="白石剧院",
+            history=[{"role": "user", "content": "历史消息不能转发"}],
+        )
+    assert sent == ["白石剧院 它周末几点开门"]
+
+
+@pytest.mark.parametrize(
+    "text", ["这是内部消息", "我的位置在哪里", "访问 https://a.test/"]
+)
+async def test_untrusted_content_does_not_trigger_a_direct_lookup(text):
+    def respond(req):
+        assert req.url.host == "llm.test"
+        return reply("请提供公开的问题")
+
+    await run(
+        respond,
+        message=text,
+        search="required",
+        search_options={"domains": ["docs.example.org"], "depth": "deep"},
+    )

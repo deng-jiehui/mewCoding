@@ -63,18 +63,30 @@ def test_reject_nonlocal_or_embedded_credentials_before_any_request(address):
         trial.validate(config(), 31)
 
 
-async def test_real_search_and_conversations_emit_a_replayable_archive(tmp_path):
+@pytest.mark.parametrize("contextual", [False, True])
+async def test_real_search_and_conversations_emit_a_replayable_archive(
+    tmp_path, monkeypatch, contextual
+):
+    if not contextual:
+        # 不提供上轮已查证的主体时，保留每一轮先让模型选工具的完整路径。
+        monkeypatch.setattr("mewcode.web.store.public_focus", lambda *args: "")
     cases = [item for turns in suite.DIALOGS.values() for item in turns]
-    calls = []
+    calls, answered = [], []
 
     async def model(request):
         body = json.loads(request.content)
         assert body["temperature"] == 0 and body["max_tokens"] == trial.OUTPUT_LIMIT
-        step = cases[len(calls) // 2]
+        step = cases[len(answered)]
         assert request.url.host == "127.0.0.1"
         assert body["messages"][-1]["role"] in {"user", "tool"}
-        if len(calls) % 2 == 0:
-            assert body["messages"][-1]["content"] == step.question
+        assert (
+            next(
+                m["content"] for m in reversed(body["messages"]) if m["role"] == "user"
+            )
+            == step.question
+        )
+        if body["messages"][-1]["role"] == "user":
+            assert body["tool_choice"] == "required"
             tool = {
                 "name": "web_search",
                 "arguments": json.dumps({"queries": step.example_queries}),
@@ -84,6 +96,7 @@ async def test_real_search_and_conversations_emit_a_replayable_archive(tmp_path)
             }
         else:
             data = json.loads(body["messages"][-1]["content"])
+            answered.append(step)
             ids = {e["url"]: e["id"] for e in data["sources"]}
             answer = {
                 "content": step.example_answer.format(
@@ -100,9 +113,11 @@ async def test_real_search_and_conversations_emit_a_replayable_archive(tmp_path)
     folder = tmp_path / "batch"
     async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as http:
         summary = await trial.run(config(), folder, http, 32)
-    assert len(calls) == 16 and summary["passed"] == summary["turns"] == 8
+    assert answered == cases
+    assert summary["passed"] == summary["turns"] == 8
     assert summary["complete"] == 2 and summary["isolated"] == 2
-    assert summary["requests"] == 16 and summary["followups"] == 6
+    assert summary["requests"] == len(calls) == (10 if contextual else 16)
+    assert summary["followups"] == 6
     assert summary["unanswered_correct"] == 2
     assert trial.replay(folder) == summary
     assert "local-fixture-value" not in "".join(
