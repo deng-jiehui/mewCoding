@@ -268,12 +268,14 @@ def compare(before: Batch, after: Batch):
     }
 
 
-def regrade(batch: Batch):
+def regrade(batch: Batch, *, baseline=None):
     image = batch.manifest["image"]
     if resolve_image(image) != image:
         raise ValueError("复判镜像必须相同")
     tasks = select(batch.manifest["split"], list(batch.rows))
     differences = []
+    initial = {}
+    cache = {} if baseline is None else baseline
     count = 0
     skipped = []
     for task in tasks:
@@ -295,13 +297,35 @@ def regrade(batch: Batch):
                 for a, b in zip(stage["checks"], replay, strict=True)
                 if a["passed"] != b["passed"]
             ]
-            if changed:
+            modified = sorted(k for k in files if files[k] != task.files[k])
+            mismatch = sorted(stage["changed"]) != modified
+            if changed or mismatch:
                 differences.append(
-                    {"case_id": task.name, "stage": index, "checks": changed}
+                    {
+                        "case_id": task.name,
+                        "stage": index,
+                        "checks": changed,
+                        "files_mismatch": mismatch,
+                    }
                 )
+            if index == 3:
+                # 旧行为和碰巧已经满足的需求不应被当作模型新实现的能力。
+                key = (task.fingerprint, image)
+                if key not in cache:
+                    original = grade(task.files, task.checks(3), image)
+                    cache[key] = {c["name"] for c in original if c["passed"]}
+                previous = cache[key]
+                now = {c["name"] for c in replay if c["passed"]}
+                initial[task.name] = {
+                    "passed": len(previous),
+                    "changed_files": modified,
+                    "gained": sorted(now - previous),
+                    "lost": sorted(previous - now),
+                }
     return {
         "identical": not differences and not skipped,
         "stages": count,
+        "initial": initial,
         "differences": differences,
         "skipped": skipped,
     }

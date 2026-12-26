@@ -115,6 +115,7 @@ def build(root: Path, output: Path, *, data=None, long_data=None) -> bool:
         raise ValueError("不支持的报告版本或空清单")
     output.mkdir(exist_ok=False, parents=True)
     coding, checks, replays = {}, {}, []
+    baseline = {}
     panels, tables, differences = [], [], []
 
     def archive(name):
@@ -136,7 +137,13 @@ def build(root: Path, output: Path, *, data=None, long_data=None) -> bool:
             result = report.compare(first, second)
             for name in (a, b):
                 if name not in checks:
-                    checks[name] = report.regrade(coding[name])
+                    checks[name] = report.regrade(coding[name], baseline=baseline)
+            for pair in result["pairs"]:
+                project = pair["case_id"]
+                pair["initial"] = {
+                    "before": checks[a]["initial"][project],
+                    "after": checks[b]["initial"][project],
+                }
             ok = all(checks[name]["identical"] for name in (a, b))
             panels.append({**result, "label": label, "note": note})
         elif kind == "verified":

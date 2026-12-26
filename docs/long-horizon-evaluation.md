@@ -109,7 +109,7 @@ mewcode-horizon-report "$run/lead" --compare "$run/result-candidate" --html "$ru
 python -m mewcode.evaluation.horizon.study .\results --output .\replayed --data .\django-data --long-data .\long-data
 ```
 
-`results/study.json` 里列出要比较的批次目录。下面展示支持的四类，目录名可替换。`coding` 必须使用当前 H2 评测器，`verified` 根据任务选择相应数据目录。`continuity` 从两组会话文件重复判题和格式匹配。`research` 用归档内容检查引用和评分，不复现上游访问。一个批次可参与不同配对，原创代码快照在同次命令中只复判一次。
+`results/study.json` 里列出要比较的批次目录。下面展示支持的四类，目录名可替换。`coding` 必须使用当前 H2 评测器，`verified` 根据任务选择相应数据目录。`continuity` 从两组会话文件重复判题和格式匹配。`research` 用归档内容检查引用和评分，不复现上游访问。一个批次可参与不同配对，原创代码快照在同次命令中只复判一次。系统按同镜像、同题目单独运行初始代码，核对实际变更清单，并逐题列出相对起始代码新增和丢失的通过项。实验组若只保住原有行为，仍可能在对照组写坏代码时胜出，不能视为完成需求。
 
 ```json
 {

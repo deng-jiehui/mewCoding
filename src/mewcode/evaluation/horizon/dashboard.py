@@ -133,14 +133,26 @@ def _pair(pair, opened):
         f'<div class="round"><b>第 {i} 轮</b>{_stage("对照", s["before"])}{_stage("实验", s["after"])}</div>'
         for i, s in enumerate(pair["stages"], 1)
     )
+    start = ""
+    if initial := pair.get("initial"):
+        parts = [f"起始代码通过 {initial['before']['passed']} 项"]
+        for label, side in (("对照", "before"), ("实验", "after")):
+            change = initial[side]
+            delta = (
+                f"新增 {len(change['gained'])} 项，丢失 {len(change['lost'])} 项"
+                if change["changed_files"]
+                else "代码未变"
+            )
+            parts.append(f"{label}组{delta}")
+        start = '<p class="muted">' + "。".join(parts) + "。</p>"
     gained = escape("、".join(pair["gained"]) or "无")
     lost = escape("、".join(pair["lost"]) or "无")
     return (
         f"<details{' open' if opened else ''}><summary>{tag}<strong>{title}</strong>"
         f"<span>{escape(pair['case_id'])}</span>"
         f'<span class="desc">　最终 {a["passed"]} → {b["passed"]} / {b["total"]}　请求 {a["requests"]} → {b["requests"]}</span></summary>'
-        f'<div class="stagegrid">{rounds}</div>'
-        f'<div class="delta"><div><b class="ok">新增通过</b>　{gained}</div>'
+        f'<div class="stagegrid">{rounds}</div>{start}'
+        f'<div class="delta"><div><b class="ok">相对对照组新增通过</b>　{gained}</div>'
         f'<div><b class="fail">退化</b>　{lost}</div></div></details>'
     )
 

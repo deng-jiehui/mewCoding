@@ -346,9 +346,13 @@ def test_study_reuses_snapshots_and_never_hides_a_mismatch(tmp_path, monkeypatch
     write(tmp_path / "study.json", {"schema": 1, "trials": pairs})
     calls = []
 
-    def replay(archive):
+    def replay(archive, *, baseline):
         calls.append(archive.root.name)
-        return {"identical": archive.root.name != "lead", "stages": 3}
+        return {
+            "identical": archive.root.name != "lead",
+            "stages": 3,
+            "initial": {"inventory": {"passed": 2, "changed_files": []}},
+        }
 
     monkeypatch.setattr(study.report, "regrade", replay)
     monkeypatch.setattr(study, "evaluator_digest", lambda: "b" * 64)
@@ -380,3 +384,56 @@ def test_table_appendices_escape_every_field():
     html = render([], tables=[table])
     assert "<img" not in html and "<em>" not in html
     assert html.count("&lt;img") >= 3 and 'href="#table-1"' in html
+
+
+def test_unchanged_code_is_not_counted_as_new_behavior(tmp_path, monkeypatch):
+    from mewcode.evaluation.horizon import report
+
+    original = batch(tmp_path / "original", passed=True)
+    changed = batch(tmp_path / "changed", passed=True)
+    task = select("dev", ["inventory"])[0]
+    for row in (original.rows["inventory"], changed.rows["inventory"]):
+        for stage in row["stages"]:
+            stage["changed"] = []
+    new_files = {**task.files, "app.py": "updated"}
+    write(tmp_path / "changed/inventory-auto/files-3.json", new_files)
+    changed.rows["inventory"]["stages"][2]["changed"] = ["app.py"]
+    monkeypatch.setattr(report, "resolve_image", lambda image: image)
+
+    def static(files, checks, image):
+        return [
+            {
+                "name": c.name,
+                "public": c.public,
+                "passed": i != (1 if files == new_files else 0),
+            }
+            for i, c in enumerate(checks)
+        ]
+
+    monkeypatch.setattr(report, "grade", static)
+    cache = {}
+    a = report.regrade(original, baseline=cache)["initial"]["inventory"]
+    b = report.regrade(changed, baseline=cache)["initial"]["inventory"]
+    assert len(cache) == 1
+    assert not a["changed_files"] and not a["gained"] and not a["lost"]
+    assert b["changed_files"] == ["app.py"]
+    assert b["gained"] == [task.checks(3)[0].name]
+    assert b["lost"] == [task.checks(3)[1].name]
+    assert a["passed"] == b["passed"] == len(task.checks(3)) - 1
+
+
+def test_change_log_must_agree_with_file_snapshot(tmp_path, monkeypatch):
+    from mewcode.evaluation.horizon import report
+
+    data = batch(tmp_path / "batch", passed=True)
+    monkeypatch.setattr(report, "resolve_image", lambda image: image)
+    monkeypatch.setattr(
+        report,
+        "grade",
+        lambda files, checks, image: [
+            {"name": c.name, "public": c.public, "passed": True} for c in checks
+        ],
+    )
+    data.rows["inventory"]["stages"][0]["changed"] = ["other.py"]
+    result = report.regrade(data)
+    assert not result["identical"] and result["differences"][0]["files_mismatch"]
