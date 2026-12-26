@@ -102,3 +102,116 @@ async def test_site_operator_already_present_is_not_duplicated():
     report = await search(serve, queries=["site:docs.example.org Alpha"])
     assert report.calls == 1
     assert report.uncovered == ["site:docs.example.org Alpha"]
+
+
+async def test_title_only_hit_is_a_link_not_factual_support():
+    def serve(req):
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"title": "Alpha manuals", "url": "https://docs.example.org/start"},
+                    {"title": "Alpha manuals", "url": "https://bad.test/other"},
+                    {"title": "Unrelated", "url": "https://docs.example.org/unrelated"},
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as http:
+        research = Research(Sources(http, searxng="https://search.example.org"))
+        opts = {"queries": ["Alpha manuals"], "domains": ["docs.example.org"]}
+        report = await research.search(Query(**opts))
+        assert [p.url for p in report.links] == ["https://docs.example.org/start"]
+        assert report.links[0].matched == [1]
+        assert "id" not in report.links[0].model_dump()
+        assert not report.sources and report.uncovered == opts["queries"]
+        assert "不能" in report.guidance and "链接" in report.guidance
+        assert not (await research.search(Query(**opts, freshness="day"))).links
+        assert not (await research.search(Query(queries=opts["queries"]))).links
+
+
+async def test_later_excerpt_supersedes_navigation_only_link():
+    def serve(req):
+        row = page("docs.example.org")
+        return httpx.Response(200, json={"results": [{**row, "content": ""}, row]})
+
+    report = await search(serve)
+    assert not report.links
+    assert len(report.sources) == 1 and report.sources[0].excerpt
+
+
+async def test_model_cannot_use_link_as_a_numbered_citation():
+    import json
+
+    from mewcode.web.assistant import Assistant, Chat, Model
+
+    from .test_assistant import reply
+
+    def serve(req):
+        if req.url.host == "model.test":
+            msg = json.loads(req.content)["messages"][-1]
+            if msg["role"] == "tool":
+                data = json.loads(msg["content"])
+                assert data["links"] and not data["sources"]
+                return reply("Unverified claim [S1]")
+            return reply(None, call={"queries": ["Alpha manuals"]})
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"title": "Alpha manuals", "url": "https://docs.example.org/"}
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as http:
+        model = Model(http, "https://model.test/v1", "text", "vision", "test")
+        research = Research(Sources(http, searxng="https://search.example.org"))
+        result = await Assistant(model, research).answer(
+            Chat(
+                message="查证 Alpha manuals",
+                search="required",
+                search_options={"domains": ["docs.example.org"]},
+            )
+        )
+        assert result.links and not result.citations
+        assert "Unverified" not in result.answer and "链接" in result.answer
+
+
+async def test_no_extra_queries_when_all_upstream_engines_are_suspended():
+    def serve(req):
+        return httpx.Response(
+            200,
+            json={
+                "results": [],
+                "unresponsive_engines": [["provider", "rate limited"]],
+            },
+        )
+
+    result = await search(serve)
+    assert result.calls == 1
+    assert result.attempts[0].status == "error"
+    assert not result.links and not result.sources
+    assert "不可用" in result.guidance
+    assert "rate limited" not in result.model_dump_json()
+
+
+async def test_required_search_says_unavailable_without_inventing_an_answer():
+    from mewcode.web.assistant import Assistant, Chat, Model
+
+    calls = []
+
+    def serve(req):
+        calls.append(req.url.host)
+        assert req.url.host == "search.example.org"
+        return httpx.Response(429, text="do not return this")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as http:
+        model = Model(http, "https://llm.test/v1", "text", "", "", tool_calling=False)
+        engine = Research(Sources(http, searxng="https://search.example.org"))
+        answer = await Assistant(model, engine).answer(
+            Chat(message="请搜索 Alpha manuals", search="required")
+        )
+        assert "不可用" in answer.answer and not answer.citations
+        assert calls == ["search.example.org"] and answer.search_calls == 1
+        assert "do not return" not in answer.model_dump_json()

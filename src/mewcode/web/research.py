@@ -125,6 +125,15 @@ class Evidence(BaseModel):
     aliases: list[str] = Field(default_factory=list)
 
 
+class PageLink(BaseModel):
+    """仅供用户打开的搜索结果。没有摘要或正文，不能分配证据编号。"""
+
+    url: str
+    host: str
+    title: str
+    matched: list[int] = Field(default_factory=list)
+
+
 class Disagreement(BaseModel):
     statement: str
     values: dict[str, str]
@@ -186,6 +195,7 @@ class Report(BaseModel):
     queries: list[str]
     attempts: list[Attempt] = Field(default_factory=list)
     disagreements: list[Disagreement] = Field(default_factory=list)
+    links: list[PageLink] = Field(default_factory=list)
     sources: list[Evidence] = Field(default_factory=list)
     calls: int = 0
     domains: int = 0
@@ -195,6 +205,14 @@ class Report(BaseModel):
     retrieved_at: str = Field(
         default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
     )
+
+    @property
+    def unavailable(self) -> bool:
+        return bool(self.attempts) and all(a.status == "error" for a in self.attempts)
+
+    def feedback(self) -> str:
+        # 没有入口链接时维持原有模型反馈格式。
+        return self.model_dump_json(exclude=None if self.links else {"links"})
 
 
 def published(value: str) -> date | None:
@@ -330,6 +348,7 @@ def site_lookups(query: Query, jobs, batches, exclude, remaining: int):
         if (
             name != "searxng"
             or warning
+            or (batch.unavailable and not batch.hits)
             or re.search(r"(?:^|\s)-?site:", text, re.IGNORECASE)
         ):
             continue
@@ -497,6 +516,7 @@ class Research:
                 )
                 batches[pos] = (Batch(merged), "", False)
         records: dict[str, Evidence] = {}
+        navigation: dict[str, PageLink] = {}
         scores: dict[str, float] = {}
         general_hits: set[tuple[int, str]] = set()
         supplemental: dict[tuple[int, str], float] = {}
@@ -524,14 +544,26 @@ class Research:
                 url, host = target
                 if url in exclude or url in seen:
                     continue
-                seen.add(url)
                 if query.domains and not any(
                     host == d or host.endswith("." + d) for d in query.domains
                 ):
                     continue
                 title, excerpt = clean(hit.title, 150), clean(hit.excerpt, 750)
                 if not excerpt:
+                    # 只在明确限定域名且不要求时效时保留匹配的标题。仍视为没有事实证据。
+                    if (
+                        engine == "searxng"
+                        and query.domains
+                        and not query.freshness
+                        and keywords[i] & terms(title)
+                    ):
+                        link = navigation.setdefault(
+                            url, PageLink(title=title, url=url, host=host)
+                        )
+                        if i + 1 not in link.matched:
+                            link.matched.append(i + 1)
                     continue
+                seen.add(url)
                 stamp = published(hit.published)
                 if stamp and stamp > today + timedelta(days=1):
                     stamp = None
@@ -614,6 +646,7 @@ class Research:
                 _, url = key
                 scores[url] = scores.get(url, 0) + vote
 
+        evidence_urls = set(records)
         hosts: dict[str, int] = {}
         seen_text, covered = set(), set()
         counts = {i: 0 for i in range(1, len(query.queries) + 1)}
@@ -650,6 +683,13 @@ class Research:
             for i in item.matched:
                 counts[i] += 1
             hosts[item.host] = hosts.get(item.host, 0) + 1
+        for url, link in navigation.items():
+            if len(report.links) >= min(3, query.limit - len(report.sources)):
+                break
+            size = len(link.model_dump_json().encode()) + 1
+            if url not in evidence_urls and size <= room:
+                report.links.append(link)
+                room -= size
         report.domains = len(hosts)
         report.uncovered = [
             q for i, q in enumerate(query.queries, 1) if i not in covered
@@ -742,7 +782,11 @@ class Research:
                     room -= extra
             if any(s.kind == "snippet" for s in report.sources):
                 report.warnings.append("部分来源仅有摘要，未获取原文段落")
-        if not report.sources:
+        if report.unavailable:
+            report.guidance = (
+                "本次查询的搜索服务不可用，无法判断有无相关网页。请稍后重试。"
+            )
+        elif not report.sources:
             report.guidance = "没有可用证据。改用实体全称或原文关键词补查，禁止编造。"
         elif report.uncovered or report.domains < 2:
             report.guidance = "子问题未覆盖或来源单一。根据 attempts 调整实体和检索词，优先补查一手来源，说明限制。"
@@ -773,5 +817,9 @@ class Research:
             report.guidance = (
                 "先比较 disagreements 标注的数字、日期与统计口径。同时展示冲突来源，"
                 "未能确认时不可选取单个值当作定论。" + report.guidance
+            )
+        if report.links:
+            report.guidance += (
+                " links 只有标题和链接，没有可查证的正文，不能作事实依据或编号引用。"
             )
         return report
