@@ -27,6 +27,16 @@ class TurnProgress:
     repeated: set[str] = field(default_factory=set)
     read_rounds: int = 0
     failed: set[str] = field(default_factory=set)
+    command_failed: bool = False
+
+    def needs_action(
+        self, editing: bool, remaining: int, *, repairing: bool = False
+    ) -> bool:
+        if not editing or remaining < 2:
+            return False
+        if self.failed:
+            return self.command_failed and self.failed == {"run_command"}
+        return repairing or self.read_rounds >= 2
 
     def view(self, messages: list[Message], note: str) -> list[Message]:
         # 只投影在原消息上。被压缩或撤回的消息不能重新带回过期代码。
@@ -48,6 +58,13 @@ class TurnProgress:
             if c.id in results
             and (results[c.id].is_error or results[c.id].exit_code not in (None, 0))
         }
+        self.command_failed = any(
+            c.name == "run_command"
+            and c.id in results
+            and results[c.id].executed
+            and results[c.id].exit_code not in (None, 0)
+            for c in calls
+        )
         if any(c.name not in _READS for c in calls):
             self.recent.clear()
             self.read_rounds = 0

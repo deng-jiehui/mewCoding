@@ -32,6 +32,7 @@ from mewcode.conversation import Conversation
 from mewcode.errors import ProviderError
 from mewcode.providers.base import (
     TRUNCATED_STOP_REASONS,
+    ActionTools,
     Message,
     Provider,
     SystemBlock,
@@ -179,6 +180,11 @@ class AgentLoop:
                 remaining = self.max_iterations - n + 1
                 if (capacity := self._team.remaining_requests()) is not None:
                     remaining = min(remaining, capacity)
+                if progress.needs_action(
+                    editing, remaining,
+                    repairing=self._team.repairing and not self._team.repaired,
+                ):
+                    round_tools = ActionTools(round_tools)
                 hint = progress.hint(editing, remaining)
                 rtext = "\n\n".join(filter(None, (rtext, hint)))
             if rtext:

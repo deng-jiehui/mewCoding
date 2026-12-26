@@ -110,6 +110,10 @@ class ToolSpec:
     parameters: dict  # JSON Schema object
 
 
+class ActionTools(list[ToolSpec]):
+    """本轮适合明确选择下一步。后端不支持时可直接按普通工具列表处理。"""
+
+
 @dataclass(frozen=True)
 class SystemBlock:
     """系统提示块。cache=True 表示内容稳定，可进缓存前缀。"""

@@ -39,6 +39,7 @@ class CollaborationConfig(BaseModel):
     timeout_seconds: float = Field(default=60, ge=0.1, le=300)
     review: bool = True
     repair_once: bool = True
+    local_action_choice: bool = True
 
 
 @dataclass

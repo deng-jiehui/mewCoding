@@ -827,9 +827,7 @@ def test_exit_status_and_last_delivery_take_priority_over_tool_advice():
 
     progress = TurnProgress()
     check = ToolCallDone("v", "run_command", {"command": "check"})
-    progress.observe(
-        [check], {"v": ToolResult("Error", executed=True, exit_code=1)}
-    )
+    progress.observe([check], {"v": ToolResult("Error", executed=True, exit_code=1)})
     assert "命令失败" in progress.hint(True, 2)
     assert "调用编辑工具" in progress.hint(True, 2)
     assert "调用编辑工具" not in progress.hint(True, 1)
