@@ -8,6 +8,7 @@ import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -22,6 +23,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from mewcode.evolution.preferences import preference_choices
+
 from .assistant import Answer, Assistant, Chat, Model, UpstreamError
 from .identity import AccessTokens, AccountID
 from .research import Query, Report, Research
@@ -34,6 +37,12 @@ _MAX_BODY = 9_000_000
 class ChatResponse(Answer):
     conversation_id: UUID | None
     request_id: UUID
+
+
+class PreferencePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["general", "vision", "search", "review", "test"]
+    changes: dict[str, str | None] = Field(min_length=1, max_length=16)
 
 
 class Credential(BaseModel):
@@ -195,7 +204,7 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=cfg.origins,
-            allow_methods=["GET", "POST", "DELETE"],
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
             allow_headers=["Authorization", "Content-Type"],
         )
     bearer = Depends(HTTPBearer(auto_error=False))
@@ -269,6 +278,7 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
                 if getattr(cfg, name)
             ]
             + (["wikipedia", "github"] if cfg.public_search else []),
+            "preference_choices": preference_choices(),
             "max_images": 3,
             "max_body_bytes": _MAX_BODY,
         }
@@ -298,6 +308,10 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
     @app.get("/v1/preferences")
     def preferences(owner: Owner = principal):
         return db.preferences(owner)
+
+    @app.patch("/v1/preferences")
+    def edit_preferences(body: PreferencePatch, owner: Owner = principal):
+        return db.update_preferences(owner, body.scope, body.changes)
 
     @app.delete("/v1/preferences", status_code=204)
     def delete_preferences(owner: Owner = principal):

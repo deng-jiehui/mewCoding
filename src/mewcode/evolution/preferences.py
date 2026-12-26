@@ -127,6 +127,11 @@ def _matches(text: str) -> dict[str, str]:
     return result
 
 
+def preference_choices() -> dict[str, list[str]]:
+    """前端只展示可枚举的表达习惯，不暴露本地委派策略。"""
+    return {k: list(items) for k, items in _PATTERNS.items() if k != "delegation"}
+
+
 def preference_signal(text: str) -> bool:
     return bool(
         _matches(text) or _SKIP.search(text) or re.search(r"忘记|忘掉|清除偏好", text)
@@ -219,6 +224,24 @@ class Preferences(BaseModel):
                 self.pending.pop(name, None)
             else:
                 self.pending[name] = value, event
+
+    def update(self, scope: str, changes: dict[str, str | None]) -> None:
+        """用户显式编辑优先，同时清除未确认的同项信号。"""
+        choices = preference_choices()
+        if any(
+            k not in choices or (v is not None and v not in choices[k])
+            for k, v in changes.items()
+        ):
+            raise ValueError("偏好名称或取值不受支持")
+        values = self.confirmed.setdefault(scope, {})
+        for key, value in changes.items():
+            self.pending.pop(f"{scope}/{key}", None)
+            if value is None:
+                values.pop(key, None)
+            else:
+                values[key] = value
+        if not values:
+            del self.confirmed[scope]
 
     def effective(self, scope: str) -> dict[str, str]:
         data = {**self.confirmed.get("general", {}), **self.confirmed.get(scope, {})}

@@ -106,7 +106,11 @@ class Ticket:
 
 
 def fingerprint(chat: Chat) -> str:
-    return hashlib.sha256(chat.model_dump_json().encode("utf-8")).hexdigest()
+    # 显式给定搜索选项会覆盖模型参数，即便该值恰好等于默认值。
+    payload = chat.model_dump_json()
+    if chat.search_options.model_fields_set:
+        payload += "|" + ",".join(sorted(chat.search_options.model_fields_set))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 class Store:
@@ -256,7 +260,14 @@ class Store:
             if not private(chat.message):
                 prefs = self._profile(db, who)
                 before = prefs.model_dump(mode="json")
-                prefs.observe(chat.message, ticket.request)
+                scope = (
+                    "vision"
+                    if chat.images
+                    else "search"
+                    if result.search_calls
+                    else None
+                )
+                prefs.observe(chat.message, ticket.request, scope)
                 after = prefs.model_dump(mode="json")
                 if before != after:
                     db.merge(
@@ -307,6 +318,25 @@ class Store:
     def preferences(self, who: Owner):
         with self.session() as db:
             return self._profile(db, who).confirmed
+
+    def update_preferences(
+        self, who: Owner, scope: str, changes: dict[str, str | None]
+    ):
+        with self.session.begin() as db:
+            self._lock(db, who)
+            prefs = self._profile(db, who)
+            try:
+                prefs.update(scope, changes)
+            except ValueError:
+                raise ServiceError(422, "偏好名称或取值不受支持") from None
+            db.merge(
+                Profile(
+                    tenant=who.tenant,
+                    user_id=who.user,
+                    payload=prefs.model_dump(mode="json"),
+                )
+            )
+            return prefs.confirmed
 
     def forget(self, who: Owner):
         with self.session.begin() as db:
