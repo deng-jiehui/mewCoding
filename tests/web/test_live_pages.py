@@ -112,3 +112,73 @@ def test_online_check_uses_unrestricted_query_and_reports_access_failures():
     assert len(requests) == len(PAGES)
     assert result["unavailable"] == len(PAGES) and result["found"] == 0
     assert result["upstream"] == len(PAGES)
+
+
+@pytest.mark.parametrize(
+    "index,excerpt,expected",
+    [
+        (0, "Added in version 3.11", True),
+        (0, "Added in version 3.110", False),
+        (1, "HTTP 429 Too Many Requests", True),
+        (1, "429 Too Many Redirects", False),
+        (2, "a day on Jupiter takes 9.9 hours", True),
+        (2, "a day takes 19.9 hours", False),
+        (3, "stretching over 400 km²", True),
+        (3, "stretching over 400 km", False),
+        (4, "中国博物馆协会简介", None),
+        (5, "开放入馆时间： 8:30", True),
+        (5, "停止入馆 8:30", False),
+        (6, "政策一览", None),
+        (7, "星期一、三、四、日 上午10時至下午6時", True),
+        (7, "晚上10時", False),
+    ],
+)
+def test_check_target_page_terms(index, excerpt, expected):
+    from mewcode.web.check_pages import fact_hit
+
+    assert fact_hit(index, excerpt) is expected
+
+
+def test_deep_request_does_not_embed_fact_or_target_and_only_scores_matched_page():
+    from urllib.parse import urlsplit
+
+    from mewcode.web.check_pages import PAGES, probe
+
+    asks = []
+
+    def route(req):
+        data = json.loads(req.content)
+        question, paths = PAGES[len(asks)]
+        assert data == {"queries": [question], "limit": 6, "depth": "deep"}
+        asks.append(question)
+        unrelated = {
+            "url": "https://www.example.org/",
+            "host": "www.example.org",
+            "excerpt": "3.11 9.9 hours 400 km2",
+        }
+        item = {
+            "url": paths[0],
+            "host": urlsplit(paths[0]).hostname,
+            "excerpt": "HTTP 429 Too Many Requests",
+            "kind": "passage",
+        }
+        return httpx.Response(
+            200,
+            json={
+                "calls": 3,
+                "attempts": [{"status": "ok", "engine": "searxng"}],
+                "reads": [{"id": "S2", "calls": 2, "status": "passage"}],
+                "sources": [unrelated, item],
+                "retrieved_at": "2026-01-02T03:04:05+00:00",
+                "warnings": [],
+            },
+        )
+
+    with httpx.Client(
+        transport=httpx.MockTransport(route), base_url="https://web.test"
+    ) as client:
+        result = probe(client, deep=True)
+    assert result["found"] == len(PAGES)
+    assert result["facts"] == 1 and result["fact_total"] == 6
+    assert result["passages"] == 8 and result["reading_calls"] == 16
+    assert "Too Many Requests" not in json.dumps(result)

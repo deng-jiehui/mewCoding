@@ -7,7 +7,7 @@ import ipaddress
 import re
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -18,6 +18,9 @@ from mewcode.evolution.preferences import private
 from .passages import article_targets, clean, retain_hit, select_passage, terms
 from .sources import Batch, Sources
 from .topics import focus_queries, subject_words, title_mentioned
+
+if TYPE_CHECKING:
+    from .reader import Reader
 
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}")
 _TRACKING = re.compile(r"^(?:utm_.*|fbclid|gclid|msclkid|spm|mc_cid)$", re.IGNORECASE)
@@ -191,7 +194,14 @@ class Attempt(BaseModel):
     unavailable: int = 0
 
 
+class PageRead(BaseModel):
+    id: str
+    calls: int = Field(ge=1, le=2)
+    status: Literal["passage", "blocked", "error", "skipped"]
+
+
 class Report(BaseModel):
+    reads: list[PageRead] = Field(default_factory=list)
     queries: list[str]
     attempts: list[Attempt] = Field(default_factory=list)
     disagreements: list[Disagreement] = Field(default_factory=list)
@@ -211,8 +221,9 @@ class Report(BaseModel):
         return bool(self.attempts) and all(a.status == "error" for a in self.attempts)
 
     def feedback(self) -> str:
-        # 没有入口链接时维持原有模型反馈格式。
-        return self.model_dump_json(exclude=None if self.links else {"links"})
+        # 未启用的补读和空入口列表不占用模型上下文。
+        omit = {k for k in ("links", "reads") if not getattr(self, k)}
+        return self.model_dump_json(exclude=omit)
 
 
 def published(value: str) -> date | None:
@@ -368,7 +379,10 @@ def site_lookups(query: Query, jobs, batches, exclude, remaining: int):
 
 
 class Research:
-    def __init__(self, sources: Sources, timeout: float = 12):
+    def __init__(
+        self, sources: Sources, timeout: float = 12, *, reader: Reader | None = None
+    ):
+        self.reader = reader
         self.sources = sources
         self.timeout = timeout
 
@@ -790,6 +804,10 @@ class Research:
                 if extra <= room:
                     source.kind, source.excerpt = "passage", excerpt
                     room -= extra
+            if self.reader:
+                await self.reader.upgrade(
+                    report, budget=budget, room=room - 160, timeout=self.timeout
+                )
             if any(s.kind == "snippet" for s in report.sources):
                 report.warnings.append("部分来源仅有摘要，未获取原文段落")
         if report.unavailable:

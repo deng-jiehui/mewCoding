@@ -30,6 +30,7 @@ from mewcode.evolution.preferences import preference_choices
 
 from .assistant import Answer, Assistant, Chat, Model, UpstreamError
 from .identity import AccessTokens, AccountID
+from .reader import Reader, validate_pages
 from .research import Query, Report, Research
 from .sources import Sources
 from .store import Owner, ServiceError, Store
@@ -69,6 +70,7 @@ class Settings(BaseModel):
     deepseek: str = Field(default="", repr=False)
     searxng: str = ""
     public_search: bool = False
+    reader_pages: tuple[str, ...] = Field(default=(), max_length=512, repr=False)
     tool_calling: bool = True
     origins: list[str] = Field(default_factory=list)
     rpm: int = Field(default=30, ge=1, le=10000)
@@ -83,6 +85,7 @@ class Settings(BaseModel):
             not (t.isascii() and t.isprintable()) or " " in t for t in tokens
         ):
             raise ValueError("访问令牌必须唯一且不含空格")
+        self.reader_pages = validate_pages(self.reader_pages)
         for origin in self.origins:
             parsed = urlsplit(origin)
             if (
@@ -150,6 +153,11 @@ class Settings(BaseModel):
             brave=env.get("MEW_WEB_BRAVE_KEY", ""),
             deepseek=env.get("MEW_WEB_DEEPSEEK_SEARCH_KEY", ""),
             searxng=env.get("MEW_WEB_SEARXNG_URL", ""),
+            reader_pages=tuple(
+                page.strip()
+                for page in env.get("MEW_WEB_READER_PAGES", "").split(",")
+                if page.strip()
+            ),
             origins=[
                 s.strip()
                 for s in env.get("MEW_WEB_ORIGINS", "").split(",")
@@ -206,6 +214,7 @@ def _hash(token: str) -> bytes:
 def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
     cfg = settings or Settings.from_env()
     db = Store(cfg.database_url, cfg.rpm, cfg.concurrency)
+    reader = Reader(cfg.reader_pages, transport=transport) if cfg.reader_pages else None
     identities = {
         _hash(key.token.get_secret_value()): Owner(key.tenant, key.user)
         for key in cfg.credentials
@@ -280,7 +289,8 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
                 deepseek=cfg.deepseek,
                 searxng=cfg.searxng,
                 public=cfg.public_search,
-            )
+            ),
+            reader=reader,
         )
 
     @app.get("/healthz")
