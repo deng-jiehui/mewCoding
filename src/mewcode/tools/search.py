@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from mewcode.tools.base import Tool, ToolContext, ToolResult
+from mewcode.tools.search_context import Locations
 from mewcode.tools.source_page import DEFINITION
 
 # 默认排除目录/模式（spec NFR-4）
@@ -123,7 +124,9 @@ def _preview(line: str, match: re.Match[str]) -> str:
     )
 
 
-def _page(hits: list[tuple[bool, int, str]], offset: int, limit: int) -> ToolResult:
+def _page(
+    hits: list[tuple[bool, int, str]], offset: int, limit: int, locations: Locations
+) -> ToolResult:
     # 排序只取决于搜索范围和命中集，翻页时改变 limit 也不会重复或漏看。
     capped = len(hits) > _MAX_HITS
     count = min(len(hits), _MAX_HITS)
@@ -146,6 +149,8 @@ def _page(hits: list[tuple[bool, int, str]], offset: int, limit: int) -> ToolRes
             break
         lines.append(text)
     next_offset = offset + len(lines)
+    if guide := locations.annotate(lines, _PAGE_BYTES - used):
+        lines.append(guide)
     if next_offset <= count:
         lines.append(
             f"… [{size}，继续用 offset={next_offset}，或用 path/include 缩小范围]"
@@ -245,6 +250,7 @@ class SearchCodeTool(Tool):
         hits: list[tuple[bool, int, str]] = []
         identifier = _leading_name(pattern)
         hints: list[str] = []
+        locations = Locations()
         glob = (include or "").replace("\\", "/")
         for p in candidates:
             if len(hits) > _MAX_HITS:
@@ -261,10 +267,12 @@ class SearchCodeTool(Tool):
             try:
                 if p.stat().st_size > _MAX_FILE_BYTES or _is_binary(p):
                     continue
-                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+                source = p.read_text(encoding="utf-8", errors="replace")
+                lines = source.splitlines()
             except OSError:
                 continue
             rel = _rel(p, ctx.cwd)
+            positions = {}
             ranks = {True: 0, False: 0}
             for i, line in enumerate(lines, 1):
                 match = rx.search(line)
@@ -279,6 +287,7 @@ class SearchCodeTool(Tool):
                         declaration = DEFINITION.match(line[:256])
                         if declaration and declaration[1] == identifier:
                             hints.append(f"{rel}:{i}")
+                            positions[i] = hints[-1]
                     continue
                 declaration = DEFINITION.match(line)
                 is_def = bool(
@@ -287,10 +296,12 @@ class SearchCodeTool(Tool):
                     and match.end() > declaration.start(1)
                 )
                 text = f"{rel}:{i}: {_preview(line, match)}"
+                positions[i] = text
                 hits.append((is_def, ranks[is_def], text))
                 ranks[is_def] += 1
                 if len(hits) > _MAX_HITS:
                     break
+            locations.collect(p, source, positions)
         if not hits:
             message = f"无匹配（pattern={pattern!r}）"
             if hints:
@@ -299,7 +310,9 @@ class SearchCodeTool(Tool):
                     + "、".join(hints)
                     + "。可用 read_file 的 offset 跳转到对应行。"
                 )
+                if guide := locations.annotate(hints, 720):
+                    message += "\n" + guide
             elif identifier:
                 message += f"\n可先单独搜索标识符 {identifier}，再检查实际写法。"
             return ToolResult(message)
-        return _page(hits, offset, limit)
+        return _page(hits, offset, limit, locations)
