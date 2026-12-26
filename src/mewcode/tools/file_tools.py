@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import os
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from mewcode.turn import MAX_SNAPSHOT_BYTES
 from mewcode.tools.base import Tool, ToolContext, ToolResult
+from mewcode.tools.registry import truncate
+from mewcode.tools.spans import ReadSpan, edit_exact, lf, newline
 from mewcode.tools.workspace_io import WorkspaceFile, open_workspace_file
+from mewcode.turn import MAX_SNAPSHOT_BYTES
 
 
 def _is_binary(data: bytes) -> bool:
     return b"\x00" in data[:8192]
 
 
-def _write_text(ctx: ToolContext, file: WorkspaceFile, content: str, before: bytes | None) -> None:
-    after = content.replace("\n", os.linesep).encode("utf-8")
+def _write_text(
+    ctx: ToolContext, file: WorkspaceFile, content: str, before: bytes | None
+) -> None:
+    after = content.encode("utf-8")
     file.stream.seek(0)
     file.stream.write(after)
     file.stream.truncate()
@@ -70,7 +74,15 @@ class ReadFileTool(Tool):
             return ToolResult(f"{p}（空文件）")
         body = "\n".join(f"{i + start + 1}│{line}" for i, line in enumerate(sel))
         header = f"{p}（共 {len(lines)} 行，显示 {start + 1}-{start + len(sel)}）\n"
-        return ToolResult(header + body)
+        output = header + body
+        ctx.read_spans.pop(p, None)
+        if truncate(output) == output:
+            if len(ctx.read_spans) >= 128:
+                ctx.read_spans.pop(next(iter(ctx.read_spans)))
+            ctx.read_spans[p] = ReadSpan.record(
+                ctx.turn.id if ctx.turn else "", data, start + 1, start + len(sel)
+            )
+        return ToolResult(output)
 
 
 class WriteFileParams(BaseModel):
@@ -89,49 +101,102 @@ class WriteFileTool(Tool):
                 before = None
                 if ctx.turn is not None and not file.created:
                     before = file.stream.read(MAX_SNAPSHOT_BYTES + 1)
-                _write_text(ctx, file, content, before)
-                return ToolResult(f"已写入 {file.path}（{len(content.encode('utf-8'))} 字节）")
+                eol = (
+                    newline(before.decode("utf-8", errors="replace"))
+                    if before
+                    else os.linesep
+                )
+                _write_text(ctx, file, lf(content).replace("\n", eol), before)
+                ctx.read_spans.pop(file.path, None)
+                return ToolResult(
+                    f"已写入 {file.path}（{len(content.encode('utf-8'))} 字节）"
+                )
         except (OSError, ValueError, RuntimeError) as error:
             return ToolResult(str(error), is_error=True)
 
 
+def _validate_target(old_string, start_line, end_line):
+    if old_string is not None:
+        if not old_string or start_line is not None or end_line is not None:
+            raise ValueError("原文和行号只能选一种。old_string 须非空。")
+    elif (
+        type(start_line) is not int
+        or type(end_line) is not int
+        or not 1 <= start_line <= end_line
+    ):
+        raise ValueError("请给出 old_string，或同时给出有效的 start_line 和 end_line。")
+
+
 class EditFileParams(BaseModel):
     path: str = Field(description="文件路径（相对启动目录或绝对）")
-    old_string: str = Field(description="要被替换的原文（须在文件中恰好出现一次）")
-    new_string: str = Field(description="替换成的新内容")
+    old_string: str | None = Field(
+        default=None, description="精确替换的唯一原文。按行修改时省略"
+    )
+    new_string: str = Field(description="新内容，保留所需缩进。空字符串表示删除")
+    start_line: int | None = Field(
+        default=None, strict=True, ge=1, description="按行替换的起始行（从 1 开始）"
+    )
+    end_line: int | None = Field(
+        default=None, strict=True, ge=1, description="按行替换的末行（包含）"
+    )
+
+    @model_validator(mode="after")
+    def valid_target(self):
+        _validate_target(self.old_string, self.start_line, self.end_line)
+        return self
 
 
 class EditFileTool(Tool):
     name = "edit_file"
     description = (
-        "按原文唯一匹配替换文件内容：old_string 必须在文件中恰好出现一次，"
-        "否则报错让调用方补充上下文重试。"
-        "调用本工具前必须先用 read_file 读过该文件。"
+        "修改文件，必须先用 read_file 读取。两种定位方式二选一："
+        "提供唯一匹配的 old_string，或用 start_line 和 end_line 替换已读整行。"
+        "按行编辑要求文件自最近一次直接读取后未变化。"
     )
     params_model = EditFileParams
 
     async def run(
-        self, ctx: ToolContext, path: str, old_string: str, new_string: str
+        self,
+        ctx: ToolContext,
+        path: str,
+        old_string: str | None = None,
+        new_string: str | None = None,
+        start_line: int | None = None,
+        end_line: int | None = None,
     ) -> ToolResult:
-        if old_string == new_string:
-            return ToolResult("old_string 与 new_string 相同，无变化。", is_error=True)
         try:
+            _validate_target(old_string, start_line, end_line)
+            if not isinstance(new_string, str):
+                return ToolResult("缺少 new_string", is_error=True)
             with open_workspace_file(ctx.cwd, path, writable=True) as file:
                 before = file.stream.read()
-                text = before.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-                n = text.count(old_string)
-                if n == 0:
-                    return ToolResult(
-                        f"未找到原文：old_string 在 {file.path} 中不存在。"
-                        "请先用 read_file 确认实际内容（注意空白字符）。",
-                        is_error=True,
+                if old_string is not None:
+                    try:
+                        updated = edit_exact(
+                            before.decode("utf-8"), old_string, new_string
+                        )
+                    except ValueError as error:
+                        return ToolResult(
+                            f"{error} 请用 read_file 确认原文。整行替换可改传 start_line、end_line 和 new_string，省略 old_string。",
+                            is_error=True,
+                        )
+                else:
+                    span = ctx.read_spans.get(file.path)
+                    if span is None:
+                        raise ValueError(
+                            "请先用 read_file 直接读取完整的目标行，过长时用 offset 和 limit 分段。"
+                        )
+                    updated = span.replace(
+                        ctx.turn.id if ctx.turn else "",
+                        before,
+                        start_line,
+                        end_line,
+                        new_string,
                     )
-                if n > 1:
-                    return ToolResult(
-                        f"old_string 在 {file.path} 中匹配 {n} 处，请增加上下文使其唯一。",
-                        is_error=True,
-                    )
-                _write_text(ctx, file, text.replace(old_string, new_string, 1), before)
+                if before == updated.encode("utf-8"):
+                    return ToolResult("替换前后内容相同，无变化。", is_error=True)
+                _write_text(ctx, file, updated, before)
+                ctx.read_spans.pop(file.path, None)
                 return ToolResult(f"已更新 {file.path}")
         except FileNotFoundError:
             return ToolResult(f"文件不存在: {path}", is_error=True)

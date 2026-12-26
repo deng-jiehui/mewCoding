@@ -72,7 +72,7 @@ class TurnProgress:
             )
         if editing and "edit_file" in self.failed:
             lines.append(
-                "编辑失败。先看工具错误，原文不匹配时请对照最新文件，选短而唯一的片段保留缩进。"
+                "编辑失败。先看工具错误，原文不匹配时先重读最新文件，可用 start_line 和 end_line 精确替换已读的整行，保留缩进。"
                 "权限拒绝时不要尝试绕过。"
             )
         if editing and "run_command" in self.failed:

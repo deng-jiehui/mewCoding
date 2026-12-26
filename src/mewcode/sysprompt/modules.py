@@ -50,7 +50,7 @@ MOD_ACTION = (
 MOD_TOOLS = (
     "# 工具使用\n"
     "- 读文件内容用 read_file，找文件用 find_files，搜代码用 search_code，优先于 run_command。\n"
-    "- 调 edit_file 之前必须先用 read_file 读过该文件，确保 old_string 与实际内容一致。\n"
+    "- 调 edit_file 之前必须先用 read_file 读过该文件，选择唯一原文或本轮直接读过的准确行号范围，不能猜测行号。\n"
     "- 不确定路径或结构时，先 find_files / search_code 定位，不要猜。\n"
     "- run_command 仅用于构建、测试、脚本等专用工具无法完成的操作。"
 )

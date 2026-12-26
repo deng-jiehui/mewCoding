@@ -16,6 +16,7 @@ from mewcode.runtime import RunContext, SessionContext
 
 if TYPE_CHECKING:
     from mewcode.turn import TurnState
+    from mewcode.tools.spans import ReadSpan
     from mewcode.permission.engine import AskFn, PermissionEngine
 
 
@@ -63,6 +64,7 @@ class ToolContext:
     turn: "TurnState | None" = None
     session: SessionContext = field(default_factory=SessionContext)
     run: RunContext | None = None
+    read_spans: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
 
 
 class Tool(ABC):
