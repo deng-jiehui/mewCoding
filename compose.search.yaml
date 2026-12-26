@@ -1,0 +1,33 @@
+# 与 compose.web.yaml 叠加使用。聚合搜索仅在 Web 容器的回环地址上监听。
+services:
+  web:
+    environment:
+      MEW_WEB_SEARXNG_URL: http://127.0.0.1:8081
+
+  search:
+    image: searxng/searxng@sha256:a49d5072fcdf5a5b3e907815e65103e44a155be986a8d92d617a5f6f38b39cf2
+    network_mode: service:web
+    depends_on:
+      web:
+        condition: service_healthy
+    user: "searxng:searxng"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SEARXNG_SECRET: ${MEW_WEB_SEARCH_SECRET:?请为搜索服务设置独立的随机密钥}
+      GRANIAN_HOST: "127.0.0.1"
+      GRANIAN_PORT: "8081"
+      GRANIAN_WORKERS: "1"
+    volumes:
+      - ./deploy/searxng:/etc/searxng:ro
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+      - /var/cache/searxng:size=128m,uid=977,gid=977,mode=0700,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8081/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 8s

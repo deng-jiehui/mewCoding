@@ -22,6 +22,19 @@ class Case:
     subject: str
 
 
+# 不把目标域名送入检索请求。该集合用于观察接入后的排名变化。
+SITES = (
+    ("Python asyncio TaskGroup documentation", "docs.python.org"),
+    ("国家博物馆 开放时间", "chnmuseum.cn"),
+    ("NASA Artemis II mission NASA", "nasa.gov"),
+    ("北京故宫博物院 开放时间", "dpm.org.cn"),
+    ("Django QuerySet API reference", "docs.djangoproject.com"),
+    ("上海图书馆 官网", "library.sh.cn"),
+    ("PostgreSQL JSON functions documentation", "postgresql.org"),
+    ("European Space Agency ESA Hera mission", "esa.int"),
+)
+
+
 QUESTIONS = (
     Case("FastAPI 是用什么语言开发的？", "code", "Python", "FastAPI"),
     Case(
@@ -62,7 +75,19 @@ def endpoint(value: str) -> str:
     return value.rstrip("/")
 
 
-def check(client: httpx.Client, *, questions=False, vision=False) -> bool:
+def site_rank(report: dict, target: str) -> int:
+    for index, source in enumerate(report["sources"][:6], 1):
+        host = urlsplit(source["url"]).hostname
+        if (
+            host
+            and host == source["host"]
+            and (host == target or host.endswith("." + target))
+        ):
+            return index
+    return 0
+
+
+def check(client: httpx.Client, *, questions=False, vision=False, sites=False) -> bool:
     def post(path, data):
         response = client.post(path, json=data)
         response.raise_for_status()
@@ -87,6 +112,26 @@ def check(client: httpx.Client, *, questions=False, vision=False) -> bool:
         and any("fastapi" in s["title"].casefold() for s in report["sources"])
     )
     print("检索", "通过" if ok else "待核查", hosts, report["warnings"])
+    if sites:
+        ranks = []
+        for query, target in SITES:
+            batch = post("/v1/search", {"queries": [query], "limit": 6})
+            rank = site_rank(batch, target)
+            print(
+                query,
+                target,
+                "第" + str(rank) + "位" if rank else "未命中",
+                batch["warnings"],
+            )
+            ranks.append(rank)
+            ok = ok and batch["calls"] <= 12
+        total = len(ranks)
+        top_three = sum(0 < rank <= 3 for rank in ranks)
+        mrr = sum(1 / rank for rank in ranks if rank) / total
+        print(
+            f"目标域名首位 {ranks.count(1)}/{total}，前三 {top_three}/{total}，MRR@6 {mrr:.3f}"
+        )
+        ok = ok and top_three == total
     if questions:
         matched = 0
         for case in QUESTIONS:
@@ -150,6 +195,9 @@ def main():
     parser.add_argument(
         "--vision", action="store_true", help="提交一张程序生成的蓝色小图"
     )
+    parser.add_argument(
+        "--sites", action="store_true", help="追加 8 条通用网页检索，统计目标域名排名"
+    )
     args = parser.parse_args()
     token = os.environ.get("MEW_WEB_USER_TOKEN")
     if not token:
@@ -161,7 +209,9 @@ def main():
             timeout=150,
             follow_redirects=False,
         ) as client:
-            ok = check(client, questions=args.questions, vision=args.vision)
+            ok = check(
+                client, questions=args.questions, vision=args.vision, sites=args.sites
+            )
     except httpx.HTTPStatusError as error:
         parser.exit(1, f"验收请求失败，HTTP {error.response.status_code}\n")
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
