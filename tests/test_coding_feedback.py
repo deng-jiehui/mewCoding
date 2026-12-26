@@ -80,6 +80,9 @@ async def test_failed_checks_trigger_one_bounded_repair(tmp_path, fix, reason, c
     assert all("提前宣布" not in e.text for e in events if isinstance(e, TextOut))
     assert model.calls <= 4
     if fix:
+        assert "调用编辑工具" in model.feedback
+        assert "不要粘贴" in model.feedback
+        assert "无权" in model.feedback
         assert (
             "AssertionError" in model.feedback and "private-value" not in model.feedback
         )
@@ -179,3 +182,35 @@ async def test_solo_request_also_prevents_model_from_delegating_through_skill(tm
     ctx.turn.coordination.block_delegation = True
     output = await reg.execute(ctx, "skill", {"name": "external"})
     assert output.is_error and not manager.active_names()
+
+
+async def test_first_real_command_allows_review_of_implementation_subset(tmp_path):
+    class Run(Coding):
+        async def stream(self, messages, *, system, tools):
+            if system == "lead" and self.calls == 1:
+                self.calls += 1
+                yield ToolCallDone("check", "run_command", {"command": "check"})
+                yield Done("stop", None)
+                return
+            if system == "lead":
+                self.feedback = str(messages[-1].content)
+            async for event in super().stream(messages, system=system, tools=tools):
+                yield event
+
+    model = Run(None)
+    reg = default_registry()
+    reg.register(Check())
+    text = "修复 a.py 和 b.py 的联动，按需改动"
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_text("initial")
+    ctx, conv = ToolContext(tmp_path), Conversation()
+    conv.add("user", text)
+    cfg = Config("openai", "m", "http://example.org", "x")
+    loop = AgentLoop(model, reg, ctx, collaboration=Collaboration(cfg, text))
+    try:
+        events = [e async for e in loop.run(conv, system="lead", tools=reg.specs())]
+    finally:
+        await ctx.session.aclose()
+    assert events[-1].reason == "completed"
+    assert '"role": "review"' in model.feedback
+    assert len(ctx.turn.coordination.workers) == 3

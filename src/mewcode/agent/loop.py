@@ -352,7 +352,18 @@ class AgentLoop:
                 await self._team.investigate()
                 yield CoordinationOut(self._team.summary())
 
-            if self._team and n < self.max_iterations and self._team.needs_review():
+            if (
+                self._team
+                and n < self.max_iterations
+                and self._team.needs_review(
+                    ran_command=any(
+                        call.name == "run_command"
+                        and call.id in results
+                        and results[call.id].executed
+                        for call in collector.calls
+                    )
+                )
+            ):
                 yield CoordinationOut("独立复核本批文件变更")
                 await self._team.review()
                 yield CoordinationOut(self._team.summary())

@@ -43,7 +43,10 @@ class TurnProgress:
     def observe(self, calls, results):
         self.repeated.clear()
         self.failed = {
-            c.name for c in calls if c.id in results and results[c.id].is_error
+            c.name
+            for c in calls
+            if c.id in results
+            and (results[c.id].is_error or results[c.id].exit_code not in (None, 0))
         }
         if any(c.name not in _READS for c in calls):
             self.recent.clear()
@@ -70,14 +73,16 @@ class TurnProgress:
                 + "、".join(sorted(self.repeated))
                 + "，请利用已有结果或改用其他方法。"
             )
-        if editing and "edit_file" in self.failed:
+        can_act = editing and (remaining is None or remaining > 1)
+        if can_act and "edit_file" in self.failed:
             lines.append(
                 "编辑失败。先看工具错误，原文不匹配时先重读最新文件，可用 start_line 和 end_line 精确替换已读的整行，保留缩进。"
                 "权限拒绝时不要尝试绕过。"
             )
-        if editing and "run_command" in self.failed:
+        if can_act and "run_command" in self.failed:
             lines.append(
-                "命令失败。依据实际输出定位原因，优先修复再验证，不能宣称已通过。"
+                "命令失败。根据错误定位原因，有依据时直接调用编辑工具修复，再验证。"
+                "不要在回复中粘贴代码代替修改。若权限不足请说明，不能声称已通过。"
             )
         if editing and remaining is not None and remaining <= 3:
             lines.append(

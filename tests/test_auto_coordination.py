@@ -758,3 +758,68 @@ async def test_no_repair_is_promised_without_enough_calls_for_delivery(
     assert result[-1].reason == "verification_failed"
     assert len(model.prompts) == 2
     assert model.remaining_requests == 1
+
+
+class BatchReviewProbe(Probe):
+    def __init__(self, batch):
+        super().__init__()
+        self.batch = iter(batch)
+        self.worker_prompts = []
+
+    async def stream(self, messages, *, system=None, tools=None):
+        if system == "lead":
+            self.prompts.append(str(messages[-1].content))
+            target = next(self.batch, None)
+            if target:
+                yield ToolCallDone(
+                    str(len(self.prompts)),
+                    "write_file",
+                    {"path": target, "content": "fixed = True"},
+                )
+            else:
+                yield TextDelta("已改")
+        else:
+            self.worker_prompts.append(str(messages[-1].content))
+            yield TextDelta('{"findings":[]}')
+        yield Done("stop", None)
+
+
+async def test_review_consumes_complete_batch_and_limits_evidence(tmp_path):
+    for file in ("a.py", "b.py"):
+        (tmp_path / file).write_text("fixed = False")
+    model = BatchReviewProbe(["a.py", "b.py"])
+    state, _, _ = await drive(
+        tmp_path, model, text="修改 a.py 和 b.py 的初始化逻辑", max_rounds=1
+    )
+    assert len(state.coordination.workers) == 3
+    assert '"role": "review"' not in model.prompts[1]
+    assert '"role": "review"' in model.prompts[2]
+    assert model.worker_prompts[-1].count("│fixed = True") == 2
+    assert all("最多 2 条" in request for request in model.worker_prompts)
+    assert "无问题" in model.worker_prompts[-1]
+
+
+async def test_no_review_of_partial_change_in_middle_of_an_edit(tmp_path):
+    for file in ("a.py", "b.py"):
+        (tmp_path / file).write_text("fixed = False")
+    model = BatchReviewProbe(["a.py", "a.py"])
+    state, _, _ = await drive(
+        tmp_path, model, text="实现 a.py 和 b.py 的改动", max_rounds=1
+    )
+    assert len(state.coordination.workers) == 2
+    assert all('"role": "review"' not in request for request in model.prompts)
+
+
+def test_exit_status_and_last_delivery_take_priority_over_tool_advice():
+    from mewcode.agent.progress import TurnProgress
+    from mewcode.tools import ToolResult
+
+    progress = TurnProgress()
+    check = ToolCallDone("v", "run_command", {"command": "check"})
+    progress.observe(
+        [check], {"v": ToolResult("Error", executed=True, exit_code=1)}
+    )
+    assert "命令失败" in progress.hint(True, 2)
+    assert "调用编辑工具" in progress.hint(True, 2)
+    assert "调用编辑工具" not in progress.hint(True, 1)
+    assert "调用编辑工具" not in progress.hint(False, 2)
