@@ -31,7 +31,7 @@ from mewcode.evolution.preferences import preference_choices
 from .assistant import Answer, Assistant, Chat, Model, UpstreamError
 from .identity import AccessTokens, AccountID
 from .reader import Reader, validate_pages
-from .research import Query, Report, Research
+from .research import Evidence, Query, Report, Research
 from .sources import Sources
 from .store import Owner, ServiceError, Store
 
@@ -41,6 +41,12 @@ _MAX_BODY = 9_000_000
 class ChatResponse(Answer):
     conversation_id: UUID | None
     request_id: UUID
+
+
+class DiagnosticResponse(ChatResponse):
+    """临时问答的检索输入，仅供客户端核对，不纳入聊天记录。"""
+
+    model_evidence: list[Evidence]
 
 
 class PreferencePatch(BaseModel):
@@ -357,7 +363,7 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
         finally:
             await asyncio.shield(asyncio.to_thread(db.release, ticket))
 
-    async def generate(chat: Chat, owner: Owner, progress=None):
+    async def generate(chat: Chat, owner: Owner, progress=None, *, model_evidence=None):
         ticket = await reserve(owner, chat)
         if ticket.cached is not None:
             return ticket.cached
@@ -385,6 +391,7 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
                     search_focus=ticket.search_focus,
                     preferences=ticket.preferences,
                     progress=progress,
+                    model_evidence=model_evidence,
                 )
             data = await asyncio.to_thread(db.finish, ticket, chat, answer)
             finished = True
@@ -399,9 +406,17 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
             if not finished:
                 await asyncio.shield(asyncio.to_thread(db.release, ticket))
 
-    @app.post("/v1/chat", response_model=ChatResponse)
-    async def chat(body: Chat, owner: Owner = principal):
-        return await generate(body, owner)
+    @app.post("/v1/chat", response_model=DiagnosticResponse | ChatResponse)
+    async def chat(
+        body: Chat, owner: Owner = principal, include_model_evidence: bool = False
+    ):
+        if not include_model_evidence:
+            return await generate(body, owner)
+        if not body.temporary:
+            raise ServiceError(422, "仅临时对话可核对发送给模型的搜索证据")
+        inputs: list[Evidence] = []
+        data = await generate(body, owner, model_evidence=inputs)
+        return {**data, "model_evidence": inputs}
 
     @app.post(
         "/v1/chat/stream",

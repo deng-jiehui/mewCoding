@@ -162,6 +162,19 @@ def check_answer(index: int, data: dict) -> dict:
     if not 0 <= calls <= 12:
         raise ValueError("检索调用次数无效")
     answer_hit = bool(re.search(_ANSWER[index], answer, re.IGNORECASE))
+    # 没有诊断字段的旧服务不能推断为未命中。只保留计数和布尔值，不存储网页文本。
+    inputs = data.get("model_evidence")
+    input_target = input_fact = None
+    if inputs is not None:
+        if not isinstance(inputs, list) or (inputs and (not calls or not model_calls)):
+            raise ValueError("模型输入与调用回执不一致")
+        input_target = input_fact = False
+        for item in inputs:
+            if assess({"sources": [item]}, PAGES[index][1])[0]:
+                input_target = True
+                if fact_hit(index, item["excerpt"]):
+                    input_fact = True
+                    break
     target = evidence_hit = False
     kind = None
     for source in data["citations"]:
@@ -177,6 +190,9 @@ def check_answer(index: int, data: dict) -> dict:
                 break
     return {
         "index": index,
+        "input_count": len(inputs) if inputs is not None else None,
+        "input_target": input_target,
+        "input_fact": input_fact,
         "answer_hit": answer_hit,
         "target_cited": target,
         "evidence_hit": evidence_hit,
@@ -197,8 +213,11 @@ def check_answer(index: int, data: dict) -> dict:
     }
 
 
-def probe_answers(client: httpx.Client, *, targeted: bool = False) -> dict:
+def probe_answers(
+    client: httpx.Client, *, targeted: bool = False, model_evidence: bool = False
+) -> dict:
     rows = []
+    path = "/v1/chat?include_model_evidence=true" if model_evidence else "/v1/chat"
     for index, question in _QUESTIONS.items():
         options = {"depth": "deep", "limit": 6}
         if targeted:
@@ -211,7 +230,7 @@ def probe_answers(client: httpx.Client, *, targeted: bool = False) -> dict:
             "search_options": options,
         }
         try:
-            response = client.post("/v1/chat", json=payload)
+            response = client.post(path, json=payload)
         except httpx.TimeoutException:
             rows.append({"index": index, "error": "timeout"})
             continue
@@ -227,6 +246,9 @@ def probe_answers(client: httpx.Client, *, targeted: bool = False) -> dict:
         "no_model": sum(v.get("model_calls") == 0 for v in rows),
         "model_calls": sum(v.get("model_calls") or 0 for v in rows),
         "unknown_calls": sum(v.get("model_calls") is None for v in rows),
+        "input_known": sum(v.get("input_count") is not None for v in rows),
+        "input_target": sum(v.get("input_target") is True for v in rows),
+        "input_fact": sum(v.get("input_fact") is True for v in rows),
         "upstream": sum(v.get("calls", 0) for v in rows),
         "rows": rows,
         **{
@@ -264,8 +286,15 @@ def main():
         action="store_true",
         help="改为六道临时联网问答，将调用模型，可能计费",
     )
+    parser.add_argument(
+        "--model-evidence",
+        action="store_true",
+        help="额外核对发送给模型的来源和事实，仅限临时问答",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.model_evidence and not args.answers:
+        parser.error("--model-evidence 必须与 --answers 同时使用")
     if args.answers and args.require_facts:
         parser.error("联网问答已包含答案与证据核对，无需使用 --require-facts")
     token = os.environ.get("MEW_WEB_USER_TOKEN")
@@ -282,7 +311,10 @@ def main():
             trust_env=False,
         ) as client:
             if args.answers:
-                result = probe_answers(client, targeted=args.targeted)
+                result = probe_answers(
+                    client, targeted=args.targeted, model_evidence=args.model_evidence
+                )
+                result["model_evidence"] = args.model_evidence
             else:
                 result = probe(client, targeted=args.targeted, deep=args.deep)
         result["answers"] = args.answers
@@ -300,7 +332,16 @@ def main():
             f"搜索源不可用 {result['unavailable']}，未调用模型 {result['no_model']}，"
             f"已记录模型请求 {result['model_calls']} 次，用量未知 {result['unknown_calls']} 题。"
         )
-        return int(result["joint"] != result["total"])
+        if args.model_evidence:
+            print(
+                f"可核对输入 {result['input_known']} 题，"
+                f"模型输入含目标页 {result['input_target']} 题，"
+                f"含目标页事实 {result['input_fact']} 题。"
+            )
+        return int(
+            result["joint"] != result["total"]
+            or (args.model_evidence and result["input_fact"] != result["total"])
+        )
     print(
         f"共 {result['total']} 题，目标页带摘录 {result['found']}，"
         f"仅有入口链接 {result['links']}，服务不可用 {result['unavailable']}，"

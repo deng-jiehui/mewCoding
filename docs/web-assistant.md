@@ -158,6 +158,10 @@ $env:MEW_WEB_READER_PAGES = "https://docs.python.org/3/library/tomllib.html,http
 .\.venv\Scripts\python.exe -m mewcode.web.check_pages --answers --output online-answers.json
 ```
 
+需要区分检索没找到和回答漏引时，给上面的问答命令加 `--model-evidence` 并指定新的输出文件。它只在临时对话中调用 `POST /v1/chat?include_model_evidence=true`。响应额外返回 `model_evidence`，即本轮实际随模型请求发送且请求成功的检索摘录，可能包含最终没有引用的材料。请按不可信外部文本展示，不能把它们当成已经核对过的引用。普通会话带该参数返回 422，默认响应、流式接口和历史记录不增加这些摘录。
+
+报告中 `input_known` 为有此回执的题数，`input_target` 为模型输入带有指定页面摘录的题数，`input_fact` 还要求这份摘录中出现预期词句。未回传时单题标为 `null`，无证据才记为否。客户端不保存原文、回答或查询。开启该选项时，退出码 0 还要求每题的模型输入均有目标事实。回执能说明服务在模型请求中提交了哪些材料，不能证明模型采纳了它们。
+
 ## 访问控制
 
 `/v1/*` 全部使用 `Authorization: Bearer <用户访问令牌>`。启动时二选一，未配置身份或同时启用两种模式会拒绝启动。

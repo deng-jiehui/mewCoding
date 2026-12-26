@@ -379,6 +379,7 @@ class Assistant:
         history: list[dict] | None = None,
         search_focus: str = "",
         preferences: Preferences | None = None,
+        model_evidence: list[Evidence] | None = None,
         progress: Callable[[dict], None] | None = None,
     ) -> Answer:
         mode = search_mode(chat)
@@ -564,7 +565,7 @@ class Assistant:
             if progress:
                 progress({"stage": "model"})
             model_calls += 1
-            return await self.model.complete(
+            response = await self.model.complete(
                 messages,
                 vision=bool(chat.images),
                 tools=tools,
@@ -574,6 +575,11 @@ class Assistant:
                 ),
                 progress=progress if mode == "off" else None,
             )
+            # 当前轮所有工具结果均追加在 messages 中。只记录成功请求实际携带的证据，
+            # 不含模型草稿、对话、搜索词、无正文链接或尚未提交的后续检索结果。
+            if model_evidence is not None:
+                model_evidence[:] = evidence
+            return response
 
         # 明确要求检索且只问单个项目的开发语言时，先查项目名，避免模型先猜语言污染查询。
         exact_project = bool(
