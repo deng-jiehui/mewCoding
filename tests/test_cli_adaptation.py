@@ -51,7 +51,11 @@ class _FixtureModel(BaseHTTPRequestHandler):
 
     def _lead(self, messages):
         prompt = json.dumps(messages, ensure_ascii=False)
-        count = sum(m["role"] == "tool" for m in messages)
+        # 主任务临时预读在每次请求内投影。只按模型自己发起的工具调用推进脚本。
+        results = [m for m in messages if m["role"] == "tool"]
+        inputs = [m for m in results if m["tool_call_id"].startswith("preload_")]
+        self.server.preloads.append([m["content"].splitlines()[0] for m in inputs])
+        count = len(results) - len(inputs)
         self.server.leads.append((count, "技能经验" in prompt, "验证失败" in prompt))
         target = self.server.scenario
         if count == 0:
@@ -118,7 +122,7 @@ def test_verified_cli_across_processes(tmp_path):
         try:
             for index, stage in enumerate(stages, 1):
                 server.scenario = index
-                server.leads, server.workers = [], []
+                server.leads, server.workers, server.preloads = [], [], []
                 (project / "verify.py").write_text(
                     f"assert open('api.py').read().strip() == 'VALUE = {index}'\n",
                     encoding="utf-8",
@@ -168,6 +172,7 @@ def test_verified_cli_across_processes(tmp_path):
                     for names in server.workers
                 )
                 assert server.leads[0] == (0, index >= 4, False)
+                assert server.preloads == [["client.py", "api.py"]] * len(server.leads)
                 if index >= 4:
                     assert server.leads[2] == (2, True, True)
                 skills = json.loads(LocalLearning(home, project).control("show"))[
