@@ -231,7 +231,16 @@ class TestCompact:
         provider = FakeProvider([[
             TextDelta("<summary>s</summary>"), Done("x", None),
         ]])
-        await s.compact(conv, provider, off, est)
+        from mewcode.agent.loop import AgentLoop
+        from mewcode.tools import ToolContext, default_registry
+
+        # 当前任务明确提供文件读取能力，手动压缩或无授权环境不自动读盘。
+        ctx = ToolContext(tmp_path)
+        agent = AgentLoop(provider, default_registry(), ctx)
+        try:
+            await s.compact(conv, provider, off, est, restore=agent._restore_read)
+        finally:
+            await ctx.session.aclose()
         msgs = conv.messages
         assert len(msgs) == 2 + 5  # 边界 + 文件恢复 + 保留
         files_text = msgs[1].content[0].text

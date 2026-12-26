@@ -42,7 +42,7 @@ from mewcode.providers.base import (
 from mewcode.runtime import RunContext
 from mewcode.sysprompt.reminders import ReminderPolicy
 from mewcode.tools.base import ToolContext, ToolResult
-from mewcode.tools.file_tools import EditFileTool
+from mewcode.tools.file_tools import EditFileTool, ReadFileTool
 from mewcode.tools.registry import ToolRegistry
 from mewcode.turn import TurnState
 
@@ -145,6 +145,25 @@ class AgentLoop:
         # 终态发布前完成回收，即使调用方收到 AgentDone 就停止迭代。
         yield AgentDone(reason)
 
+    async def _restore_read(self, args: dict) -> str | None:
+        # 恢复片段仍要通过本轮权限、白名单与钩子，不能为行编辑创建新的直接读取凭证。
+        if type(self._reg.get("read_file")) is not ReadFileTool:
+            return None
+        ctx = replace(self._ctx, allow_read_only=True, read_spans={})
+        result = await self._reg.execute(ctx, "read_file", args)
+        return None if result.is_error else result.content
+
+    async def _context_view(self, conv, tools, *, manual=False):
+        from mewcode.compaction import Compactor
+
+        options = {"manual": True} if manual else {}
+        if isinstance(self._compactor, Compactor):
+            if manual:
+                options["overflow"] = True
+            elif any(t.name == "read_file" for t in tools):
+                options["restore"] = self._restore_read
+        return await self._compactor.before_request(conv, self._provider, **options)
+
     async def _run_steps(
         self, conv: Conversation, *, system: str | list[SystemBlock], tools: list[ToolSpec],
     ) -> AsyncIterator[AgentEvent]:
@@ -163,9 +182,7 @@ class AgentLoop:
             # ---- 压缩：轻层视图 → 必要时重层（先轻后重）----
             msgs = conv.messages
             if self._compactor:
-                msgs, cevs = await self._compactor.before_request(
-                    conv, self._provider
-                )
+                msgs, cevs = await self._context_view(conv, tools)
                 for ce in cevs:
                     yield ce
             rtext = (
@@ -237,9 +254,7 @@ class AgentLoop:
                         yield Compacted(
                             "retry", "上下文超限，强制压缩后重试"
                         )
-                        msgs, cevs = await self._compactor.before_request(
-                            conv, self._provider, manual=True
-                        )
+                        msgs, cevs = await self._context_view(conv, tools, manual=True)
                         for ce in cevs:
                             yield ce
                         if self._team and self._team.tracks_progress:

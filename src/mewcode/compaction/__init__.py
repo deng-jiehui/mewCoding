@@ -59,11 +59,15 @@ class Compactor:
         self.max_tokens = max_tokens
 
     async def before_request(
-        self, conv, provider, *, manual: bool = False
+        self, conv, provider, *, manual: bool = False, restore=None, overflow: bool = False
     ) -> tuple[list, list[Compacted]]:
         """每轮 stream 前：轻层视图 → 必要时重层 → 返回发送视图 + 事件。"""
         events: list[Compacted] = []
-        margin = MANUAL_MARGIN if manual else AUTO_MARGIN
+        # 13k 的大窗口余量在 16k 至 24k 的本地模型上会过早吃掉大半可用输入。
+        available = max(1, self.context_window - self.max_tokens)
+        margin = min(MANUAL_MARGIN, available // 8) if manual else min(
+            AUTO_MARGIN, available // 4
+        )
 
         est_conv = self.estimator.estimate(conv.messages)
         view = self.offloader.apply_view(
@@ -76,10 +80,10 @@ class Compactor:
             ))
 
         est_view = self.estimator.estimate(view)
-        if self.estimator.needs_compact(est_view, margin):
+        if overflow or self.estimator.needs_compact(est_view, margin):
             kind = await self.summarizer.compact(
                 conv, provider, self.offloader, self.estimator,
-                manual=manual,
+                manual=manual or overflow, restore=restore, overflow=overflow,
             )
             if kind in ("summary", "snip"):
                 # 历史已重建 → 重新生成视图与估算
