@@ -228,6 +228,7 @@ class TurnProgress:
     inputs: tuple[Message, Message, Message] | None = None
     inputs_visible: bool = False
     offer_baseline: bool = False
+    invalid_target: bool = False
     _indices: str = field(default="", repr=False)
 
     _spans: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
@@ -355,6 +356,15 @@ class TurnProgress:
             self.only_read = False
         for call in calls:
             result = results.get(call.id)
+            if (
+                call.name == "edit_file"
+                and result
+                and result.is_error
+                and isinstance(call.input, dict)
+                and "target" in call.input
+            ):
+                # 仅在本轮退回显式范围，不重放失败写入或扩大可编辑行号。
+                self.invalid_target = True
             if call.name == "run_command":
                 self.command_attempted |= bool(result and result.executed)
                 if _inspection_only(call.input):

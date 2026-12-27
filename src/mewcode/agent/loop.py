@@ -185,7 +185,8 @@ class AgentLoop:
         focused = None
         if type(editor) is EditFileTool and editor.spec() in tools:
             focused = editor.action_spec(
-                self._ctx, prefer_lines=requested_line_edit(self._team.prompt)
+                self._ctx, prefer_lines=requested_line_edit(self._team.prompt),
+                allow_definition=not progress.invalid_target,
             )
         # 行号必填与要求模型做出明确选择是两件事。编辑失败后仍可主动说明障碍。
         return ActionTools(tools, focused=focused, require_choice=choose)

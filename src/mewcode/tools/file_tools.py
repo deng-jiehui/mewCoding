@@ -171,6 +171,16 @@ class EditFileParams(BaseModel):
         default=None, strict=True, ge=1, description="按行替换的末行（包含）"
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_unresolved_target(cls, data):
+        # 有效的定义选择在进入注册表前已变为路径与行号，不可忽略残留标签。
+        if isinstance(data, dict) and "target" in data:
+            raise ValueError(
+                "未解析的 target，未写入。请按当前工具参数定位，不要混用定义标签和路径。"
+            )
+        return data
+
     @model_validator(mode="after")
     def valid_target(self):
         _validate_target(self.old_string, self.start_line, self.end_line)
@@ -186,9 +196,15 @@ class EditFileTool(Tool):
     )
     params_model = EditFileParams
 
-    def action_spec(self, ctx: ToolContext, *, prefer_lines: bool = False) -> ToolSpec:
+    def action_spec(
+        self,
+        ctx: ToolContext,
+        *,
+        prefer_lines: bool = False,
+        allow_definition: bool = True,
+    ) -> ToolSpec:
         """本地结构化选择每轮只暴露一种定位格式，实际写入仍走同一校验与授权。"""
-        if not prefer_lines and (selected := definition_edit(ctx)):
+        if allow_definition and not prefer_lines and (selected := definition_edit(ctx)):
             return selected
         turn = ctx.turn.id if ctx.turn else ""
         ranges = [span for span in ctx.read_spans.values() if span.turn_id == turn]

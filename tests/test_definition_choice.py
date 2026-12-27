@@ -363,3 +363,89 @@ async def test_local_edit_scope_respects_an_explicit_one_line_change(
     finally:
         await provider._client.aclose()
         await ctx.session.aclose()
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_failed_label_switches_to_explicit_range_for_this_turn(tmp_path, mixed):
+    path = tmp_path / "job.py"
+    path.write_bytes(FIRST.encode())
+    ctx = ToolContext(tmp_path)
+    reg = default_registry()
+    line_args = {
+        "path": "job.py",
+        "start_line": 4,
+        "end_line": 5,
+        "new_string": "def run(n): return n",
+    }
+
+    class Model(OpenAIProvider):
+        step = 0
+
+        async def stream(self, messages, *, system=None, tools=None):
+            self.step += 1
+            if self.step == 1:
+                yield ToolCallDone("read", "read_file", {"path": "job.py"})
+            elif self.step == 2:
+                label = targets(tools.focused)[0]
+                args = {"target": label, **(line_args if mixed else {})}
+                yield ToolCallDone("bad", "edit_file", args)
+            elif self.step == 3:
+                assert path.read_bytes() == FIRST.encode()
+                assert set(tools.focused.parameters["required"]) == set(line_args)
+                assert "用户限定一行" not in tools.focused.description
+                yield ToolCallDone("good", "edit_file", line_args)
+            else:
+                yield TextDelta("已处理")
+                yield Done("stop", None)
+                return
+            yield Done("tool_calls", None)
+
+    cfg = Config(
+        "openai",
+        "local",
+        "http://localhost:8000/v1",
+        "local",
+        collaboration=CollaborationConfig(mode="lead"),
+    )
+    prompt = "修改 job.py 中的函数"
+    model = Model(cfg)
+    conv = Conversation()
+    conv.add("user", prompt)
+    loop = AgentLoop(
+        model, reg, ctx, max_iterations=4, collaboration=Collaboration(cfg, prompt)
+    )
+    try:
+        results = [
+            e.result
+            async for e in loop.run(conv, system="test", tools=reg.specs())
+            if isinstance(e, ToolCallEnd) and e.name == "edit_file"
+        ]
+        assert [item.is_error for item in results] == [True, False]
+        assert "target" in results[0].content
+        assert (
+            path.read_bytes()
+            == (FIRST.split("def")[0] + "def run(n): return n\n").encode()
+        )
+    finally:
+        await model._client.aclose()
+        await ctx.session.aclose()
+
+
+async def test_stale_target_mixed_with_valid_range_does_not_write(tmp_path):
+    ctx, spec = await focus(tmp_path)
+    try:
+        changed = await default_registry().execute(
+            ctx,
+            "edit_file",
+            {
+                "target": targets(spec)[0],
+                "path": "job.py",
+                "start_line": 1,
+                "end_line": 1,
+                "new_string": "",
+            },
+        )
+        assert changed.is_error and "target" in changed.content
+        assert (tmp_path / "job.py").read_bytes() == FIRST.encode()
+    finally:
+        await ctx.session.aclose()
