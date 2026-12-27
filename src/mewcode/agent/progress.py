@@ -16,7 +16,7 @@ from mewcode.providers.base import (
     ToolUseBlock,
 )
 from mewcode.tools.base import ToolContext
-from mewcode.tools.diagnostics import failure_hint
+from mewcode.tools.diagnostics import ModuleLinks, failure_hint, module_links
 from mewcode.tools.spans import ReadSpan
 
 _READS = {"read_file", "search_code", "find_files"}
@@ -229,6 +229,8 @@ class TurnProgress:
     inputs_visible: bool = False
     offer_baseline: bool = False
     invalid_target: bool = False
+    _last_module: ModuleLinks | None = field(default=None, repr=False)
+    reverse_import: bool = False
     _indices: str = field(default="", repr=False)
 
     _spans: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
@@ -331,7 +333,27 @@ class TurnProgress:
                 self._preloaded.clear()
         return view
 
-    def observe(self, calls, results, *, track_pages: bool = False):
+    def _follow_imports(self, calls, results) -> None:
+        self.reverse_import = False
+        for call in calls:
+            result = results.get(call.id)
+            current = (
+                module_links(call.name, call.input)
+                if result and not result.is_error
+                else None
+            )
+            if current and current.reverses(self._last_module):
+                self.reverse_import = True
+            self._last_module = current
+
+    def observe(
+        self, calls, results, *, track_pages: bool = False, track_links: bool = False
+    ):
+        if track_links:
+            self._follow_imports(calls, results)
+        else:
+            self._last_module = None
+            self.reverse_import = False
         self.offer_baseline = False
         self.repeated.clear()
         self.failed = {
@@ -473,6 +495,12 @@ class TurnProgress:
                 + "，请利用已有结果或改用其他方法。"
             )
         can_act = editing and (remaining is None or remaining > 1)
+        if can_act and self.reverse_import:
+            lines.append(
+                "刚改过的另一模块已导入此处的函数。当前代码又用到对方的函数，"
+                "顶层反向导入可能形成循环导入。优先考虑传入回调、提取公共逻辑，"
+                "或在实际调用时延迟导入。修改后验证入口能否加载。"
+            )
         if can_act and by_definition:
             lines.append(
                 "edit_file 的 target 只选已列出的定义。new_string 写完整定义，保留参数和调用方约定。"

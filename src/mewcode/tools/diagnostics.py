@@ -9,6 +9,7 @@ import re
 import symtable
 import sys
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
 
 from mewcode.tools.class_boundaries import guard_classes
@@ -83,6 +84,80 @@ def guard_imports(original: bytes, source: str) -> None:
             "文件预检未写入。替换移除了仍在使用的导入，部分名称将无法解析。"
             "原文件未变。保留所需的 import，或同时改掉对应引用。"
         )
+
+
+@dataclass(frozen=True)
+class ModuleLinks:
+    """只为紧邻的两次改动比较导入方向，不保留源代码。"""
+
+    path: Path
+    imports: dict[str, set[str]]
+    functions: set[str]
+    unresolved_calls: set[str]
+
+    def reverses(self, previous: ModuleLinks | None) -> bool:
+        if (
+            not previous
+            or self.path.parent != previous.path.parent
+            or self.path == previous.path
+        ):
+            return False
+        imported = previous.imports.get(self.path.stem, set())
+        requested = self.unresolved_calls | self.imports.get(previous.path.stem, set())
+        return bool(imported & self.functions and requested & previous.functions)
+
+
+def module_links(tool: str, args: dict) -> ModuleLinks | None:
+    """只分析模型自己提交的短模块开头。同目录、无通配符的顶层导入才作为线索。"""
+    if not isinstance(args, dict):
+        return None
+    if tool == "edit_file" and args.get("start_line") == 1:
+        code = args.get("new_string")
+    elif tool == "write_file":
+        code = args.get("content")
+    else:
+        return None
+    name = args.get("path")
+    if not isinstance(name, str) or not re.fullmatch(r"(?:\w+[/\\])*\w+\.py", name):
+        return None
+    if (
+        not isinstance(code, str)
+        or len(code) > 8192
+        or "def " not in code
+        or _DYNAMIC.search(code)
+    ):
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(code)
+            missing = _free_names(code)
+        imports: dict[str, set[str]] = {}
+        functions = set()
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom) and node.module and node.level <= 1:
+                imports.setdefault(node.module, set()).update(
+                    a.name for a in node.names
+                )
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions.add(node.name)
+        unresolved = {
+            call.func.id
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id in missing
+        }
+        return ModuleLinks(Path(name), imports, functions, unresolved)
+    except (
+        SyntaxError,
+        ValueError,
+        RecursionError,
+        OverflowError,
+        MemoryError,
+        SystemError,
+    ):
+        return None
 
 
 def _simple_classes(tree: ast.Module) -> dict[str, ast.ClassDef]:
@@ -614,6 +689,12 @@ def _unpack_sizes(line: str) -> str:
 
 
 _FAILURES = (
+    (
+        re.compile(
+            r"ImportError: .{1,260}from partially initialized module .{1,180}circular import"
+        ),
+        "导入时对方模块还没初始化，检查两个模块的顶层循环导入。可用参数传递回调、提取公共逻辑或延迟导入，再验证入口。",
+    ),
     (
         re.compile(r"TypeError: argument of type 'NoneType' is not iterable"),
         "成员判断的容器是空值。核对可选参数未传时的语义，先区分未提供和空集合，再做成员判断。",
