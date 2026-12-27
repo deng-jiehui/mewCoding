@@ -113,3 +113,63 @@ def test_class_delimiter_can_be_a_tab_and_not_a_literal_in_an_example():
         guard_method_edit(ORIGINAL.encode(), changed, 4, 5)
     wrapped = 'TEXT = """\n' + ORIGINAL + '"""\n'
     guard_method_edit(wrapped.encode(), 'TEXT = """\n' + changed + '"""\n', 5, 6)
+
+
+DUPLICATE = (
+    "class Queue:\n"
+    "    def __len__(self):\n"
+    "        return 3\n"
+    "    def advance(self):\n"
+    "        if self.ready:\n"
+    "            self.prepare()\n"
+    "            self.step()\n"
+    "        return self.complete()\n"
+)
+
+
+@pytest.mark.parametrize("head", ["def ", "async def ", "def\t"])
+def test_inserted_duplicate_must_not_capture_the_rest_of_another_method(head):
+    replacement = f"    {head}__len__(self):\n        return 1"
+    updated = DUPLICATE.replace("            self.step()", replacement)
+    with pytest.raises(ValueError, match="同名方法") as caught:
+        guard_method_edit(DUPLICATE.encode(), updated, 7, 7)
+    message = str(caught.value)
+    assert (
+        "Queue" not in message and "advance" not in message and "__len__" not in message
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "replacement"),
+    [
+        (DUPLICATE, "    def describe(self):\n        return 'ok'"),
+        (DUPLICATE, "            def __len__():\n                return 1"),
+        (DUPLICATE, "            self.note = 'def __len__(self):'"),
+        (DUPLICATE, "    @property\n    def __len__(self):\n        return 1"),
+        (
+            DUPLICATE.replace("    def advance", "class Sibling:\n    def advance"),
+            "    def __len__(self):\n        return 1",
+        ),
+        (
+            DUPLICATE.replace("    def __len__", "    @overload\n    def __len__"),
+            "    def __len__(self):\n        return 1",
+        ),
+        (
+            DUPLICATE.replace("        return self.complete()\n", ""),
+            "    def __len__(self):\n        return 1",
+        ),
+        (DUPLICATE, "            self.step()"),
+    ],
+)
+def test_duplicate_scan_skips_decorators_other_classes_and_new_helpers(
+    before, replacement
+):
+    line = before.splitlines().index("            self.step()") + 1
+    source = before.replace("            self.step()", replacement)
+    guard_method_edit(before.encode(), source, line, line)
+
+
+def test_editing_the_original_declaration_in_place_is_allowed():
+    guard_method_edit(
+        DUPLICATE.encode(), DUPLICATE.replace("return 3", "return 4"), 2, 3
+    )

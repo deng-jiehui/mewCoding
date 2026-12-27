@@ -15,13 +15,16 @@ _MAX_SOURCE = 768 * 1024
 class _Outline:
     classes: dict[int, str] = field(default_factory=dict)
     methods: dict[int, int] = field(default_factory=dict)
+    plain: dict[int, str] = field(default_factory=dict)
+    tails: dict[int, int] = field(default_factory=dict)
     bases: dict[int, str] = field(default_factory=dict)
     first_use: dict[str, int] = field(default_factory=dict)
 
 
 def _outline(text: str) -> _Outline:
     result = _Outline()
-    owner = depth = 0
+    owner = depth = method = 0
+    decorator = False
     head = []
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
         kind = token.type
@@ -32,7 +35,10 @@ def _outline(text: str) -> _Outline:
         elif kind == tokenize.ERRORTOKEN:
             raise ValueError("无法识别词法边界")
         elif kind == tokenize.NEWLINE:
+            if method and depth >= 2:
+                result.tails[method] = token.start[0]
             if head:
+                method = 0
                 line = head[0].start[0]
                 words = [item.string for item in head]
                 if depth == 0:
@@ -52,6 +58,15 @@ def _outline(text: str) -> _Outline:
                     and (words[0] == "def" or words[:2] == ["async", "def"])
                 ):
                     result.methods[line] = owner
+                    method = line
+                    pos = 1 if words[0] == "def" else 2
+                    if (
+                        not decorator
+                        and len(head) > pos
+                        and head[pos].type == tokenize.NAME
+                    ):
+                        result.plain[line] = words[pos]
+                decorator = depth == 1 and words[0] == "@"
             head.clear()
         elif kind not in {tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER}:
             if kind == tokenize.NAME:
@@ -61,10 +76,37 @@ def _outline(text: str) -> _Outline:
     return result
 
 
+def _guard_duplicate(old: _Outline, new: _Outline, first: int, last: int, end: int):
+    # 只处理原方法内部发生的插入。装饰器、重载、完整替换和有意新增方法不在此推断。
+    owner = next(
+        (
+            old.methods[line]
+            for line, tail in old.tails.items()
+            if line < first and tail > last
+        ),
+        None,
+    )
+    if owner is None:
+        return
+    previous = {name for line, name in old.plain.items() if old.methods[line] == owner}
+    for line, name in new.plain.items():
+        if (
+            first <= line <= end
+            and new.methods[line] == owner
+            and name in previous
+            and new.tails.get(line, 0) > end
+        ):
+            raise ValueError(
+                "文件预检未写入。改动在另一方法中途插入了同名方法，"
+                "会接收后面未改的语句。请用 search_code 查找原声明，"
+                "再用 read_file 核对所在类及行号，替换目标方法本身。"
+            )
+
+
 def guard_classes(original: bytes, source: str, first: int, last: int) -> None:
     if max(len(source), len(original)) > _MAX_SOURCE:
         return
-    # 只有实际插入了顶层类的局部替换需要扫描。跳过异常编码和不明确的动态绑定。
+    # 只扫描可能插入顶层类或方法的局部替换。跳过异常编码和不明确的动态绑定。
     if "class " not in source and "class\t" not in source:
         return
     try:
@@ -74,14 +116,17 @@ def guard_classes(original: bytes, source: str, first: int, last: int) -> None:
         old_lines, new_lines = before.splitlines(), source.splitlines()
         shift = len(new_lines) - len(old_lines)
         end = last + shift
-        if not any(
-            line.startswith(("class ", "class\t"))
-            for line in new_lines[first - 1 : end]
-        ):
-            return
-        if not any(
-            re.match(r"^(?:[ \t]+(?:async\s+)?def|class)\s+", line)
-            for line in old_lines[first - 1 : last]
+        added = new_lines[first - 1 : end]
+        changes_class = any(line.startswith(("class ", "class\t")) for line in added)
+        changes_method = any(
+            re.match(r"^[ \t]+(?:async\s+)?def\s+", line) for line in added
+        )
+        if not changes_method and not (
+            changes_class
+            and any(
+                re.match(r"^(?:[ \t]+(?:async\s+)?def|class)\s+", line)
+                for line in old_lines[first - 1 : last]
+            )
         ):
             return
         if re.search(r"\bimport\s+\*|\b(?:exec|globals)\s*\(", before + source):
@@ -99,6 +144,10 @@ def guard_classes(original: bytes, source: str, first: int, last: int) -> None:
     ):
         return
 
+    if changes_method:
+        _guard_duplicate(old, new, first, last, end)
+    if not changes_class:
+        return
     # 原类声明位于修改区之外。紧随其后的未编辑方法换了所属类。
     for line, original_owner in old.methods.items():
         if original_owner < first and line > last:
