@@ -289,11 +289,14 @@ python -m mewcode.evaluation.horizon.open_web --output .\open-web.json
 
 ## 首轮分工是否合适
 
+新增的 `ambiguous` 组有 12 题，均需要模型判断。一半包含能独立调查的两个目标，另一半是单一故障加汇报、解释或依赖前一步的操作。此组用于诊断调度策略，作为单独一组报告。原来的两组题目未改变。
+
 `d3e8f00` 固定了 20 道开发题与 12 道保留题。每组一半适合并行调查，一半先由主任务处理。题目覆盖中英文审查、单行修改、共享入口、串行条件、禁止读取、等待确认、用户独做偏好、明确要求协同和剩余请求不足。小型工程在临时目录生成，不访问实际业务项目。
 
 ```powershell
 python -m mewcode.evaluation.horizon.routing --config .\local.yaml --split dev --output .\dispatch-dev.json
 python -m mewcode.evaluation.horizon.routing --config .\local.yaml --split holdout --output .\dispatch-holdout.json
+python -m mewcode.evaluation.horizon.routing --config .\local.yaml --split ambiguous --output .\dispatch-ambiguous.json
 python -m mewcode.evaluation.horizon.routing --regrade .\dispatch-holdout.json
 ```
 
