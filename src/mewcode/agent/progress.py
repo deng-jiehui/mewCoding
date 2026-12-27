@@ -145,36 +145,6 @@ def _claims(text: str, patterns) -> bool:
     return False
 
 
-def _compatibility_note(message: Message) -> str:
-    """只为明确要求兼容的本机预读任务提供编辑前检查，不引用或执行外来文本。"""
-    text = message.content
-    if message.role != "user" or not isinstance(text, str) or len(text) > 8000:
-        return ""
-    if re.search(
-        r"(?:不要求|不用|无需|不必|不再|放弃|取消|不兼容|允许破坏)[^。！？\n]{0,18}"
-        r"(?:兼容|保留|保持|接口)|\b(?:do not|don't|need not|no need to|break)\s+"
-        r"(?:keep|preserve|maintain|backward)|compatibility is not required",
-        text,
-        re.IGNORECASE,
-    ):
-        return ""
-    if not re.search(
-        r"向后兼容|(?:保持|保留|维持|确保)[^。！？\n]{0,22}(?:兼容|接口|缺省行为|默认行为)"
-        r"|\bbackwards?[- ]compatib(?:le|ility)\b"
-        r"|\b(?:keep|preserve|maintain) (?:the )?(?:existing|current|original) (?:api|behavior|interface)\b",
-        text,
-        re.IGNORECASE,
-    ):
-        return ""
-    return (
-        "\n\n[框架辅助·兼容检查]\n"
-        "动手前先在已有代码中核对缺省路径、调用方和输出字段。"
-        "未传入新选项的旧请求仍走原逻辑，新增行为只在要求的条件下触发。"
-        "优先复用原有实现，保持原返回结构和失败时的约定。"
-        "不要把内部状态加入对外结果。若需求明确要求改变其中某项，以该要求为准。"
-    )
-
-
 def _record_indices(message: Message) -> str:
     """只对用户原文中明确列出的扁平字段表标注位置，不解析代码或展开值。"""
     text = message.content
@@ -259,7 +229,7 @@ class TurnProgress:
     inputs_visible: bool = False
     offer_baseline: bool = False
     invalid_target: bool = False
-    _input_note: str = field(default="", repr=False)
+    _indices: str = field(default="", repr=False)
 
     _spans: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
     _preloaded: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
@@ -303,7 +273,7 @@ class TurnProgress:
             answers.append(ToolResultBlock(uid, data))
         if calls:
             if all(s["path"].endswith(".py") for s in snippets):
-                self._input_note = _record_indices(anchor) + _compatibility_note(anchor)
+                self._indices = _record_indices(anchor)
             self.inputs = (
                 anchor,
                 Message("assistant", calls),
@@ -339,21 +309,21 @@ class TurnProgress:
             original, calls, responses = self.inputs
             for i, message in enumerate(messages):
                 if original is message:
-                    if self._input_note:
+                    if self._indices:
                         # 辅助标注与原提问同一角色，不提升为系统提醒，也不修改历史。
                         content = view[i].content
                         if isinstance(content, str):
-                            view[i] = Message("user", content + self._input_note)
+                            view[i] = Message("user", content + self._indices)
                         else:
                             view[i] = Message(
-                                "user", [*content, TextBlock(self._input_note)]
+                                "user", [*content, TextBlock(self._indices)]
                             )
                     view[i + 1 : i + 1] = [calls, responses]
                     self.inputs_visible = True
                     break
             else:
                 self.inputs = None
-                self._input_note = ""
+                self._indices = ""
                 # 压缩后撤回临时授权，不影响随后由主模型重新读取的同名文件。
                 for key, span in self._preloaded.items():
                     if self._spans.get(key) is span:
