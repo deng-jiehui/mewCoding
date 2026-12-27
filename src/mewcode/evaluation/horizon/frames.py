@@ -192,6 +192,40 @@ def summarize(cases, rows) -> dict:
     }
 
 
+def _attempt(response: httpx.Response) -> dict:
+    """只保留中断诊断所需的状态和计数，不存模型草稿、思考文本或上游错误正文。"""
+    result = {"http": response.status_code}
+    if response.status_code != 200:
+        return result
+    try:
+        data = response.json()
+        choice = data["choices"][0]
+        finish = choice.get("finish_reason")
+        if finish in ("length", "stop", "tool_calls", "content_filter"):
+            result["finish"] = finish
+        msg = choice["message"]
+        result["reasoning_only"] = bool(
+            msg.get("reasoning_content")
+            and not any(
+                msg.get(k)
+                for k in ("content", "tool_calls", "function_call", "refusal")
+            )
+        )
+        tokens = data.get("usage", {}).get("completion_tokens")
+        if type(tokens) is int and tokens >= 0:
+            result["tokens"] = tokens
+    except (
+        ValueError,
+        TypeError,
+        AttributeError,
+        IndexError,
+        KeyError,
+        RecursionError,
+    ):
+        result["invalid_response"] = True
+    return result
+
+
 class Live(Bridge):
     """模型默认回环，检索只允许英文百科搜索与词条提取。分别统计两类调用。"""
 
@@ -202,10 +236,17 @@ class Live(Bridge):
     def reset(self):
         super().reset()
         self.web = []
+        self.attempts = []
 
     async def __call__(self, req):
         if str(req.url) == "https://model.example/v1/chat/completions":
-            return await super().__call__(req)
+            try:
+                response = await super().__call__(req)
+            except httpx.HTTPError:
+                self.attempts.append({"transport_error": True})
+                raise
+            self.attempts.append(_attempt(response))
+            return response
         if (
             req.method != "GET"
             or req.url.scheme != "https"
@@ -310,6 +351,8 @@ async def run(cfg: Config, split, data, out, http, wiki, limit, *, allow_remote=
                             "id": case.number,
                             "status": reply.status_code,
                             "requests": bridge.count,
+                            "model_attempts": bridge.attempts,
+                            "web_status": bridge.web,
                         },
                     )
                     raise ValueError("模型或服务未完成，不能配对")
@@ -337,6 +380,8 @@ async def run(cfg: Config, split, data, out, http, wiki, limit, *, allow_remote=
                             "id": case.number,
                             "status": reply.status_code,
                             "requests": bridge.count,
+                            "model_attempts": bridge.attempts,
+                            "web_status": bridge.web,
                             "web_calls": len(bridge.web),
                             "reason": "unavailable" if failed else "no_model",
                         },

@@ -297,3 +297,65 @@ async def test_web_failure_before_first_model_reply_is_an_explicit_interruption(
     assert "private error detail" not in str(metadata)
     rows = json.loads((out / "turns.json").read_text("utf-8"))
     assert len(rows) == 1 and not rows[0]["calls"]
+
+
+@pytest.mark.parametrize(
+    ("status", "finish"), [(200, "length"), (503, "upstream-secret")]
+)
+async def test_interruption_separates_api_and_model_status_without_content(
+    tmp_path, monkeypatch, status, finish
+):
+    pytest.importorskip("fastapi")
+    monkeypatch.setattr(frames, "select", lambda *_: [CASE])
+
+    def model(req):
+        assert json.loads(req.content)["max_tokens"] == 300
+        return httpx.Response(
+            status,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": finish,
+                        "message": {
+                            "role": "assistant",
+                            "reasoning_content": "not-for-output",
+                            "content": None,
+                        },
+                    }
+                ],
+                "usage": {"completion_tokens": 300},
+            },
+        )
+
+    def wiki(_req):
+        return httpx.Response(
+            200,
+            json={
+                "pages": [
+                    {
+                        "title": "First Article",
+                        "key": "First_Article",
+                        "excerpt": "First Article explains how jewels are made.",
+                    }
+                ]
+            },
+        )
+
+    cfg = Config("openai", "local", "http://localhost:1234/v1", "local-secret")
+    out = tmp_path / "failed"
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(model)) as lm,
+        httpx.AsyncClient(transport=httpx.MockTransport(wiki)) as web,
+    ):
+        with pytest.raises(ValueError, match="不能配对"):
+            await frames.run(cfg, "dev", tmp_path, out, lm, web, 4)
+    assert not (out / "results.json").exists()
+    details = json.loads((out / "interrupted.json").read_text("utf-8"))
+    assert details["status"] == 502 and details["id"] == CASE.number
+    last = details["model_attempts"][-1]
+    assert last["http"] == status
+    if status == 200:
+        assert last["finish"] == "length" and last["tokens"] == 300
+        assert last["reasoning_only"] is True
+    for word in ("local-secret", "upstream-secret", "not-for-output"):
+        assert word not in str(details)
