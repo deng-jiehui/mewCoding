@@ -196,7 +196,7 @@ class AgentLoop:
         # 行号必填与要求模型做出明确选择是两件事。编辑失败后仍可主动说明障碍。
         return ActionTools(tools, focused=focused, require_choice=choose)
 
-    async def _refresh_for_repair(self, progress, anchor) -> bool:
+    async def _refresh_for_repair(self, progress, anchor, *, stale_path="") -> bool:
         if (
             not self._team or not progress.inputs_visible
             or not self._verification_trusted or not self._verification_commands
@@ -207,7 +207,7 @@ class AgentLoop:
         if remaining is not None and remaining < 2:
             return False
         before = dict(self._ctx.read_spans)
-        if not (note := await self._team.repair_context()):
+        if not (note := await self._team.repair_context(stale_path=stale_path)):
             return False
         # 补读和对应行号必须随该次回执一起被压缩或撤回，不能写入长期会话。
         progress.bind_reads(self._ctx, before, anchor)
@@ -233,6 +233,7 @@ class AgentLoop:
         owns_turn = turn is not None and not self._ctx.subagent_kind
         progress = TurnProgress()
         retried_short = False
+        last_line_edit = ""
         if self._team and owns_turn and conv.messages and self._team.complete_inputs:
             progress.attach_reads(conv.messages[-1], self._team.complete_inputs, self._ctx)
             progress.offer_baseline = (
@@ -561,6 +562,25 @@ class AgentLoop:
             if interrupted:
                 yield AgentDone("cancelled")
                 return
+
+            prior_edit, last_line_edit = last_line_edit, ""
+            if (
+                syntax_guard == "verified" and len(collector.calls) == 1
+                and (attempt := collector.calls[0]).name == "edit_file"
+                and type(self._reg.get("edit_file")) is EditFileTool
+                and isinstance(attempt.input, dict)
+                and isinstance(path := attempt.input.get("path"), str)
+                and type(attempt.input.get("start_line")) is int
+                and (outcome := results.get(attempt.id))
+            ):
+                if not outcome.is_error:
+                    last_line_edit = path
+                elif (
+                    prior_edit and path == prior_edit and n + 2 <= self.max_iterations
+                    and outcome.content.startswith("请先用 read_file 直接读取完整的目标行")
+                    and await self._refresh_for_repair(progress, conv.messages[-1], stale_path=path)
+                ):
+                    yield CoordinationOut("编辑行号已过期，主任务已重新读取目标文件")
 
             if (
                 editing and n + 2 <= self.max_iterations and progress.command_failed
