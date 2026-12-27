@@ -10,6 +10,8 @@ from urllib.parse import quote
 
 import httpx
 
+from .tables import select_rows
+
 if TYPE_CHECKING:
     from .feeds import Feeds
     from .research import Query
@@ -203,6 +205,36 @@ class Sources:
             for page in pages
             if isinstance(page, dict) and (title := _text(page.get("title"))) in titles
         }
+
+    async def table(
+        self, host: str, title: str, url: str, field: set[str]
+    ) -> dict[str, str]:
+        if (
+            host not in {"en.wikipedia.org", "zh.wikipedia.org"}
+            or not title.strip()
+            or any(c in title for c in ":|")
+        ):
+            return {}
+        payload = await read_json(
+            self.http,
+            "GET",
+            f"https://{host}/w/api.php",
+            params={
+                "action": "parse",
+                "format": "json",
+                "formatversion": 2,
+                "page": title,
+                "prop": "text",
+                "disableeditsection": 1,
+                "disablelimitreport": 1,
+            },
+            headers={"User-Agent": _AGENT},
+        )
+        page = payload.get("parse")
+        if not isinstance(page, dict) or page.get("title") != title:
+            return {}
+        row = select_rows(_text(page.get("text")), field)
+        return {url: row} if row else {}
 
     def names(self, query: Query) -> list[str]:
         names = [

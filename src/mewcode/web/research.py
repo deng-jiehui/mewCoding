@@ -25,6 +25,7 @@ from .passages import (
     terms,
 )
 from .sources import Batch, Sources
+from .tables import missing_field
 from .topics import focus_queries, subject_words, title_mentioned
 
 if TYPE_CHECKING:
@@ -844,6 +845,7 @@ class Research:
             report.warnings.append("仅有百科或项目库，未覆盖全网")
         if query.freshness and any(not s.published for s in report.sources):
             report.warnings.append("部分来源缺少可核验日期，不能断言在时限内")
+        tables: dict[str, str] = {}
         if query.depth == "deep" and report.sources:
             urls = [s.url for s in report.sources if "tavily" in s.engines][:3]
             extracts = []
@@ -905,6 +907,40 @@ class Research:
                     passages[source.url] = select_passage(
                         body, passages.get(source.url, ""), interests[source.url]
                     )
+            # 最多补一个已命中的同名词条。文章地址和表格里的链接都不作为请求目标。
+            if (
+                query.topic == "general"
+                and not query.freshness
+                and names == ["wikipedia"]
+                and len(query.domains) == 1
+                and report.calls < budget
+            ):
+                for candidate in report.sources:
+                    if (
+                        candidate.host != query.domains[0]
+                        or candidate.url not in passages
+                    ):
+                        continue
+                    field = missing_field(
+                        candidate.title, query.queries, passages[candidate.url]
+                    )
+                    if not field or any(c in candidate.title for c in ":|"):
+                        continue
+                    report.calls += 1
+                    extra = await passage(
+                        candidate.host,
+                        self.sources.table,
+                        candidate.host,
+                        candidate.title,
+                        candidate.url,
+                        field,
+                    )
+                    if row := extra.get(candidate.url):
+                        tables[candidate.url] = row
+                        passages[candidate.url] = (
+                            f"{passages[candidate.url][:760]} … 表格 {row}"
+                        )
+                    break
             for source in report.sources:
                 excerpt = clean(passages.get(source.url, ""), 1600)
                 if not excerpt or (
@@ -965,6 +1001,17 @@ class Research:
                     " 与查询中完整标题对应的词条为"
                     + " ".join(direct)
                     + "。请逐项核对其正文和摘要，不能仅凭标题下结论。"
+                )
+            rows = [
+                f"[{s.id}]"
+                for s in report.sources
+                if s.url in tables
+                and s.kind == "passage"
+                and tables[s.url] in s.excerpt
+            ]
+            if rows:
+                report.guidance += (
+                    " " + "、".join(rows) + " 含原表格字段，核对行名、范围和对应值。"
                 )
         report.disagreements = disagreements(report.sources)
         if report.disagreements:
