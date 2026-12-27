@@ -91,14 +91,17 @@ def test_exact_day_article_uses_sibling_query_details_for_local_passage():
     assert src.matched == [1]
 
 
-async def test_calendar_lookup_flows_through_the_live_search_and_tool_protocol():
+@pytest.mark.parametrize("complete", [True, False])
+async def test_calendar_lookup_flows_through_the_live_search_and_tool_protocol(
+    complete,
+):
     queries, model_inputs = [], []
 
     def serve(req):
         if req.url.host == "model.test":
             current = json.loads(req.content)
             model_inputs.append(current)
-            return reply("Marie Teller [S1][S2].")
+            return reply("Marie Teller [S1][S2]." if complete else "Marie Teller [S2].")
         assert req.url.host == HOST
         params = req.url.params
         if req.url.path.endswith("api.php"):
@@ -144,10 +147,20 @@ async def test_calendar_lookup_flows_through_the_live_search_and_tool_protocol()
         )
     assert "June 2" in queries and "June 2 1993 Swiss architect" in queries
     assert answer.search_calls <= 12 and answer.model_calls == 1
-    assert [x.id for x in answer.citations] == ["S1", "S2"]
+    expected_ids = ["S1", "S2"] if complete else ["S2"]
+    assert [x.id for x in answer.citations] == expected_ids
     calls = [x for x in model_inputs[0]["messages"] if x["role"] == "tool"]
     assert [x["tool_call_id"] for x in calls] == ["server_web_1", "server_web_2"]
     assert "Marie Teller" in calls[1]["content"]
+    # 原文保留在工具回执里，应用提示只标记本轮实际来源编号，不能替模型补引。
+    guide = model_inputs[0]["messages"][-1]
+    assert guide["role"] == "user"
+    note = guide["content"]
+    assert "时间依据 [S1]" in note and "补查资料 [S2]" in note
+    assert "[S3]" not in note
+    for value in ("Marie Teller", "Flora Hill", "June 2", "1993", "https://"):
+        assert value not in note
+    assert any("两步" in w for w in answer.warnings) is not complete
 
 
 SEASON_Q = "Who was the captain during the season when Flora Hill played in the Central City League?"
