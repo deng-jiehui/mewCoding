@@ -45,12 +45,18 @@ from .research import (
 from .sources import InvalidResponse, read_object
 
 _NO_SEARCH = re.compile(
-    r"(不要|无需|禁止|不用|别).{0,5}(搜索|上网|联网|查网)|不联网|仅用给定|"
-    r"without (?:browsing|search)|(?:do not|don't|never) (?:browse|search)",
+    r"(?:不要|无须|無須|无需|無需|禁止|不必|不用|别|別).{0,8}"
+    r"(?:搜[索尋]|上[网網]|[联聯][网網]|查[网網]|互[联聯][网網])|"
+    r"不[联聯][网網]|(?:只|仅|僅)(?:可|能)?(?:使用|用|根据|根據|依据|依據)"
+    r"(?:我|这里|這裡|以下|下方|所)?(?:给定|給定|提供|上传|上傳|这篇|這篇|原文)|"
+    r"\b(?:without|no)\s+(?:(?:a|the|any)\s+)?(?:(?:web|internet|online)\s+)?"
+    r"(?:browsing|search(?:ing|es)?|internet(?: access)?|web access)\b|"
+    r"\b(?:do not|don['’]t|never)\s+(?:browse|search|(?:use|access)\s+"
+    r"(?:the\s+)?(?:web|internet|search))\b",
     re.IGNORECASE,
 )
 _NEED = re.compile(
-    r"搜索|上网|联网|核实|查证|引用来源|官方文档|最新|今天|今日|新闻|当前价格|天气|实时|"
+    r"搜索|搜尋|上网|上網|联网|聯網|核实|查证|引用来源|官方文档|最新|今天|今日|新闻|新聞|当前价格|天气|实时|"
     r"\b(news|search|today|latest|current|verify|sources|citations)\b",
     re.IGNORECASE,
 )
@@ -350,11 +356,11 @@ def search_mode(chat: Chat) -> str:
     if (
         chat.search == "auto"
         and re.match(
-            r"^(?:请|帮我|麻烦|please )?.{0,12}(?:翻译|改写|润色|校对|translate|rewrite)",
+            r"^(?:请|請|帮我|麻烦|please )?.{0,12}(?:翻译|翻譯|改写|改寫|润色|潤色|校对|校對|translate|rewrite)",
             chat.message.strip(),
             re.IGNORECASE,
         )
-        and not re.search(r"联网|上网|搜索核实", chat.message)
+        and not re.search(r"联网|上网|搜索核实|聯網|上網|搜尋核實", chat.message)
     ):
         return "off"
     if chat.search == "required" or _NEED.search(chat.message):

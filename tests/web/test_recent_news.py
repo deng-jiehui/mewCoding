@@ -174,3 +174,31 @@ async def test_latest_news_puts_recent_material_above_old_equally_relevant_resul
             Query(queries=["Robot Lab"], topic="news", limit=1)
         )
     assert [s.url for s in r.sources] == ["https://press.example.org/new"]
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "請不要聯網，總結這篇今日新聞。",
+        "無需搜尋，請翻譯最新新聞。",
+        "只用我提供的文章总结最近一周的新闻。",
+        "禁止访问互联网，提炼新闻要点。",
+        "Summarize this news without web search.",
+        "No internet access, use the news release below.",
+        "Do not use the web for this news summary.",
+        "Don't search for news, translate my text.",
+    ],
+)
+def test_news_and_freshness_cannot_override_the_users_no_lookup_instruction(prompt):
+    from mewcode.web.assistant import Chat, search_mode
+
+    assert search_mode(Chat(message=prompt, search="required")) == "off"
+
+
+def test_traditional_chinese_news_carries_the_same_time_window():
+    from mewcode.web.assistant import Chat, search_mode
+
+    prompt = "過去一週的醫院新聞有哪些？"
+    assert search_mode(Chat(message=prompt)) == "required"
+    query = public_question(prompt)
+    assert query.topic == "news" and query.freshness == "week"

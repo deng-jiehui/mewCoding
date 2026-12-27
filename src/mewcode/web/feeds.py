@@ -18,7 +18,7 @@ _TYPES = {"application/rss+xml", "application/xml", "text/xml"}
 _FIELDS = {"title", "link", "description", "pubDate"}
 _CONTEXT = re.compile(
     r"\b(?:past|today|latest|recent|last|days?|weeks?|month|year|news|search|find|headlines?|updates?)\b"
-    r"|最新|近期|最近|近一周|今日|今天|(?:过去|過去)[一七0-9]+[天周]|新聞|新闻|查找|查询|搜索|有哪些|请问|請問",
+    r"|最新|近期|最近|近一周|今日|今天|(?:过去|過去)[一七0-9]+[天周週]|新聞|新闻|查找|查询|搜索|有哪些|请问|請問",
     re.IGNORECASE,
 )
 

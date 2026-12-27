@@ -51,14 +51,14 @@ _ANSWER_SUFFIX = re.compile(
 
 
 _NEWS = re.compile(
-    r"新闻(?!学|系|稿写作)|\bnews\b(?!\s+(?:feed|site|app|api|outlet|channel)s?\b)",
+    r"新[闻聞](?!学|學|系|稿写作|稿寫作)|\bnews\b(?!\s+(?:feed|site|app|api|outlet|channel)s?\b)",
     re.IGNORECASE,
 )
 _NEWS_TIME = {
-    "day": r"今日|今天|(?:最近|过去|近)(?:一天|24小时)|\btoday\b|(?:last|past) 24 hours",
-    "week": r"(?:最近|过去|近)(?:一周|1周|七天|7天)|\b(?:(?:last|past) (?:7|seven) days|past week)\b",
-    "month": r"(?:最近|过去|近)(?:一个月|30天)|\b(?:(?:last|past) 30 days|past month)\b",
-    "year": r"(?:最近|过去|近)(?:一年|12个月)|\b(?:(?:last|past) 12 months|past year)\b",
+    "day": r"今日|今天|(?:最近|过去|過去|近)(?:一天|24小时|24小時)|\btoday\b|(?:last|past) 24 hours",
+    "week": r"(?:最近|过去|過去|近)(?:一周|1周|一週|1週|七天|7天)|\b(?:(?:last|past) (?:7|seven) days|past week)\b",
+    "month": r"(?:最近|过去|過去|近)(?:一个月|一個月|30天)|\b(?:(?:last|past) 30 days|past month)\b",
+    "year": r"(?:最近|过去|過去|近)(?:一年|12个月|12個月)|\b(?:(?:last|past) 12 months|past year)\b",
 }
 
 
