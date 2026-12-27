@@ -18,7 +18,12 @@ _RISK = re.compile(
 
 
 def small_modules(paths: tuple[str, ...], task: str) -> bool:
-    if not 2 <= len(paths) <= 6 or _RISK.search(task):
+    return len(paths) <= 6 and related_python_paths(paths, task)
+
+
+def related_python_paths(paths: tuple[str, ...], task: str) -> bool:
+    """只检查用户点名的模块名与目录，不额外打开文件。"""
+    if len(paths) < 2 or _RISK.search(task):
         return False
     files = [PurePosixPath(p) for p in paths]
     if len({p.parent for p in files}) != 1:

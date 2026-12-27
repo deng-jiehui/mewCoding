@@ -25,7 +25,11 @@ from mewcode.providers.base import (
     ToolSpec,
 )
 from mewcode.providers.factory import create_provider
-from mewcode.subagent.dependencies import connected_unit, small_modules
+from mewcode.subagent.dependencies import (
+    connected_unit,
+    related_python_paths,
+    small_modules,
+)
 from mewcode.subagent.model import AgentRole
 from mewcode.subagent.runner import RunnerDeps, launch_role, run_once
 from mewcode.tools import ToolContext, ToolRegistry, ToolResult
@@ -692,12 +696,40 @@ class Collaboration:
             self.report.reason = "短模块共享同一依赖入口，先由主任务处理"
             self.report.block_delegation = True
             return self.report
+        allowance = self._investigation_limit(decision, remaining)
+        if allowance is not None and allowance < 2:
+            self.report.reason = "多模块修改的剩余预算优先留给主任务、验证和修复"
+            self.report.block_delegation = True
+            return self.report
         tasks = await self._assess() if decision.mode == "assess" else decision.tasks
         self.reconsider = decision.reconsider
-        self._assign(() if decision.mode == "solo" else tasks, decision.reason)
+        self._assign(
+            () if decision.mode == "solo" else tasks, decision.reason, allowance=allowance
+        )
         return self.report
 
-    def _assign(self, tasks: tuple[str, ...], reason: str) -> None:
+    def _investigation_limit(self, decision: Decision, remaining: int | None) -> int | None:
+        """估算本地同目录实施任务能留给调查的总请求数，不扩大现有并发上限。"""
+        if (
+            self.work_mode != "edit"
+            or decision.mode != "parallel"
+            or decision.explicit
+            or not decision.preload
+            or getattr(self.provider, "local_actions", False) is not True
+            or not related_python_paths(decision.tasks, self.prompt)
+        ):
+            return None
+        # 一个主写者可能逐个修改列出的模块，还要验证、汇报，必要时修复并复查。
+        count = len(decision.tasks)
+        reserve = count + 2 + (2 if self.options.repair_once else 0)
+        if self.options.review:
+            reserve += 1
+        available = self.config.max_iterations if remaining is None else remaining
+        return max(0, available - reserve)
+
+    def _assign(
+        self, tasks: tuple[str, ...], reason: str, *, allowance: int | None = None
+    ) -> None:
         # 超出并发配额时分组，限制各调查方向的输入长度。
         remaining = self.remaining_requests()
         count = min(len(tasks), self.options.workers)
@@ -707,6 +739,9 @@ class Collaboration:
                 self.report.reason = "请求预算不足，保留主任务和验证"
                 return
             self.worker_rounds = min(self.options.max_rounds, (remaining - 3) // count)
+        if allowance is not None and count >= 2:
+            count = min(count, allowance)
+            self.worker_rounds = min(self.worker_rounds, allowance // count)
         self.tasks = tuple("、".join(tasks[i::count])[:400] for i in range(count))
         self.report.reason = reason
         if len(self.tasks) >= 2:
