@@ -33,6 +33,7 @@ from mewcode.providers.base import (
     normalize_system,
     reminder_text,
 )
+from mewcode.providers.local import local_direct_retry
 from mewcode.providers.sse import iter_sse
 
 _REPLY = ToolSpec(
@@ -141,6 +142,13 @@ class OpenAIProvider(Provider):
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        # 调度只返回短 JSON。用户明确启用思考预算时仍尊重该设置。
+        if (
+            self.local_actions and not self._cfg.thinking_budget and not tools
+            and len(sys_blocks) == 1 and sys_blocks[0].short_decision
+            and local_direct_retry(self._cfg.base_url, self._cfg.model)
+        ):
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
             # 仅对实际返回过原生工具调用的本地 llama.cpp 约束输出格式。
             # 回复选项是无副作用的协议分支，不进入注册表或授权流程。

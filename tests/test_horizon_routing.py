@@ -87,3 +87,58 @@ async def test_refuse_external_endpoints_before_observing_the_suite():
     ) as client:
         with pytest.raises(ValueError):
             await routing.trial(cfg, "dev", client)
+
+
+async def test_local_qwen_planning_keeps_the_token_limit_for_the_structured_decision():
+    actual = []
+
+    def model(req):
+        body = json.loads(req.content)
+        actual.append(body)
+        choice = {
+            "delta": {"content": '{"tasks":["核对数据读入","核对交互状态"]}'},
+            "finish_reason": "stop",
+        }
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text="data: " + json.dumps({"choices": [choice]}) + "\n\ndata: [DONE]\n\n",
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as client:
+        result = await routing.trial(
+            replace(local(), model="Qwen3.5-4B"), "dev", client
+        )
+    assert result["requests"] == len(actual) and actual
+    for call in actual:
+        assert call["max_tokens"] == 192 and "tools" not in call
+        assert call["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+async def test_routing_hint_does_not_override_an_explicit_budget_or_other_providers():
+    from mewcode.providers.base import SystemBlock
+    from mewcode.providers.openai import OpenAIProvider
+    from mewcode.subagent.coordination import _PLANNER
+
+    cfg = replace(local(), model="Qwen3.5-4B")
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: pytest.fail())
+    ) as http:
+        plain = OpenAIProvider(cfg, http)
+        assert "chat_template_kwargs" not in plain._payload([], _PLANNER, [])
+        for settings in (
+            replace(cfg, thinking_budget=128),
+            replace(cfg, model="unrelated"),
+            replace(cfg, base_url="https://api.example.org"),
+            replace(
+                cfg,
+                collaboration=cfg.collaboration.model_copy(
+                    update={"local_action_choice": False}
+                ),
+            ),
+        ):
+            provider = OpenAIProvider(settings, http)
+            body = provider._payload(
+                [], [SystemBlock(_PLANNER, short_decision=True)], []
+            )
+            assert "chat_template_kwargs" not in body

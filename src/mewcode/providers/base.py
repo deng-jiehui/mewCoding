@@ -133,6 +133,7 @@ class SystemBlock:
 
     text: str
     cache: bool = False
+    short_decision: bool = False
 
 
 def normalize_system(system: "str | list[SystemBlock] | None") -> list[SystemBlock]:

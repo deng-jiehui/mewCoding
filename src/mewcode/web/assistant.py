@@ -12,7 +12,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
-from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -20,6 +19,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from mewcode.evolution.preferences import Preferences, private, scenario
+from mewcode.providers.local import local_direct_retry
 from mewcode.providers.sse import iter_sse
 
 from .chronology import next_lookup
@@ -117,13 +117,6 @@ class _AnswerTruncated(UpstreamError):
 
 class _ReasoningLimit(UpstreamError):
     """思考结束前已达到长度限制，没有完整答案或可执行工具。"""
-
-
-def local_direct_retry(base_url: str, model: str) -> bool:
-    """只自动选择本机 Qwen3 系列，其他兼容服务由部署者显式指定。"""
-    return urlsplit(base_url).hostname in {"127.0.0.1", "::1", "localhost"} and bool(
-        re.search(r"(?:^|[/:\s])qwen3(?:[.\-_:]|$)", model, re.IGNORECASE)
-    )
 
 
 def _reasoning_draft(message: dict) -> bool:

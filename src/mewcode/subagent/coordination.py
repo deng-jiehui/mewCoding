@@ -460,8 +460,13 @@ class Collaboration:
         chunks = []
         try:
             async with asyncio.timeout(min(self.options.timeout_seconds, 12)):
+                instruction = (
+                    [SystemBlock(_PLANNER, short_decision=True)]
+                    if getattr(self.provider, "local_actions", False) is True
+                    else _PLANNER
+                )
                 stream = self.provider.stream(
-                    [Message("user", self.prompt)], system=_PLANNER, tools=[]
+                    [Message("user", self.prompt)], system=instruction, tools=[]
                 )
                 async with aclosing(stream):
                     async for event in stream:
