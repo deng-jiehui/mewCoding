@@ -186,7 +186,12 @@ class AgentLoop:
         if type(editor) is EditFileTool and editor.spec() in tools:
             focused = editor.action_spec(
                 self._ctx, prefer_lines=requested_line_edit(self._team.prompt),
-                allow_definition=not progress.invalid_target,
+                # 多文件连续修改时，先前的定义标签容易在写入后失效。
+                # 保持路径和行号格式，与历史中真正执行的请求一致。
+                allow_definition=not progress.invalid_target and not (
+                    self._verification_trusted and self._verification_commands
+                    and len(self._team.complete_inputs) > 1
+                ),
             )
         # 行号必填与要求模型做出明确选择是两件事。编辑失败后仍可主动说明障碍。
         return ActionTools(tools, focused=focused, require_choice=choose)

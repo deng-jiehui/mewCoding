@@ -437,3 +437,29 @@ async def test_local_record_indices_ignore_file_contents_and_nonlocal_models(pro
     task = TASK + '，新增 ["entry", a, b] 事件'
     provider, _, _, _ = await exercise(project, task, url="https://example.org/v1")
     assert "字段下标" not in str(provider.lead)
+
+
+@pytest.mark.parametrize("verified", [True, False])
+async def test_verified_multi_module_work_uses_consistent_explicit_line_fields(
+    project, verified
+):
+    for name in ("a.py", "b.py"):
+        (project / name).write_text("def run():\n    return 1\n", encoding="utf-8")
+    prompt = "请修改 a.py 和 b.py 中的 run 函数。"
+    provider, _, _, _ = await exercise(
+        project, prompt, commands=("check",) if verified else ()
+    )
+    first = provider.lead[0]
+    assert len(tool_results(first)) == 2
+    edit = next(
+        tool["function"]
+        for tool in first["tools"]
+        if tool["function"]["name"] == "edit_file"
+    )
+    expected = (
+        {"path", "start_line", "end_line", "new_string"}
+        if verified
+        else {"target", "new_string"}
+    )
+    assert set(edit["parameters"]["required"]) == expected
+    assert "用户限定一行" not in edit["description"]
