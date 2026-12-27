@@ -29,6 +29,16 @@ python -m mewcode.evaluation.horizon.freeze 914accc .\previous-h3 --suite-revisi
 | 保留 | catalog | 跨租户版本决议、补丁回放、游标分页 | 25 | 18 |
 | 保留 | notebook | 文档标题与围栏、锚点、跨页诊断 | 21 | 14 |
 | 保留 | patchset | 精确替换、跨文件原子变更、撤销重做 | 24 | 17 |
+| 迁移 | occupancy | 重叠预约去重、时间窗口裁剪、最早峰值 | 17 | 10 |
+| 迁移 | podium | 同名累计、并列截取、撤销原始行 | 17 | 10 |
+
+`transfer` 是独立迁移集，不改变原有开发集与保留集。先确定运行时，再加入两道题。命令行与项目定义增加分区选项后，评测器摘要也随之改变。迁移组对照双方都使用 `402b1ad` 的评测器，旧的八题对照继续使用 `2ab2076`。下面的命令使用本机模型配置与已经准备好的评分镜像。
+
+```powershell
+python -m mewcode.evaluation.horizon.runner calibrate --split transfer --image $image --output "$run/cal-transfer"
+python -m mewcode.evaluation.horizon.runner run --config $cfg --split transfer --image $image --max-calls 72 --stage-calls 12 --max-tokens 2304 --timeout 900 --output "$run/transfer"
+python -m mewcode.evaluation.horizon.report "$run/transfer" --regrade
+```
 
 这些是原创的 Python 小仓库，每个包含 3 至 7 个源码文件。每轮仅给出当前需求和之前的合同。新建对话，复用该题的真实文件状态和临时学习目录，不回滚前一轮失败。题目之间、对照组之间的源码和个人档案均隔离。开发集可以用于诊断，保留集用于冻结后的配对。读取保留集结果后再改框架，同题复跑只能算回归。
 
