@@ -145,6 +145,46 @@ def _claims(text: str, patterns) -> bool:
     return False
 
 
+def _record_indices(message: Message) -> str:
+    """只对用户原文中明确列出的扁平字段表标注位置，不解析代码或展开值。"""
+    text = message.content
+    if message.role != "user" or not isinstance(text, str) or len(text) > 8000:
+        return ""
+    rows: list[str] = []
+    for match in re.finditer(
+        r"(?<![a-zA-Z0-9_\[])\[([^\[\]\r\n]{3,144})\](?![\](])", text
+    ):
+        before = text[: match.start()]
+        if before.count("[") != before.count("]") or text[
+            match.end() :
+        ].lstrip().startswith("("):
+            continue
+        fields = [s.strip() for s in re.split("[,，]", match[1])]
+        if not 2 <= len(fields) <= 8:
+            continue
+        # 首列可为带引号的事件标签，其他列只接受短字段名。
+        tagged = re.fullmatch(r"""(['"])[a-zA-Z_\u4e00-\u9fff]\w{0,15}\1""", fields[0])
+        names = fields[1:] if tagged else fields
+        if not tagged and len(fields) < 3:
+            continue
+        if not all(
+            re.fullmatch(r"[a-zA-Z_\u4e00-\u9fff]\w{0,15}", name) for name in names
+        ):
+            continue
+        row = " ".join(f"{i}={name}" for i, name in enumerate(fields))
+        if row not in rows:
+            rows.append(row)
+        if len(rows) == 4:
+            break
+    if not rows:
+        return ""
+    return (
+        "\n\n[框架辅助标注，仅据上文方括号内的顺序]\n"
+        "Python 字段下标从 0 开始。不同结构各自计数，"
+        "若有可选列，先区分长度再解包。以原需求为准。\n" + "\n".join(rows)
+    )
+
+
 def with_note(message: Message, text: str) -> Message:
     blocks = (
         list(message.content)
@@ -188,6 +228,7 @@ class TurnProgress:
     inputs: tuple[Message, Message, Message] | None = None
     inputs_visible: bool = False
     offer_baseline: bool = False
+    _indices: str = field(default="", repr=False)
 
     _spans: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
     _preloaded: dict[Path, ReadSpan] = field(default_factory=dict, repr=False)
@@ -230,6 +271,8 @@ class TurnProgress:
             data = name + "\n" + snippet["excerpt"]
             answers.append(ToolResultBlock(uid, data))
         if calls:
+            if all(s["path"].endswith(".py") for s in snippets):
+                self._indices = _record_indices(anchor)
             self.inputs = (
                 anchor,
                 Message("assistant", calls),
@@ -265,11 +308,21 @@ class TurnProgress:
             original, calls, responses = self.inputs
             for i, message in enumerate(messages):
                 if original is message:
+                    if self._indices:
+                        # 辅助标注与原提问同一角色，不提升为系统提醒，也不修改历史。
+                        content = view[i].content
+                        if isinstance(content, str):
+                            view[i] = Message("user", content + self._indices)
+                        else:
+                            view[i] = Message(
+                                "user", [*content, TextBlock(self._indices)]
+                            )
                     view[i + 1 : i + 1] = [calls, responses]
                     self.inputs_visible = True
                     break
             else:
                 self.inputs = None
+                self._indices = ""
                 # 压缩后撤回临时授权，不影响随后由主模型重新读取的同名文件。
                 for key, span in self._preloaded.items():
                     if self._spans.get(key) is span:

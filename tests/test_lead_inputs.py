@@ -214,7 +214,10 @@ async def test_compaction_drops_preloaded_text_and_preloaded_edit_scope(project)
         async def before_request(self, conv, provider):
             return [Message("user", "任务已压缩")], []
 
-    probe, ctx, _, _ = await exercise(project, compactor=Compact(), edit=True)
+    probe, ctx, _, _ = await exercise(
+        project, TASK + "，读入 [name, age, score]", compactor=Compact(), edit=True
+    )
+    assert "字段下标" not in str(probe.lead)
     assert "1│x = 1" not in str(probe.lead)
     assert "主任务已用 read_file" not in str(probe.lead)
     assert not ctx.read_spans
@@ -380,3 +383,57 @@ async def test_learned_report_shape_is_delayed_until_after_edit_and_check(
         assert "技能经验" in text
         assert ("本轮明确要求" in text) == (i == 2 and command_passed)
     assert "本轮明确要求" not in str(conv.messages)
+
+
+@pytest.mark.parametrize(
+    ("schema", "expected"),
+    [
+        ('["move", ref, user_id, qty]', '0="move" 1=ref 2=user_id 3=qty'),
+        ("[时刻，名字，分值]", "0=时刻 1=名字 2=分值"),
+        ("['drop', key]", "0='drop' 1=key"),
+    ],
+)
+async def test_local_edit_shows_record_offsets_only_on_original_prompt(
+    project, schema, expected
+):
+    prompt = f"请修改 a.py 和 b.py，兼容新记录 {schema} 以及旧记录。"
+    probe, _, conv, _ = await exercise(project, prompt)
+    messages = probe.lead[0]["messages"]
+    assert prompt in messages[1]["content"]
+    assert expected in messages[1]["content"]
+    assert "字段下标" not in str(messages[2:]) + str(messages[0]) + str(conv.messages)
+    assert conv.messages[0].content == prompt
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "dict[str, int, int]",
+        "[a, b]",
+        '[["move",name,age]]',
+        '["move","token","secret"]',
+        "[a, b, input()]",
+        "[1,2,3]",
+        "[a, b, c](https://example.com/)",
+        "[a,b,c,d,e,f,g,h,i]",
+        "[name, age, x\\nprint]",
+        '[1,2,"x"]',
+        "[ [first, second, third], other ]",
+        "[field, flag, name] (https://example.org/)",
+        pytest.param("[a, b, c]" + "D" * 8000, id="too-long"),
+    ],
+)
+def test_no_record_offsets_for_ambiguous_expressions(text):
+    from mewcode.agent.progress import _record_indices
+    from mewcode.providers.base import Message
+
+    assert not _record_indices(Message("user", f"请修改 a.py 和 b.py，处理 {text}。"))
+
+
+async def test_local_record_indices_ignore_file_contents_and_nonlocal_models(project):
+    (project / "b.py").write_text("hidden = [first, second, third]\n", encoding="utf-8")
+    provider, _, _, _ = await exercise(project)
+    assert "字段下标" not in str(provider.lead)
+    task = TASK + '，新增 ["entry", a, b] 事件'
+    provider, _, _, _ = await exercise(project, task, url="https://example.org/v1")
+    assert "字段下标" not in str(provider.lead)
