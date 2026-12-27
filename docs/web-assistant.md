@@ -107,6 +107,31 @@ $batch.uncovered
 $batch.warnings
 ```
 
+### 检索近期报道
+
+`topic: news` 使用已经配置的新闻搜索服务。新闻不从百科或代码仓库补足。后端先过滤无日期、未来日期、超过 `freshness` 时段的结果，同等相关时提高较新材料的排名。带时区的时间按 UTC 折算日期，再按日历日相差天数过滤。`day/week/month/year` 上限分别为 1、7、31、366 天，不能当作精确的滚动小时数。上游日期可能是更新时间。核实事件时间仍需查看正文。没有近期证据时，不能据此推断事件没有发生。明确的“近一周新闻”会保留检索窗口，接口中显式指定的选项优先。
+
+如需补充机构的一手公报，在启动后端前设置 `MEW_WEB_NEWS_FEEDS`。下面的链接来自 [NASA 订阅目录](https://www.nasa.gov/rss-feeds/)和[香港政府新闻公报](https://data.gov.hk/sc-data/dataset/hk-isd-gnmis-gnmis/resource/70d46d9a-659e-4ee9-9e19-28b62e1e6882)。
+
+```powershell
+$env:MEW_WEB_NEWS_FEEDS = "https://www.nasa.gov/feed/,https://www.info.gov.hk/gia/rss/general_zh.xml"
+```
+
+按上文启动服务并设置用户令牌后，执行下面的检索。
+
+```powershell
+$body = @{queries=@("space station", "醫院"); topic="news"; freshness="week"; depth="deep"; limit=6} | ConvertTo-Json
+$news = Invoke-RestMethod -Method Post -Uri "$env:MEW_WEB_BASE_URL/v1/search" -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
+$news.attempts | Format-Table engine,status,returned
+$news.sources | Format-Table id,host,published,matched,url
+$news.uncovered
+$news.guidance
+```
+
+每次检索都会联网。每个可用订阅源只请求一次，所有子问题共用，按 `rss1` 等编号计入 `calls`。`returned` 是请求所得内容在本地匹配主题后的条数，最终还要核对日期、域名和摘要。`matched` 标出每条来源对应的子问题。仅从该订阅源取回时，站点看不到问题。若同时启用其他索引，问题仍会发给相应索引。
+
+只在服务端配置至多四个可信的公开 HTTPS 地址，不使用带凭证、查询串或片段的地址。部署时应限制出站目标并更新 Python 及其 XML 解析器，参见 [Python 的 XML 安全说明](https://docs.python.org/3/library/xml.html#xml-security)。适配器要求 UTF-8 的 [RSS 2.0](https://www.rssboard.org/rss-specification) 和未压缩响应，最大 1 MiB，只检查前 150 个字段完整的条目，要求同主机 HTTPS 链接和有内容的摘要。它拒绝重定向和文档类型声明，不跟随文章链接。单站订阅只覆盖近期发布的一部分文章，不自动转换简繁体。
+
 ### 编程端复用同一后端
 
 命令行和桌面版可在当前配置文件中选择下方提供方。将 `MEW_WEB_BASE_URL` 和 `MEW_WEB_USER_TOKEN` 传给编程端进程，分别为服务根地址和当前用户访问令牌。地址只接受 HTTPS 或回环 HTTP。后端令牌不会转发到聚合搜索或语言模型。配置文件不能指定此提供方的访问地址或令牌。
@@ -257,7 +282,7 @@ Invoke-RestMethod "$base/v1/chat" -Method Post -Headers $headers -ContentType "a
 | 变量 | 来源与用途 |
 | --- | --- |
 | `MEW_WEB_TAVILY_KEY` | [Tavily 高级检索](https://docs.tavily.com/documentation/api-reference/endpoint/search) 与[相关段落提取](https://docs.tavily.com/documentation/api-reference/endpoint/extract)，按上游计费 |
-| `MEW_WEB_BRAVE_KEY` | [Brave Web Search](https://api-dashboard.search.brave.com/documentation/services/web-search) 与扩展摘要 |
+| `MEW_WEB_BRAVE_KEY` | [Brave Web Search](https://api-dashboard.search.brave.com/documentation/services/web-search) 与扩展摘要，新闻主题使用 [News Search](https://api-dashboard.search.brave.com/documentation/services/news-search) |
 | `MEW_WEB_DEEPSEEK_SEARCH_KEY` | [DeepSeek Search](https://api-docs.deepseek.com/guides/search/)，单个查询按 128 字符截断 |
 | `MEW_WEB_SEARXNG_URL` | 由管理员配置的 [SearXNG](https://docs.searxng.org/dev/search_api.html) 根地址，需开放 JSON 格式 |
 | `MEW_WEB_PUBLIC_SEARCH=true` | 免密中英文百科与项目库。百科可用 [TextExtracts](https://www.mediawiki.org/wiki/Extension%3ATextExtracts) 取导语与正文，GitHub 用于代码或项目查询。这两项覆盖有限，不能代替通用网页索引 |
