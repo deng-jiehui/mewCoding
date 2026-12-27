@@ -50,7 +50,7 @@ class Project:
     def __post_init__(self):
         if not re.fullmatch(r"[a-z][a-z0-9_-]{1,48}", self.name):
             raise ValueError("无效任务名称")
-        if self.split not in {"dev", "holdout"} or len(self.stages) != 3:
+        if self.split not in {"dev", "holdout", "transfer"} or len(self.stages) != 3:
             raise ValueError("分区或需求轮次不正确")
         if (
             not self.legacy

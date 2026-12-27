@@ -447,7 +447,9 @@ def arguments(argv=None):
         description="三轮代码交付评测，固定镜像和验收，不加载用户工作区。"
     )
     parser.add_argument("action", choices=["calibrate", "run"])
-    parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
+    parser.add_argument(
+        "--split", choices=["dev", "holdout", "transfer"], default="dev"
+    )
     parser.add_argument("--case", dest="cases", action="append")
     parser.add_argument("--image", default="python:3.12-slim-bookworm")
     parser.add_argument("--output", required=True, type=Path)

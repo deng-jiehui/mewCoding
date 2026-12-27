@@ -184,7 +184,9 @@ def _panel(report, idx):
     if report.get("label"):
         name = escape(report["label"]) + " · " + name
     a, b = report["before"], report["after"]
-    split = "开发集" if conditions["split"] == "dev" else "保留集"
+    split = {"dev": "开发集", "holdout": "保留集", "transfer": "迁移集"}[
+        conditions["split"]
+    ]
     missing = report["unavailable"]
     warning = ""
     if report.get("note"):

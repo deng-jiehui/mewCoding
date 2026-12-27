@@ -9,6 +9,13 @@ from mewcode.evaluation.horizon.scoring import grade, resolve_image
 
 # 只改参考实现。被测模型、提示和真值完全不变。
 MUTATIONS = {
+    "occupancy": (
+        "usage.py",
+        "if active > peak:",
+        "if active >= peak:",
+        "错误选择最后一次峰值",
+    ),
+    "podium": ("records.py", "if index >= 0", "if index > 0", "忽略第零项撤销"),
     "inventory": ("ledger.py", "key in holds or not", "not", "重复预留占用库存"),
     "telemetry": (
         "ingest.py",

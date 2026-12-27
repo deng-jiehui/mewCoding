@@ -5,7 +5,9 @@ from . import (
     inventory,
     invoice,
     notebook,
+    occupancy,
     patchset,
+    podium,
     routes,
     scheduler,
     telemetry,
@@ -20,4 +22,6 @@ PROJECTS = (
     catalog.TASK,
     notebook.TASK,
     patchset.TASK,
+    occupancy.TASK,
+    podium.TASK,
 )
