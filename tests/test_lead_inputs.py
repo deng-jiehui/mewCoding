@@ -437,3 +437,42 @@ async def test_local_record_indices_ignore_file_contents_and_nonlocal_models(pro
     task = TASK + '，新增 ["entry", a, b] 事件'
     provider, _, _, _ = await exercise(project, task, url="https://example.org/v1")
     assert "字段下标" not in str(provider.lead)
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "新增分组统计，保持原有接口和入参兼容。",
+        "支持可选统计级别，保留缺省行为。",
+        "Extend the exporter. Preserve the existing API.",
+        "Require backward compatibility with old clients.",
+    ],
+)
+async def test_compatibility_constraints_precede_first_edit_without_changing_history(
+    project, requirement
+):
+    prompt = TASK + "。" + requirement
+    provider, _, conv, _ = await exercise(project, prompt)
+    first = provider.lead[0]["messages"]
+    assert prompt in first[1]["content"]
+    assert "兼容检查" in first[1]["content"]
+    assert "传入" in first[1]["content"] and "输出字段" in first[1]["content"]
+    assert "兼容检查" not in str(conv.messages) + str(first[2:])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "不要求向后兼容，直接升级。",
+        "保持原有接口，但无需兼容旧版。",
+        "Do not preserve the existing API.",
+        "改名并同步所有调用方。",
+        "分析潜在不兼容问题。",
+    ],
+)
+def test_compatibility_prompt_only_follows_explicit_user_constraints(text):
+    from mewcode.agent.progress import _compatibility_note
+    from mewcode.providers.base import Message
+
+    assert not _compatibility_note(Message("user", text))
+    assert not _compatibility_note(Message("assistant", "请保持向后兼容。"))
