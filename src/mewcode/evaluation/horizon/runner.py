@@ -43,7 +43,7 @@ from .scoring import (
 )
 from .suite import encode, select
 
-POLICY = "horizon-2"
+POLICY = "horizon-3"
 
 
 @dataclass

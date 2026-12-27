@@ -377,3 +377,44 @@ def test_freeze_pins_evaluation_code_separately_and_includes_dependencies(tmp_pa
     materialize(bundle("candidate"), target)
     lock = target / "mewcode/evaluation/verified/long-dependencies.json"
     assert lock.is_file() and "micromamba" in lock.read_text("utf8")
+
+
+def test_grader_traceback_paths_do_not_randomize_public_feedback():
+    from mewcode.evaluation.horizon.suite import Check
+
+    check = Check("转换", {"text": "foo"}, 1, public=True)
+    errors = [
+        {
+            "error": f'Traceback:\n  File "/work/tmp{part}/parser.py", line 18, in run\nValueError'
+        }
+        for part in ("a_b39p82", "cdzk8fwu")
+    ]
+    rows = [score([check], [error])[0] for error in errors]
+    assert rows[0] == rows[1]
+    assert not rows[0]["passed"] and "parser.py" in rows[0]["detail"]
+    assert "line 18" in rows[0]["detail"] and "tmpa_b" not in rows[0]["detail"]
+    assert "/work/tmpa_b" in errors[0]["error"]
+
+
+def test_grader_only_masks_temporary_trace_frames_not_answers_or_user_data():
+    from mewcode.evaluation.horizon.suite import Check
+
+    text = '  File "/work/tmpabcdef01/main.py", line 5, in job'
+    other = text.replace("tmpabcdef01", "tmp12345678")
+    check = Check("路径", {"source": text}, text, public=True)
+    assert score([check], [{"value": text}])[0]["passed"]
+    mismatch = score([check], [{"value": other}])[0]
+    assert not mismatch["passed"] and "tmp12345678" in mismatch["detail"]
+    private = Check("隐藏", {}, None)
+    assert "detail" not in score([private], [{"error": text}])[0]
+    row = score([check], [{"error": text}])[0]
+    assert row["detail"].count("tmpabcdef01") == 2
+    for value in (
+        "ValueError: /work/tmpabcdef01/main.py",
+        '  File "/work/tmpabcdef01/sub/module.py", line 8',
+        '  File "/home/tmpabcdef01/main.py", line 1',
+        '  File "/work/tmpabc/main.py", line 9',
+        '  File "/work/tmpabcdef01/other.txt", line 7',
+    ):
+        error = score([Check("错误", {}, 1, public=True)], [{"error": value}])[0]
+        assert "tmpabc" in error["detail"]

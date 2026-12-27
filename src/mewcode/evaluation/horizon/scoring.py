@@ -24,6 +24,18 @@ def grader_input(files, checks):
     return encode({"files": files, "inputs": [c.data for c in checks]})
 
 
+_WORKER_PATH = re.compile(
+    r'(?m)^([ \t]*File ")/work/tmp[a-z0-9_]{8}/(?=[A-Za-z_]\w{0,63}\.py", line [1-9]\d{0,6}\b)'
+)
+
+
+def _public_result(out):
+    """只在错误回执中缩短容器随机目录。文件、行号和异常类型仍可供定位。"""
+    if set(out) == {"error"} and isinstance(out["error"], str):
+        return {"error": _WORKER_PATH.sub(r"\g<1>./", out["error"])}
+    return out
+
+
 def score(checks, outputs):
     if not isinstance(outputs, list) or len(checks) != len(outputs):
         raise ValueError("验收输出数量不符")
@@ -37,7 +49,7 @@ def score(checks, outputs):
         row = {"name": c.name, "public": c.public, "passed": passed}
         if not passed and c.public:
             row["detail"] = (
-                f"输入 {encode(c.data)}，期望 {encode(c.expected)}，实际 {encode(out)[:400]}"
+                f"输入 {encode(c.data)}，期望 {encode(c.expected)}，实际 {encode(_public_result(out))[:400]}"
             )
         rows.append(row)
     return rows
