@@ -81,6 +81,7 @@ class Settings(BaseModel):
     news_feeds: tuple[str, ...] = Field(default=(), max_length=4, repr=False)
     tool_calling: bool = True
     direct_retry: bool | None = None
+    max_output_tokens: int = Field(default=3072, ge=64, le=3072)
     origins: list[str] = Field(default_factory=list)
     rpm: int = Field(default=30, ge=1, le=10000)
     concurrency: int = Field(default=4, ge=1, le=128)
@@ -180,6 +181,7 @@ class Settings(BaseModel):
             ],
             tool_calling=env.get("MEW_WEB_TOOL_CALLING", "true"),
             direct_retry=env.get("MEW_WEB_DIRECT_RETRY"),
+            max_output_tokens=env.get("MEW_WEB_MAX_OUTPUT_TOKENS", "3072"),
             public_search=env.get("MEW_WEB_PUBLIC_SEARCH", "false"),
             rpm=env.get("MEW_WEB_RPM", "30"),
             concurrency=env.get("MEW_WEB_CONCURRENCY", "4"),
@@ -397,6 +399,7 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
                     cfg.api_key,
                     cfg.tool_calling,
                     cfg.direct_retry,
+                    cfg.max_output_tokens,
                 )
                 assistant = Assistant(model, make_research(search_http))
                 answer = await assistant.answer(

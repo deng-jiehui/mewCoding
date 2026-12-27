@@ -45,7 +45,11 @@ def model_options(settings_type, cfg: Config) -> dict:
         return {}
     from mewcode.web.assistant import local_direct_retry
 
-    return {"direct_retry": local_direct_retry(cfg.base_url, cfg.model)}
+    options = {"direct_retry": local_direct_retry(cfg.base_url, cfg.model)}
+    if "max_output_tokens" in settings_type.model_fields:
+        # 让后端规划时看见转发器实际执行的硬上限，转发器仍独立强制执行原额度。
+        options["max_output_tokens"] = OUTPUT_LIMIT
+    return options
 
 
 class Bridge:

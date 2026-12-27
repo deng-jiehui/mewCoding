@@ -193,3 +193,68 @@ async def test_complete_but_uncited_reply_with_truncated_correction_never_return
     with pytest.raises(UpstreamError):
         await invoke(scripted(replies, calls, sent))
     assert len(calls) == 4 and len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("limit", "url", "allow", "wanted"),
+    [
+        (300, LOCAL, None, True),
+        (512, LOCAL, None, True),
+        (513, LOCAL, None, False),
+        (300, LOCAL, False, False),
+        (300, "https://other.example.org/v1", None, False),
+    ],
+)
+async def test_short_cap_reserves_output_for_forced_lookup_and_final_answer(
+    limit, url, allow, wanted
+):
+    calls, sent = [], []
+    responses = [
+        lookup(),
+        reply(None, call={"queries": ["FastAPI async"]}),
+        reply("FastAPI [S1]"),
+    ]
+    answer = await invoke(
+        scripted(responses, calls, sent),
+        url,
+        max_output_tokens=limit,
+        direct_retry=allow,
+    )
+    assert answer.citations and answer.model_calls == len(calls) == 3
+    assert all(b["max_tokens"] == limit for b in calls)
+    assert ("chat_template_kwargs" in calls[0]) == wanted
+    assert calls[0]["tool_choice"] == "required"
+    assert ("chat_template_kwargs" in calls[-1]) == wanted
+    assert "tools" not in calls[-1]
+    # 自由选择是否继续检索时给规划保留推理机会。
+    assert "chat_template_kwargs" not in calls[1]
+
+
+async def test_short_cap_ordinary_text_remains_unchanged():
+    calls, sent = [], []
+    answer = await invoke(
+        scripted([reply("abc")], calls, sent),
+        task=Chat(message="只说 abc", search="off"),
+        max_output_tokens=300,
+    )
+    assert answer.answer == "abc" and not sent
+    assert calls[0]["max_tokens"] == 300 and "chat_template_kwargs" not in calls[0]
+
+
+def test_tiny_web_budget_is_an_operator_setting(monkeypatch):
+    from mewcode.web.api import Settings
+
+    monkeypatch.setenv(
+        "MEW_WEB_CREDENTIALS",
+        json.dumps([{"token": "q" * 32, "tenant": "lab", "user": "dev"}]),
+    )
+    monkeypatch.delenv("MEW_WEB_JWT", raising=False)
+    monkeypatch.delenv("MEW_WEB_MODEL_CONFIG", raising=False)
+    monkeypatch.setenv("MEW_WEB_MAX_OUTPUT_TOKENS", "300")
+    assert Settings.from_env().max_output_tokens == 300
+    with pytest.raises(ValueError):
+        Chat(message="hello", max_output_tokens=300)
+    for invalid in ["0", "-200", "300000", "bogus"]:
+        monkeypatch.setenv("MEW_WEB_MAX_OUTPUT_TOKENS", invalid)
+        with pytest.raises(ValueError):
+            Settings.from_env()

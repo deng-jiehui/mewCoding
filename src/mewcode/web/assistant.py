@@ -250,6 +250,7 @@ class Model:
     api_key: str = field(repr=False)
     tool_calling: bool = True
     direct_retry: bool | None = None
+    max_output_tokens: int = 3072
 
     async def _stream(
         self, url: str, body: dict, headers: dict, progress: Callable[[dict], None]
@@ -314,7 +315,7 @@ class Model:
         body = {
             "model": name,
             "messages": messages,
-            "max_tokens": 3072,
+            "max_tokens": self.max_output_tokens,
             "stream": False,
         }
         if direct:
@@ -689,6 +690,9 @@ class Assistant:
             return report
 
         direct = False
+        enabled = self.model.direct_retry
+        if enabled is None:
+            enabled = local_direct_retry(self.model.base_url, self.model.text_model)
 
         async def complete(tools=False):
             nonlocal model_calls, direct
@@ -710,7 +714,14 @@ class Assistant:
                         "不要重复第一次查询。此次只发工具调用。"
                     )
                 request = [{"role": "system", "content": lookup_prompt}, *messages[1:]]
-            if direct:
+            # 极短额度下只为强制检索和纯答案保留输出空间，自由决策轮仍可推理。
+            compact = bool(
+                enabled
+                and not chat.images
+                and self.model.max_output_tokens <= 512
+                and (required or (evidence and not tools))
+            )
+            if direct or (compact and not tools):
                 # 重答和后续引证修正都可能再耗尽额度。只加一次临时格式要求，不带入草稿。
                 guide = (
                     "输出空间有限。用原问题的语言，按用户要求只给最短答案和同句实际来源编号。"
@@ -725,16 +736,11 @@ class Assistant:
                     tools=tools,
                     fixed=frozenset(chat.search_options.model_dump(exclude_unset=True)),
                     require_search=required,
-                    direct=direct,
+                    direct=direct or compact,
                     progress=progress if mode == "off" else None,
                 )
             except _ReasoningLimit:
-                enabled = self.model.direct_retry
-                if enabled is None:
-                    enabled = local_direct_retry(
-                        self.model.base_url, self.model.text_model
-                    )
-                if not enabled or direct or not evidence or model_calls >= 4:
+                if not enabled or direct or compact or not evidence or model_calls >= 4:
                     raise
                 # 不转发草稿，不复用残缺参数。已有网页可用时只重答一次，仍计入本轮总数。
                 direct = True
