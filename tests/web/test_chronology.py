@@ -92,8 +92,10 @@ def test_exact_day_article_uses_sibling_query_details_for_local_passage():
 
 
 @pytest.mark.parametrize("complete", [True, False])
+@pytest.mark.parametrize("short", [True, False])
 async def test_calendar_lookup_flows_through_the_live_search_and_tool_protocol(
     complete,
+    short,
 ):
     queries, model_inputs = [], []
 
@@ -135,7 +137,15 @@ async def test_calendar_lookup_flows_through_the_live_search_and_tool_protocol(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
         bot = Assistant(
-            Model(client, "https://model.test/v1", "small", "", ""),
+            Model(
+                client,
+                "https://model.test/v1",
+                "small",
+                "",
+                "",
+                direct_retry=short,
+                max_output_tokens=300 if short else 3072,
+            ),
             Research(Sources(client, public=True)),
         )
         answer = await bot.answer(
@@ -156,6 +166,8 @@ async def test_calendar_lookup_flows_through_the_live_search_and_tool_protocol(
     guide = model_inputs[0]["messages"][-1]
     assert guide["role"] == "user"
     note = guide["content"]
+    if short:
+        assert "最短" in note and "enable_thinking" in str(model_inputs[0])
     assert "时间依据 [S1]" in note and "补查资料 [S2]" in note
     assert "[S3]" not in note
     for value in ("Marie Teller", "Flora Hill", "June 2", "1993", "https://"):

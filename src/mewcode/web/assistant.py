@@ -728,6 +728,13 @@ class Assistant:
                     "关联多步时逐步核对，并引用各步依据。不要复述检索过程或列举候选。"
                     "依据不足就简短说明无法核实，不要编造答案或引用。"
                 )
+                if time_anchor:
+                    ids = "、".join(f"[{key}]" for key in supplement_ids)
+                    guide += (
+                        f" 本轮的时间依据 [{time_anchor}] 来自首查。补查资料 {ids} "
+                        "用于核对所求事实。两步均有依据时，答案后先引首查时间来源，"
+                        "再引支持结论的补查来源。只列补查编号无法说明时间条件。"
+                    )
                 request = [*messages, {"role": "user", "content": guide}]
             try:
                 response = await self.model.complete(
