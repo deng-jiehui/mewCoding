@@ -710,6 +710,14 @@ class Assistant:
                         "不要重复第一次查询。此次只发工具调用。"
                     )
                 request = [{"role": "system", "content": lookup_prompt}, *messages[1:]]
+            if direct:
+                # 重答和后续引证修正都可能再耗尽额度。只加一次临时格式要求，不带入草稿。
+                guide = (
+                    "输出空间有限。用原问题的语言，按用户要求只给最短答案和同句实际来源编号。"
+                    "关联多步时逐步核对，并引用各步依据。不要复述检索过程或列举候选。"
+                    "依据不足就简短说明无法核实，不要编造答案或引用。"
+                )
+                request = [*messages, {"role": "user", "content": guide}]
             try:
                 response = await self.model.complete(
                     request,

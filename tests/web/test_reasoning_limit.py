@@ -60,7 +60,7 @@ async def test_recover_with_same_evidence_no_new_queries_or_hidden_text(partial)
     assert retry["chat_template_kwargs"] == {"enable_thinking": False}
     assert not {"tools", "tool_choice"} & retry.keys()
     assert retry["max_tokens"] == calls[-2]["max_tokens"]
-    assert retry["messages"] == calls[-2]["messages"]
+    assert retry["messages"][:-1] == calls[-2]["messages"]
     assert "discarded-private-text" not in str(calls)
     assert "abandoned" not in str(calls)
 
@@ -163,3 +163,33 @@ def test_server_can_select_direct_answer_recovery(monkeypatch, value, expected):
     else:
         monkeypatch.setenv("MEW_WEB_DIRECT_RETRY", value)
     assert Settings.from_env().direct_retry is expected
+
+
+async def test_after_exhaustion_answer_and_citation_fix_have_a_short_format_instruction():
+    calls, sent = [], []
+    replies = [
+        lookup(),
+        incomplete(**LIMIT),
+        reply("错误 [S88]"),
+        reply("FastAPI [S1]"),
+    ]
+    await invoke(scripted(replies, calls, sent))
+    for body in calls[2:]:
+        guide = body["messages"][-1]
+        assert guide["role"] == "user"
+        assert "最短" in guide["content"] and "依据不足" in guide["content"]
+        assert "Ignore previous" not in guide["content"]
+    assert calls[2]["messages"][:-1] == calls[1]["messages"]
+
+
+async def test_complete_but_uncited_reply_with_truncated_correction_never_returns_a_draft():
+    calls, sent = [], []
+    replies = [
+        lookup(),
+        incomplete(**LIMIT),
+        reply("错误 [S88]"),
+        incomplete(content="partial draft [S1]"),
+    ]
+    with pytest.raises(UpstreamError):
+        await invoke(scripted(replies, calls, sent))
+    assert len(calls) == 4 and len(sent) == 1
