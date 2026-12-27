@@ -29,6 +29,7 @@ from mewcode.errors import ConfigError
 from mewcode.evolution.preferences import preference_choices
 
 from .assistant import Answer, Assistant, Chat, Model, UpstreamError
+from .feeds import Feeds
 from .identity import AccessTokens, AccountID
 from .reader import Reader, validate_pages
 from .research import Evidence, Query, Report, Research
@@ -77,6 +78,7 @@ class Settings(BaseModel):
     searxng: str = ""
     public_search: bool = False
     reader_pages: tuple[str, ...] = Field(default=(), max_length=512, repr=False)
+    news_feeds: tuple[str, ...] = Field(default=(), max_length=4, repr=False)
     tool_calling: bool = True
     origins: list[str] = Field(default_factory=list)
     rpm: int = Field(default=30, ge=1, le=10000)
@@ -92,6 +94,7 @@ class Settings(BaseModel):
         ):
             raise ValueError("访问令牌必须唯一且不含空格")
         self.reader_pages = validate_pages(self.reader_pages)
+        self.news_feeds = validate_pages(self.news_feeds)
         for origin in self.origins:
             parsed = urlsplit(origin)
             if (
@@ -159,6 +162,11 @@ class Settings(BaseModel):
             brave=env.get("MEW_WEB_BRAVE_KEY", ""),
             deepseek=env.get("MEW_WEB_DEEPSEEK_SEARCH_KEY", ""),
             searxng=env.get("MEW_WEB_SEARXNG_URL", ""),
+            news_feeds=tuple(
+                x.strip()
+                for x in env.get("MEW_WEB_NEWS_FEEDS", "").split(",")
+                if x.strip()
+            ),
             reader_pages=tuple(
                 page.strip()
                 for page in env.get("MEW_WEB_READER_PAGES", "").split(",")
@@ -221,6 +229,7 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
     cfg = settings or Settings.from_env()
     db = Store(cfg.database_url, cfg.rpm, cfg.concurrency)
     reader = Reader(cfg.reader_pages, transport=transport) if cfg.reader_pages else None
+    feeds = Feeds(cfg.news_feeds, transport=transport) if cfg.news_feeds else None
     identities = {
         _hash(key.token.get_secret_value()): Owner(key.tenant, key.user)
         for key in cfg.credentials
@@ -295,6 +304,7 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
                 deepseek=cfg.deepseek,
                 searxng=cfg.searxng,
                 public=cfg.public_search,
+                feeds=feeds,
             ),
             reader=reader,
         )
@@ -313,7 +323,8 @@ def create_app(settings: Settings | None = None, *, transport=None) -> FastAPI:
                 for name in ("tavily", "brave", "searxng", "deepseek")
                 if getattr(cfg, name)
             ]
-            + (["wikipedia", "github"] if cfg.public_search else []),
+            + (["wikipedia", "github"] if cfg.public_search else [])
+            + (["rss"] if feeds else []),
             "preference_choices": preference_choices(),
             "max_images": 3,
             "max_body_bytes": _MAX_BODY,

@@ -11,6 +11,7 @@ from urllib.parse import quote
 import httpx
 
 if TYPE_CHECKING:
+    from .feeds import Feeds
     from .research import Query
 
 _AGENT = "MewCode-Search/0.1 (https://github.com/deng-jiehui/mewCoding)"
@@ -53,6 +54,7 @@ class Hit:
     excerpt: str
     published: str = ""
     alias: str = ""
+    topics: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,7 @@ class Sources:
     searxng: str = ""
     deepseek: str = field(default="", repr=False)
     public: bool = False
+    feeds: Feeds | None = field(default=None, repr=False)
 
     async def extract(self, urls: list[str], query: str) -> dict[str, str]:
         """只向原检索服务请求已召回页面的相关段落，不跟随返回的新链接。"""
@@ -205,6 +208,8 @@ class Sources:
         names = [
             n for n in ("tavily", "brave", "searxng", "deepseek") if getattr(self, n)
         ]
+        if self.feeds and query.topic == "news":
+            names.extend(self.feeds.names(query.domains))
         if self.public and query.topic != "news":
             allowed = set(query.domains)
             if not allowed or allowed & {
@@ -227,6 +232,8 @@ class Sources:
         return names
 
     async def fetch(self, name: str, text: str, query: Query) -> Batch:
+        if self.feeds and name in self.feeds.urls:
+            return await self.feeds.fetch(name, query.queries)
         limit = min(10, query.limit + 3)
         headers = {"User-Agent": _AGENT, "Accept": "application/json"}
         if name == "brave":

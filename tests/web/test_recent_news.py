@@ -151,3 +151,26 @@ async def test_explicit_news_window_is_preserved_if_model_drops_it():
 )
 def test_calendar_period_or_multiple_periods_do_not_force_a_rolling_filter(message):
     assert public_question(message).freshness is None
+
+
+def test_news_source_dates_are_normalized_to_utc_and_invalid_suffix_rejected():
+    from mewcode.web.research import published
+
+    assert published("2024-06-13T00:30:00+08:00").isoformat() == "2024-06-12"
+    assert published("Wed, 12 Jun 2024 22:30:00 -0400").isoformat() == "2024-06-13"
+    assert published("2024-06-13not-a-date") is None
+    assert published("2024-06-13").isoformat() == "2024-06-13"
+
+
+async def test_latest_news_puts_recent_material_above_old_equally_relevant_results():
+    def handler(_req):
+        return httpx.Response(
+            200,
+            json={"results": [dated_page(-125, "history"), dated_page(-1, "new")]},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        r = await Research(Sources(http, searxng="https://index.test")).search(
+            Query(queries=["Robot Lab"], topic="news", limit=1)
+        )
+    assert [s.url for s in r.sources] == ["https://press.example.org/new"]

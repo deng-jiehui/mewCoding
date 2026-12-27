@@ -476,8 +476,12 @@ class Assistant:
         unavailable = True
         partial = False
         last_search = None
+        probe = {
+            **news_scope(chat.message),
+            **chat.search_options.model_dump(exclude_unset=True),
+        }
         can_search = mode != "off" and bool(
-            self.web.sources.names(Query(queries=["test"]))
+            self.web.sources.names(Query(queries=["test"], **probe))
         )
 
         def result(text: str, cited=None):
