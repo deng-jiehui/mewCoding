@@ -18,10 +18,10 @@ def local():
 def test_frozen_labels_are_balanced_and_disjoint():
     prompts = []
     for split, cases in routing.SPLITS.items():
-        assert split in {"dev", "holdout"}
+        assert split in {"dev", "holdout", "ambiguous"}
         assert len(cases) >= 12 and sum(c.parallel for c in cases) * 2 == len(cases)
         prompts.extend(c.prompt for c in cases)
-        assert any(case.block for case in cases)
+        assert any(case.block for case in cases) == (split != "ambiguous")
     assert len(set(prompts)) == len(prompts)
 
 
