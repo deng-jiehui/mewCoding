@@ -196,6 +196,36 @@ def _language_source(project: str, claim: str, sources: list[Evidence]) -> bool:
     return False
 
 
+# 只针对明确断言事件或对象不存在的句式。信息不足和“本轮未搜到”可以如实报告。
+_ABSOLUTE = re.compile(
+    r"不存在|从未|從未|(?:并|並)?(?:没|沒)有任何|"
+    r"(?:没有|沒有|未)(?:发生|發生|出现|出現)|"
+    r"\b(?:(?:does|do|did) not exist|never (?:happened|occurred|existed)|"
+    r"there (?:was|were|is|are) no\b|"
+    r"no(?: [a-z][a-z'-]*){1,7} (?:was|were|is|are|has|have|ever|exists?|occurred))\b",
+    re.IGNORECASE,
+)
+_LIMITED = re.compile(
+    r"\bno (?:evidence|information|data|sources?|reports?|records?)\b|"
+    r"\b(?:found|available) in (?:these|the available|the cited) (?:sources|results)\b|"
+    r"(?:本次|本轮|此次)(?:搜索|检索|资料|摘录|结果|查询|所查)(?:中|内)?"
+    r"(?:并)?没有任何(?:相关|可靠|可核实的)?(?:证据|依据|资料|信息|内容|报道)",
+    re.IGNORECASE,
+)
+
+
+def _unconfirmed_absence(claim: str, excerpts: list[str]) -> bool:
+    """绝对否定需在同一条摘录中有直接表述，不能靠多个检索空缺拼接。"""
+    for clause in re.split(r"[，,；;：:]", claim):
+        phrase = " ".join(clause.casefold().split()).strip(" .。")
+        if not _ABSOLUTE.search(phrase) or _LIMITED.search(phrase):
+            continue
+        witness = re.compile(r"(?<![a-z0-9])" + re.escape(phrase) + r"(?![a-z0-9])")
+        if not any(witness.search(" ".join(s.casefold().split())) for s in excerpts):
+            return True
+    return False
+
+
 def issue(text: str, evidence: list[Evidence], *, project: str = "") -> str:
     """只返回程序生成的原因，不把模型猜测的链接和引用内容重新注入。"""
     ids = ["S" + i for i in CITE.findall(text)]
@@ -214,7 +244,8 @@ def issue(text: str, evidence: list[Evidence], *, project: str = "") -> str:
             continue
         if not samples:
             if (
-                _numbers(claim)
+                _unconfirmed_absence(claim, [])
+                or _numbers(claim)
                 or _entities(claim)
                 or (
                     len(claim) >= 16
@@ -242,6 +273,11 @@ def issue(text: str, evidence: list[Evidence], *, project: str = "") -> str:
         source = " ".join(
             f"{s.title} {body}" for s, body in zip(samples, parts, strict=True)
         )
+        if _unconfirmed_absence(claim, parts):
+            return (
+                "所引摘录没有直接支持该否定结论。检索未命中不等于事实不存在，"
+                "请核对原文，若依据不足只说明本轮未找到足够资料"
+            )
         if _entities(claim) - {w.casefold() for w in _WORD.findall(source)}:
             return "所引资料中没有对应的实体或技术名称"
         excerpts = "。".join(parts)

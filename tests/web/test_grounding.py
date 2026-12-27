@@ -351,3 +351,67 @@ def test_short_years_and_terminal_periods_still_need_individual_support():
     assert not validate_answer("The court began in 807. It moved in 813 [S1].", items)
     assert validate_answer("The court moved in 813 [S1].", items)
     assert validate_answer("Version 1.123 [S1].", [doc("API", "Release 1.123.")])
+
+
+@pytest.mark.parametrize(
+    ("answer", "excerpt"),
+    [
+        (
+            "No local architect was born in that year.",
+            "There are several architects. No local architect was commissioned.",
+        ),
+        ("No current contract exists.", "A new service opened on Monday."),
+        ("There were no delays.", "There were no injuries."),
+        ("The crossing does not exist.", "The east dock does not exist."),
+        ("This incident never happened.", "This incident was reported."),
+        ("本周没有发生地震。", "本周收到报告。没有发生交通事故。"),
+        ("本周未发生交通事故。", "各地报道汇总。"),
+        ("该计划从未启动。", "该计划的启动时间尚待确认。"),
+        ("不存在任何符合条件的球队。", "更新的球队名录。"),
+        ("不存在連接兩岸的橋樑。", "本週公報。"),
+        ("本周没有任何比赛。", "本周没有任何降雨。"),
+        ("本轮搜索显示不存在任何比赛。", "本次搜索范围有限。"),
+        ("There were no trains.", "There were no trainstations."),
+        ("本周没有发生地震。", "本周没有发生。地震在此记录。"),
+    ],
+)
+def test_unverified_absence_is_not_evidence_of_nonexistence(answer, excerpt):
+    from mewcode.web.grounding import issue
+
+    evidence = [doc("Archive", excerpt)]
+    assert "否定" in issue(f"{answer} [S1]", evidence)
+    assert not validate_answer(f"{answer} [S1]", evidence)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The crossing does not exist.",
+        "There were no delays.",
+        "No local architect was born in that year.",
+        "本周没有发生地震。",
+        "当月未发生交通事故。",
+        "本周没有任何比赛。",
+    ],
+)
+def test_explicit_negative_report_can_be_cited(text):
+    cited = doc("Report", "Update. " + text + " Archive.")
+    assert validate_answer(f"{text} [S1]", [cited]) == [cited]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No evidence was found in the available sources.",
+        "No records were found in these sources.",
+        "This information could not be verified.",
+        "根据本轮资料无法确认是否发生。",
+        "本次搜索未找到相关内容。",
+        "本轮摘录没有提供日期。",
+        "本轮资料没有任何相关证据。",
+        "There is no information available in the search results.",
+    ],
+)
+def test_scoped_uncertainty_is_not_an_absolute_negative(text):
+    cited = doc("Report", "Details are pending.")
+    assert validate_answer(f"{text} [S1]", [cited]) == [cited]
