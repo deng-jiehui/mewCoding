@@ -4,6 +4,19 @@
 
 模型版本、预算、初始行为、失败记录和实测结论见[长任务实测记录](long-horizon-results.md)。
 
+## 版本和可比性
+
+`horizon-3` 只在展示公开用例的 Python 异常栈时把容器的随机临时目录规整为 `./`。例如同一份 `parser.py` 的报错保留文件名、行号和异常信息。每个实际测试仍使用独立临时目录，项目输入、期望值、返回值、隐藏用例、运行上限及评分判断均不变。原版和候选版必须在同一协议内配对。只固定温度不能排除推理引擎或其他环境变化造成的差异。
+
+使用 `freeze` 的 `--suite-revision` 为各运行时指定同一评测器。示例分别冻结原版和首次改版，使用同一第三版协议。
+
+```powershell
+python -m mewcode.evaluation.horizon.freeze 3c62457 .\original-h3 --suite-revision 2ab2076
+python -m mewcode.evaluation.horizon.freeze 914accc .\previous-h3 --suite-revision 2ab2076
+```
+
+复查历史 `horizon-2` 时，换用该批次原先记录的评测器提交和全新目录，设置 `PYTHONPATH` 指向冻结目录后再调用对应复判入口。原版与首次改版 32K 队列沿用 `914accc` 的程序。不同协议摘要不参与胜负计算。
+
 ## 题目和隔离
 
 | 分区 | 项目 | 三轮需求 | 最终检查 | 其中隐藏 |
