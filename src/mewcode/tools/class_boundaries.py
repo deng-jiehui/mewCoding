@@ -1,0 +1,124 @@
+"""按逻辑行检查局部替换对类边界的影响，不解析或执行整个大型模块的语法树。"""
+
+from __future__ import annotations
+
+import builtins
+import io
+import re
+import tokenize
+from dataclasses import dataclass, field
+
+_MAX_SOURCE = 768 * 1024
+
+
+@dataclass
+class _Outline:
+    classes: dict[int, str] = field(default_factory=dict)
+    methods: dict[int, int] = field(default_factory=dict)
+    bases: dict[int, str] = field(default_factory=dict)
+    first_use: dict[str, int] = field(default_factory=dict)
+
+
+def _outline(text: str) -> _Outline:
+    result = _Outline()
+    owner = depth = 0
+    head = []
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        kind = token.type
+        if kind == tokenize.INDENT:
+            depth += 1
+        elif kind == tokenize.DEDENT:
+            depth -= 1
+        elif kind == tokenize.ERRORTOKEN:
+            raise ValueError("无法识别词法边界")
+        elif kind == tokenize.NEWLINE:
+            if head:
+                line = head[0].start[0]
+                words = [item.string for item in head]
+                if depth == 0:
+                    owner = 0
+                    if words[0] == "class" and len(words) >= 3:
+                        owner = line
+                        result.classes[line] = words[1]
+                        if (
+                            len(words) >= 6
+                            and words[2] == "("
+                            and words[4:6] == [")", ":"]
+                        ):
+                            result.bases[line] = words[3]
+                elif (
+                    depth == 1
+                    and owner
+                    and (words[0] == "def" or words[:2] == ["async", "def"])
+                ):
+                    result.methods[line] = owner
+            head.clear()
+        elif kind not in {tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER}:
+            if kind == tokenize.NAME:
+                result.first_use.setdefault(token.string, token.start[0])
+            if depth < 2 and len(head) < 6:
+                head.append(token)
+    return result
+
+
+def guard_classes(original: bytes, source: str, first: int, last: int) -> None:
+    if max(len(source), len(original)) > _MAX_SOURCE:
+        return
+    # 只有实际插入了顶层类的局部替换需要扫描。跳过异常编码和不明确的动态绑定。
+    if "class " not in source and "class\t" not in source:
+        return
+    try:
+        before = original.decode("utf-8")
+        if re.search(r"[\v\f\x1c-\x1e\x85\u2028\u2029]", before + source):
+            return
+        old_lines, new_lines = before.splitlines(), source.splitlines()
+        shift = len(new_lines) - len(old_lines)
+        end = last + shift
+        if not any(
+            line.startswith(("class ", "class\t"))
+            for line in new_lines[first - 1 : end]
+        ):
+            return
+        if not any(
+            re.match(r"^(?:[ \t]+(?:async\s+)?def|class)\s+", line)
+            for line in old_lines[first - 1 : last]
+        ):
+            return
+        if re.search(r"\bimport\s+\*|\b(?:exec|globals)\s*\(", before + source):
+            return
+        if max(map(len, old_lines + new_lines), default=0) > 8192:
+            return
+        old = _outline(before)
+        new = _outline(source)
+    except (
+        tokenize.TokenError,
+        SyntaxError,
+        ValueError,
+        OverflowError,
+        RecursionError,
+    ):
+        return
+
+    # 原类声明位于修改区之外。紧随其后的未编辑方法换了所属类。
+    for line, original_owner in old.methods.items():
+        if original_owner < first and line > last:
+            current = new.methods.get(line + shift)
+            if current is not None and first <= current <= end:
+                raise ValueError(
+                    "文件预检未写入。插入的顶层类改变了后续未编辑方法的归属。"
+                    "原文件未变。请将新类放在完整类定义之外。若要移动方法，请读取并覆盖完整范围。"
+                )
+    # 保留的子类立即求值单一父类，且首次出现该符号就是继承处。其他绑定形式不推断。
+    removed = {name for line, name in old.classes.items() if first <= line <= last}
+    for line, base in old.bases.items():
+        if (
+            line > last
+            and base in removed
+            and not hasattr(builtins, base)
+            and new.bases.get(line + shift) == base
+            and new.first_use.get(base) == line + shift
+        ):
+            raise ValueError(
+                "文件预检未写入。替换移除了后续类仍直接继承的父类定义。"
+                "原文件未变。新增类型时请保留原父类，重命名时同时处理继承关系。"
+            )

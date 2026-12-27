@@ -11,6 +11,8 @@ import sys
 import warnings
 from pathlib import Path
 
+from mewcode.tools.class_boundaries import guard_classes
+
 _MAX_CHARS = 96 * 1024
 _BUILTINS = set(dir(builtins)) | {
     "__file__",
@@ -169,6 +171,7 @@ def _uses_unset_option(before, after, first: int, last: int) -> bool:
 
 def guard_method_edit(original: bytes, source: str, first: int, last: int) -> None:
     """本机可信修改任务中，保护被替换跨越的方法边界与原有调用方。"""
+    guard_classes(original, source, first, last)
     if len(original) > _MAX_CHARS or len(source) > _MAX_CHARS:
         return
     try:
