@@ -264,3 +264,36 @@ def test_blind_selection_uses_only_format_and_id_not_model_results():
     selected = frames.blind_order(rows)
     assert set(selected) == eligible
     assert frames.blind_order(reversed(rows)) == selected
+
+
+async def test_web_failure_before_first_model_reply_is_an_explicit_interruption(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("fastapi")
+    cases = [
+        frames.Question(83, "What is the capital of Canada?", "Ottawa", (A, B)),
+        frames.Question(84, "What is the capital of Spain?", "Madrid", (A, B)),
+    ]
+    monkeypatch.setattr(frames, "select", lambda *_: cases)
+
+    def model(_request):
+        pytest.fail("未取到资料时不应调用模型")
+
+    def failed(request):
+        raise httpx.ConnectError("private error detail", request=request)
+
+    cfg = Config("openai", "local", "http://127.0.0.1:1234/v1", "local-secret")
+    out = tmp_path / "incomplete"
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(model)) as client,
+        httpx.AsyncClient(transport=httpx.MockTransport(failed)) as wiki,
+    ):
+        with pytest.raises(ValueError, match="未产生模型请求"):
+            await frames.run(cfg, "dev", tmp_path, out, client, wiki, 8)
+    assert not (out / "results.json").exists()
+    metadata = json.loads((out / "interrupted.json").read_text("utf-8"))
+    assert metadata["id"] == 83 and metadata["reason"] == "unavailable"
+    assert metadata["requests"] == 0 and 0 < metadata["web_calls"] <= 12
+    assert "private error detail" not in str(metadata)
+    rows = json.loads((out / "turns.json").read_text("utf-8"))
+    assert len(rows) == 1 and not rows[0]["calls"]

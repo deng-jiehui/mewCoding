@@ -327,6 +327,21 @@ async def run(cfg: Config, split, data, out, http, wiki, limit, *, allow_remote=
                     }
                 )
                 save(out / "turns.json", rows)
+                if not bridge.calls:
+                    # 接口可以正常返回检索故障。没有模型作答时无法按原协议计分，
+                    # 保留已观测的请求并立即停批，不再消耗其余题目的请求额度。
+                    failed = bridge.web and 200 not in bridge.web
+                    save(
+                        out / "interrupted.json",
+                        {
+                            "id": case.number,
+                            "status": reply.status_code,
+                            "requests": bridge.count,
+                            "web_calls": len(bridge.web),
+                            "reason": "unavailable" if failed else "no_model",
+                        },
+                    )
+                    raise ValueError("未产生模型请求，评测中断，不能配对")
     result = summarize(cases, rows)
     save(out / "results.json", result)
     return result
