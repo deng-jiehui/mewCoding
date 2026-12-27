@@ -321,3 +321,62 @@ async def test_unavailable_preloads_never_become_skill_steps(project, reason):
         project, task, context=ctx, learning=turn, enabled=reason != "preload_disabled"
     )
     assert turn.steps == []
+
+
+@pytest.mark.parametrize("command_passed", [True, False])
+async def test_learned_report_shape_is_delayed_until_after_edit_and_check(
+    project, monkeypatch, command_passed
+):
+    from mewcode.evolution.adaptation import LearningTurn, LocalLearning
+    from mewcode.tools import Tool, ToolResult
+
+    class Verify(Tool):
+        name = "run_command"
+
+        async def run(self, ctx, **kwargs):
+            return ToolResult(
+                "checked",
+                is_error=not command_passed,
+                exit_code=int(not command_passed),
+                executed=True,
+            )
+
+    original = Capture.stream
+
+    async def stream(self, messages, *, system=None, tools=None):
+        if system == "lead" and len(self.lead) == 1:
+            self.lead.append(self._payload(messages, system, tools))
+            yield ToolCallDone("test", "run_command", {"command": "check"})
+            yield Done("tool_calls", None)
+        else:
+            async for event in original(self, messages, system=system, tools=tools):
+                yield event
+
+    monkeypatch.setattr(Capture, "stream", stream)
+    registry = default_registry()
+    registry.register(Verify())
+    store = LocalLearning(project / "identity", project)
+    for i in range(3):
+        store.complete(
+            str(i),
+            f"修复函数 {i}",
+            {"workflow-fix": "1"},
+            ["read_file", "edit_file"],
+            True,
+        )
+    prompt = "修复 a.py 中常量，仅修改一行。这次请用表格汇报结果。"
+    model, _, conv, _ = await exercise(
+        project,
+        prompt,
+        reg=registry,
+        edit=True,
+        learning=LearningTurn(store, prompt),
+        commands=("check",),
+    )
+    assert (project / "a.py").read_bytes().strip() == b"x = 3"
+    assert len(model.lead) >= 3
+    for i, body in enumerate(model.lead[:3]):
+        text = str(body["messages"])
+        assert "技能经验" in text
+        assert ("本轮明确要求" in text) == (i == 2 and command_passed)
+    assert "本轮明确要求" not in str(conv.messages)

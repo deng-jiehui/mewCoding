@@ -251,7 +251,10 @@ class AgentLoop:
             )
             if self._learning:
                 await self._learning.refresh()
-                rtext = "\n\n".join(filter(None, (rtext, self._learning.reminder())))
+                # 先完成实际工作，再强调汇报格式，避免小模型在编辑阶段转去撰写总结。
+                reporting = owns_turn and progress.command_succeeded and turn.changed_workspaces()
+                note = self._learning.reminder() if reporting else self._learning.feedback
+                rtext = "\n\n".join(filter(None, (rtext, note)))
             round_tools = tools
             editing = False
             if self._team and self._team.tracks_progress:
