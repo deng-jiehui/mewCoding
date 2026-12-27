@@ -205,7 +205,7 @@ class Sources:
         names = [
             n for n in ("tavily", "brave", "searxng", "deepseek") if getattr(self, n)
         ]
-        if self.public:
+        if self.public and query.topic != "news":
             allowed = set(query.domains)
             if not allowed or allowed & {
                 "wikipedia.org",
@@ -237,11 +237,13 @@ class Sources:
             data = await read_json(
                 self.http,
                 "GET",
-                "https://api.search.brave.com/res/v1/web/search",
+                "https://api.search.brave.com/res/v1/news/search"
+                if query.topic == "news"
+                else "https://api.search.brave.com/res/v1/web/search",
                 params=params,
                 headers=headers,
             )
-            web = data.get("web")
+            web = data if query.topic == "news" else data.get("web")
             items = web.get("results") if isinstance(web, dict) else None
         elif name == "tavily":
             headers["Authorization"] = f"Bearer {self.tavily}"

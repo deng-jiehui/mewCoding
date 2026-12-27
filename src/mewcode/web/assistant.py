@@ -24,7 +24,13 @@ from mewcode.providers.sse import iter_sse
 from .followup import contextual_query
 from .grounding import CITE, issue, validate_answer
 from .hints import source_hint
-from .questions import comparison_query, date_queries, linked_question, public_question
+from .questions import (
+    comparison_query,
+    date_queries,
+    linked_question,
+    news_scope,
+    public_question,
+)
 from .research import (
     Evidence,
     PageLink,
@@ -508,9 +514,10 @@ class Assistant:
         async def lookup(query: Query) -> Report:
             nonlocal calls, searches, last_search, unavailable, partial
             # 用户显式限制优先于模型给的查询参数。
-            query = query.model_copy(
-                update=chat.search_options.model_dump(exclude_unset=True)
-            )
+            fixed = chat.search_options.model_dump(exclude_unset=True)
+            if fixed.get("topic", "news") == "news":
+                fixed = {**news_scope(chat.message), **fixed}
+            query = query.model_copy(update=fixed)
             # 长查询在项目库常只命中依赖示例。首次明确查项目时，保留精确名称查询。
             if (
                 project

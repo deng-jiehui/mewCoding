@@ -50,6 +50,33 @@ _ANSWER_SUFFIX = re.compile(
 )
 
 
+_NEWS = re.compile(
+    r"新闻(?!学|系|稿写作)|\bnews\b(?!\s+(?:feed|site|app|api|outlet|channel)s?\b)",
+    re.IGNORECASE,
+)
+_NEWS_TIME = {
+    "day": r"今日|今天|(?:最近|过去|近)(?:一天|24小时)|\btoday\b|(?:last|past) 24 hours",
+    "week": r"(?:最近|过去|近)(?:一周|1周|七天|7天)|\b(?:(?:last|past) (?:7|seven) days|past week)\b",
+    "month": r"(?:最近|过去|近)(?:一个月|30天)|\b(?:(?:last|past) 30 days|past month)\b",
+    "year": r"(?:最近|过去|近)(?:一年|12个月)|\b(?:(?:last|past) 12 months|past year)\b",
+}
+
+
+def news_scope(text: str) -> dict[str, str]:
+    """提取明确的新闻窗口，历史月份和多个条件不自动合并。"""
+    if len(text) > 1024 or not _NEWS.search(text):
+        return {}
+    ranges = [
+        name
+        for name, pattern in _NEWS_TIME.items()
+        if re.search(pattern, text, re.IGNORECASE)
+    ]
+    scope = {"topic": "news"}
+    if len(ranges) == 1:
+        scope["freshness"] = ranges[0]
+    return scope
+
+
 def public_question(text: str) -> Query | None:
     """原样外发前排除私人内容、代码和回答指令，长问句只取公开专名。"""
     if (
@@ -60,13 +87,13 @@ def public_question(text: str) -> Query | None:
         return None
     if private(text) or _RESTRICTED.search(text):
         return None
-    topic = "news" if "新闻" in text else "general"
+    scope = news_scope(text)
     try:
         if len(text) <= 240 and not re.search(r"[\r\n]", text):
             # 先校验整段，再去掉明确分隔的答复格式，防止截掉敏感标志后误发。
-            query = Query(queries=[text], topic=topic)
+            query = Query(queries=[text], **scope)
             question = _ANSWER_SUFFIX.split(_CONVERSION.sub("", text), maxsplit=1)[0]
-            return Query(queries=[question], topic=topic) if question != text else query
+            return Query(queries=[question], **scope) if question != text else query
         parts = text.strip().replace("\r\n", "\n").split("\n")
         question = parts[0].strip()
         if (
@@ -81,7 +108,7 @@ def public_question(text: str) -> Query | None:
         if not question.endswith(("?", "？")):
             return None
         if len(question) <= 240:
-            return Query(queries=[question], topic=topic)
+            return Query(queries=[question], **scope)
         # 英文长问题只选取原文中连续出现的短专名。无法确定主体时要求提供关键词。
         names = {}
         for hit in _PROPER.findall(question):
@@ -89,7 +116,7 @@ def public_question(text: str) -> Query | None:
             if 3 <= len(name) <= 64 and (" " in name or re.search("[A-Z]", name[1:])):
                 names.setdefault(name.casefold(), name)
         if names:
-            return Query(queries=list(names.values())[:3], topic=topic)
+            return Query(queries=list(names.values())[:3], **scope)
     except ValidationError:
         pass
     return None
