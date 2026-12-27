@@ -140,7 +140,13 @@ class WriteFileTool(Tool):
                 ctx.read_spans.pop(file.path, None)
                 return ToolResult(
                     f"已写入 {file.path}（{len(content.encode('utf-8'))} 字节）"
-                    + feedback(file.path, content, before, content)
+                    + feedback(
+                        file.path,
+                        content,
+                        before,
+                        content,
+                        verified=ctx.syntax_guard == "verified",
+                    )
                 )
         except (OSError, ValueError, RuntimeError) as error:
             return ToolResult(str(error), is_error=True)
@@ -314,7 +320,13 @@ class EditFileTool(Tool):
                 ctx.read_spans.pop(file.path, None)
                 return ToolResult(
                     f"已更新 {file.path}"
-                    + feedback(file.path, updated, before, new_string)
+                    + feedback(
+                        file.path,
+                        updated,
+                        before,
+                        new_string,
+                        verified=ctx.syntax_guard == "verified",
+                    )
                 )
         except FileNotFoundError:
             return ToolResult(f"文件不存在: {path}", is_error=True)

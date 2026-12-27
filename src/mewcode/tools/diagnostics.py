@@ -368,7 +368,69 @@ def _optional_hint(text: str, before: bytes | None, inserted: str) -> str:
     )
 
 
-def feedback(path: Path, text: str, before: bytes | None, inserted: str) -> str:
+def _returned_keys(source: str) -> dict[str, list[set[str]]]:
+    """只看模块中具名函数直接返回的字符串键字典，不把内层函数当作外层结果。"""
+    shapes = {}
+    ambiguous = set()
+    for fn in ast.parse(source).body:
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if fn.name in shapes:
+            ambiguous.add(fn.name)
+        shapes[fn.name] = []
+        for node in ast.walk(fn):
+            if node is not fn and isinstance(
+                node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+            ):
+                ambiguous.add(fn.name)
+                break
+            if not isinstance(node, ast.Return) or not isinstance(node.value, ast.Dict):
+                continue
+            keys = node.value.keys
+            if not all(
+                isinstance(k, ast.Constant) and isinstance(k.value, str) for k in keys
+            ):
+                ambiguous.add(fn.name)
+                break
+            shapes[fn.name].append({k.value for k in keys})
+    return {
+        name: rows for name, rows in shapes.items() if rows and name not in ambiguous
+    }
+
+
+def _return_hint(text: str, before: bytes | None, inserted: str) -> str:
+    if (
+        not before
+        or len(before) > _MAX_CHARS
+        or "return" not in inserted
+        or "{" not in inserted
+    ):
+        return ""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        original = _returned_keys(before.decode("utf-8"))
+        for name, rows in _returned_keys(text).items():
+            previous = original.get(name, [])
+            if len(rows) != len(previous) or not previous[0]:
+                continue
+            if all(keys == previous[0] for keys in previous) and any(
+                previous[0] < keys for keys in rows
+            ):
+                return (
+                    "\n静态检查提示：返回对象新增字段。请核对用户是否要求输出这一字段，"
+                    "不要把内部状态直接返回。保留原有的缺省行为，按要求验证新旧输入。"
+                )
+    return ""
+
+
+def feedback(
+    path: Path,
+    text: str,
+    before: bytes | None,
+    inserted: str,
+    *,
+    verified: bool = False,
+) -> str:
     if path.suffix != ".py" or len(text) > _MAX_CHARS:
         return ""
     try:
@@ -387,7 +449,8 @@ def feedback(path: Path, text: str, before: bytes | None, inserted: str) -> str:
                 + "、".join(sorted(names)[:4])
                 + "）。核对参数、导入及调用方，其他函数的局部变量不会自动传入。"
             )
-        return _optional_hint(text, before, inserted)
+        hint = _optional_hint(text, before, inserted)
+        return hint or (_return_hint(text, before, inserted) if verified else "")
     except (
         SyntaxError,
         ValueError,
@@ -473,6 +536,9 @@ def _structure_hint(log: str) -> str:
                 return "返回对象有额外字段。检查旧接口是否要求完全省略可选字段，空值或空容器也算存在。"
             if expected.keys() - actual.keys():
                 return "返回对象缺少字段。对照各分支的完整输出结构。"
+            for key in expected.keys() & actual.keys():
+                if {type(expected[key]), type(actual[key])} == {dict, list}:
+                    return "同一字段的对象与列表类型不一致。对照预期结构，确认需要按键查找还是按顺序列出。"
         if (
             isinstance(expected, list)
             and isinstance(actual, list)
