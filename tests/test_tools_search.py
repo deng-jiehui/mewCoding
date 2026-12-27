@@ -239,3 +239,58 @@ async def test_redundant_include_explains_search_root_without_relaxing_scope(ctx
     assert result.content.startswith("无匹配")
     assert "include" in result.content and "相对" in result.content
     assert "a.py:1" not in result.content and "def foo" not in result.content
+
+
+@pytest.mark.parametrize("pattern", [r"self\.store\.rows", r"\bself\._store\._rows\b"])
+async def test_attribute_hint_limits_private_names_to_matching_dotted_chain(
+    ctx, pattern
+):
+    sample = (
+        "class Bucket:\n"
+        "    def all_rows(self):\n"
+        "        return self._store.rows  # internal_comment\n"
+        "    def many(self):\n"
+        "        return self.store._rows\n"
+        "    def other(self):\n"
+        "        return self.__store.rows, self._store.rows_total, yourself._store.rows\n"
+    )
+    for name in ("src/bucket.py", "src/bucket.txt", "elsewhere.py", ".git/hidden.py"):
+        (ctx.cwd / name).write_text(sample, encoding="utf-8")
+    tool = SearchCodeTool()
+    result = await tool.run(ctx, pattern, path="src", include="*.py")
+    assert result.content.startswith("无匹配") and "近似写法" in result.content
+    assert "bucket.py:3 (self._store.rows)" in result.content
+    assert "bucket.py:5 (self.store._rows)" in result.content
+    for value in (
+        "internal_comment",
+        "bucket.txt",
+        "elsewhere",
+        "hidden",
+        "bucket.py:7",
+    ):
+        assert value not in result.content
+    assert not ctx.read_spans
+    exact = "self.store.rows" if not pattern.startswith("\\b") else "self._store._rows"
+    (ctx.cwd / "src/z.py").write_text(exact, encoding="utf-8")
+    hit = await tool.run(ctx, pattern, path="src", include="*.py")
+    assert "z.py:1" in hit.content and "近似写法" not in hit.content
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"self\.store\.r[ow]+s",
+        r"self\.store\.(rows|items)",
+        r"self\.store\.__rows",
+        r"self\.store\.row",
+        r"self.store.rows",
+        r"_self\.store\.rows",
+        r"self\.STORE\.rows",
+    ],
+)
+async def test_attribute_hint_never_interprets_general_regexes_or_mangles_names(
+    ctx, pattern
+):
+    (ctx.cwd / "src/only.py").write_text("return self._store._rows", encoding="utf-8")
+    result = await SearchCodeTool().run(ctx, pattern, path="src/only.py")
+    assert "近似写法" not in result.content and "only.py" not in result.content

@@ -196,6 +196,23 @@ def _leading_name(pattern: str) -> str | None:
     return match[1]
 
 
+def _attribute_hint(pattern: str) -> re.Pattern[str] | None:
+    """短的属性链只尝试增减一个前导下划线。对象名、大小写和属性顺序必须相同。"""
+    if not 5 <= len(pattern) <= 100:
+        return None
+    chain = pattern.removeprefix(r"\b").removesuffix(r"\b")
+    parts = chain.split(r"\.")
+    if (
+        not 2 <= len(parts) <= 5
+        or parts[0] in _KEYWORDS
+        or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", parts[0])
+        or not all(re.fullmatch(r"_?[A-Za-z][A-Za-z0-9_]*", p) for p in parts[1:])
+    ):
+        return None
+    attributes = "".join(r"\._?" + p.removeprefix("_") for p in parts[1:])
+    return re.compile(r"(?<!\w)" + parts[0] + attributes + r"(?!\w)")
+
+
 def _phrase_hint(pattern: str) -> re.Pattern[str] | None:
     """仅为短的字面多词短语查找不同的命名写法，不解释用户正则。"""
     if not 6 <= len(pattern) <= 72 or not re.fullmatch(
@@ -263,8 +280,8 @@ class SearchCodeTool(Tool):
 
         resolved_root = root.resolve()
         hits: list[tuple[bool, int, str]] = []
-        identifier = _leading_name(pattern)
-        variant = _phrase_hint(pattern)
+        variant = _attribute_hint(pattern) or _phrase_hint(pattern)
+        identifier = None if variant else _leading_name(pattern)
         hints: list[str] = []
         locations = Locations()
         glob = (include or "").replace("\\", "/")
