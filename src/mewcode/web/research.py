@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from mewcode.evolution.preferences import private
 
+from .events import dated_excerpt, event_terms
 from .passages import (
     article_targets,
     clean,
@@ -354,8 +355,19 @@ def _query_guide(report: Report) -> str:
     return " 按词面匹配列出候选，仍需核实内容。" + "，".join(groups) + "。"
 
 
+def _event(query: Query, text: str):
+    if (
+        query.topic == "general"
+        and query.domains
+        and query.depth == "deep"
+        and not query.freshness
+    ):
+        return event_terms(text)
+    return None
+
+
 def site_lookups(query: Query, jobs, batches, exclude, remaining: int):
-    """仅补查用户限定且通用搜索首轮漏掉的站点，每个子问题先分配一次机会。"""
+    """补查限定站点缺失的结果或事件日期，每个子问题先分配一次机会。"""
     if query.depth != "deep" or not query.domains or remaining <= 0:
         return []
     candidates = []
@@ -370,10 +382,14 @@ def site_lookups(query: Query, jobs, batches, exclude, remaining: int):
             or re.search(r"(?:^|\s)-?site:", text, re.IGNORECASE)
         ):
             continue
+        event = _event(query, text)
         hosts = {
             link[1]
             for hit in batch.hits
-            if (link := canonical(hit.url)) and link[0] not in exclude and hit.excerpt
+            if (link := canonical(hit.url))
+            and link[0] not in exclude
+            and hit.excerpt
+            and (not event or dated_excerpt(event, hit.title, hit.excerpt))
         }
         missing = [
             host
@@ -572,11 +588,19 @@ class Research:
             else set()
             for q, entity, tokens in zip(query.queries, entities, keywords)
         ]
+        event_matches: dict[str, set[int]] = {}
         for (engine, i), (batch, warning, _) in zip(jobs, batches):
             if warning:
                 report.warnings.append(warning)
             seen = set()
-            for rank, hit in enumerate(batch.hits, 1):
+            hits = batch.hits
+            event = _event(query, query.queries[i]) if engine == "searxng" else None
+            if event:
+                # 同一页面补查到事件时间时，在网址去重前优先采用带事实的摘录。
+                hits = sorted(
+                    hits, key=lambda h: not dated_excerpt(event, h.title, h.excerpt)
+                )
+            for rank, hit in enumerate(hits, 1):
                 target = canonical(hit.url)
                 if not target:
                     continue
@@ -704,7 +728,11 @@ class Research:
                     record.engines.append(engine)
                 if i + 1 not in record.matched:
                     record.matched.append(i + 1)
-                if excerpt not in record.excerpt and record.excerpt not in excerpt:
+                if event and dated_excerpt(event, title, excerpt):
+                    event_matches.setdefault(url, set()).add(i + 1)
+                    if excerpt not in record.excerpt:
+                        record.excerpt = (excerpt + " … " + record.excerpt)[:750]
+                elif excerpt not in record.excerpt and record.excerpt not in excerpt:
                     record.excerpt = (record.excerpt + " … " + excerpt)[:750]
                 elif len(excerpt) > len(record.excerpt):
                     record.excerpt = excerpt
@@ -716,7 +744,7 @@ class Research:
 
         evidence_urls = set(records)
         hosts: dict[str, int] = {}
-        seen_text, covered = set(), set()
+        seen_text, covered, dated = set(), set(), set()
         counts = {i: 0 for i in range(1, len(query.queries) + 1)}
         # 统筹元数据和证据的字节预算，预留覆盖缺口和告警空间。
         room = min(24500, 25000 - len(report.model_dump_json().encode()))
@@ -741,7 +769,9 @@ class Research:
                     and hosts.get(item.host) == 1
                     and re.sub(r"\W", "", item.excerpt.lower())[:300] not in seen_text
                 )
-                return (gain > 0, second, detail, quality)
+                # 先为每个明确的历史事件保留一份带时间的材料，避免首页的多次命中挤掉它。
+                adds_date = bool(event_matches.get(url, set()) - dated)
+                return (adds_date, gain > 0, second, detail, quality)
 
             key = max(records, key=priority)
             item = records.pop(key)
@@ -756,6 +786,7 @@ class Research:
             report.sources.append(item)
             seen_text.add(fingerprint)
             covered.update(item.matched)
+            dated.update(event_matches.get(key, set()))
             for i in item.matched:
                 counts[i] += 1
             hosts[item.host] = hosts.get(item.host, 0) + 1

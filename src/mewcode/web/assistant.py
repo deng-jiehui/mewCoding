@@ -23,7 +23,7 @@ from mewcode.providers.sse import iter_sse
 
 from .followup import contextual_query
 from .grounding import CITE, issue, validate_answer
-from .questions import comparison_query, linked_question, public_question
+from .questions import comparison_query, date_queries, linked_question, public_question
 from .research import (
     Evidence,
     PageLink,
@@ -783,14 +783,16 @@ class Assistant:
                 elif (
                     first_query is not None
                     and scoped
-                    and len(chat.search_options.domains) == 2
+                    and len(chat.search_options.domains) <= 2
                 ):
                     # 只为自建通用索引做服务端拆分，避免新增商业索引的计费查询。
                     scoped_query = query.model_copy(
                         update=chat.search_options.model_dump(exclude_unset=True)
                     )
                     if self.web.sources.names(scoped_query) == ["searxng"]:
-                        query = comparison_query(scoped_query)
+                        query = date_queries(
+                            comparison_query(scoped_query), chat.message
+                        )
                     if search_focus and len(query.queries) == 1:
                         query = contextual_query(query, search_focus)
                 elif search_focus:

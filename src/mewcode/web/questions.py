@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from mewcode.evolution.preferences import private
 
+from .events import EVENT_PHRASES
 from .research import _SENSITIVE, Query
 
 _STYLE = re.compile(
@@ -161,6 +162,56 @@ def comparison_query(query: Query) -> Query:
         return Query.model_validate(
             {**query.model_dump(), "queries": parts + ([subject] if shared else [])}
         )
+    except ValidationError:
+        return query
+
+
+_EVENT_QUESTION = re.compile(
+    r"(?:according to [\w .'-]{2,50},\s*)?"
+    r"(?:(?:in )?(?:what|which) year|when|on (?:what|which) date) did "
+    r"(?:the )?([A-Za-z][a-z0-9 .'-]{1,72}?) ([a-z]+)\?",
+    re.IGNORECASE,
+)
+
+
+def date_queries(query: Query, text: str) -> Query:
+    """只处理用户限定范围内的当前问题，不引用历史、网页或猜测的日期。"""
+    if (
+        query.depth != "deep"
+        or query.freshness
+        or query.topic != "general"
+        or not query.domains
+        or len(text) > 512
+        or _SENSITIVE.search(text)
+        or _RESTRICTED.search(text)
+        or private(text)
+    ):
+        return query
+    current = query.queries
+    variants = []
+    if len(current) == 1 and current[0] == text.strip():
+        match = _EVENT_QUESTION.fullmatch(current[0])
+        if not match or re.search(r"\b(?:and|or|not|never)\b", match[1], re.IGNORECASE):
+            return query
+        event = EVENT_PHRASES.get(match[2].lower())
+        if event:
+            variants = [current[0], f"{match[1]} {event[1]}"]
+    elif len(current) == 3 and len(query.domains) == 2 and current[2] in text:
+        # 共享名词必须是同一句中明确要求核对日期的事件，保留用户并列短语。
+        left, right, combined = current
+        a, b = left.split(), right.split()
+        if len(a) != 2 or len(b) != 2 or a[1] != b[1]:
+            return query
+        for noun, phrase in EVENT_PHRASES.values():
+            if a[1] not in {noun + "s", noun + "es"}:
+                continue
+            if re.search(rf"\b{noun} (?:date|year)s?\b", text, re.IGNORECASE):
+                variants = [f"{a[0]} {phrase}", f"{b[0]} {phrase}", combined]
+                break
+    if not variants:
+        return query
+    try:
+        return Query.model_validate({**query.model_dump(), "queries": variants})
     except ValidationError:
         return query
 

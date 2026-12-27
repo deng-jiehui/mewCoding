@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+from .events import INDEX_DATE as _INDEX_DATE
 from .research import Evidence, disagreements
 
 CITE = re.compile(r"\[S(\d+)\]", re.IGNORECASE)
@@ -139,13 +140,6 @@ def _introduced(text: str) -> set[str]:
         if len(values) == 1:
             versions.update(values)
     return versions
-
-
-_INDEX_DATE = re.compile(
-    r"^\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+"
-    r"\d{1,2},?\s+\d{4}|\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?)\s*[·|]\s*",
-    re.IGNORECASE,
-)
 
 
 def _numbers(value: str) -> set[str]:
