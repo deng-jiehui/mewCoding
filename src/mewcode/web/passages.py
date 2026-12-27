@@ -171,6 +171,16 @@ def article_targets(sources, queries: list[str], passages: dict[str, str]):
             matches = matches[:1]
         for source in matches:
             hints = detail_terms(source.title, [question])
+            if source.title.casefold() == question.casefold():
+                # 精确标题命中可以用同题中更详细的检索词选段。仍按实际命中记录子问题。
+                related = [
+                    q
+                    for q in queries
+                    if q.casefold().startswith(question.casefold() + " ")
+                ]
+                hints.update(detail_terms(source.title, related))
+                if hints:
+                    interests.setdefault(source.url, set()).update(hints)
             if hints - terms(clean(passages.get(source.url, ""), 1600)):
                 choices.setdefault(source.url, set()).add(index)
     remaining = [s for s in sources if s.url in choices]
