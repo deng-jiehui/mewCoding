@@ -24,7 +24,7 @@ from mewcode.errors import ConfigError
 from .accounting import duration
 from .freeze import runtime_digest
 from .gateway import option, validate_model, verify_journal
-from .research_trial import OUTPUT_LIMIT, Bridge
+from .research_trial import OUTPUT_LIMIT, Bridge, model_options
 from .runner import save
 from .suite import encode
 
@@ -316,6 +316,7 @@ async def run(cfg: Config, split, data, out, http, wiki, limit, *, allow_remote=
             credentials=[{"tenant": "public", "user": "test", "token": key}],
             model_url="https://model.example/v1",
             text_model=cfg.model,
+            **model_options(Settings, cfg),
             public_search=True,
         )
         app = create_app(settings, transport=httpx.MockTransport(bridge))

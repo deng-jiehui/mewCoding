@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -114,6 +115,40 @@ class _AnswerTruncated(UpstreamError):
     """强制选择工具时返回了不完整的纯文本，不能拿它构造任何查询。"""
 
 
+class _ReasoningLimit(UpstreamError):
+    """思考结束前已达到长度限制，没有完整答案或可执行工具。"""
+
+
+def local_direct_retry(base_url: str, model: str) -> bool:
+    """只自动选择本机 Qwen3 系列，其他兼容服务由部署者显式指定。"""
+    return urlsplit(base_url).hostname in {"127.0.0.1", "::1", "localhost"} and bool(
+        re.search(r"(?:^|[/:\s])qwen3(?:[.\-_:]|$)", model, re.IGNORECASE)
+    )
+
+
+def _reasoning_draft(message: dict) -> bool:
+    reasoning = message.get("reasoning_content")
+    calls = message.get("tool_calls")
+    return bool(
+        message.get("role") == "assistant"
+        and isinstance(reasoning, str)
+        and reasoning.strip()
+        and message.get("content") in ("", None)
+        and not message.get("refusal")
+        and not message.get("function_call")
+        and (
+            calls is None
+            or isinstance(calls, list)
+            and all(
+                isinstance(call, dict)
+                and isinstance(call.get("function"), dict)
+                and call["function"].get("name") == "web_search"
+                for call in calls
+            )
+        )
+    )
+
+
 def _search_tool(fixed: frozenset[str]) -> dict:
     if not fixed:
         return _TOOL
@@ -214,6 +249,7 @@ class Model:
     vision_model: str
     api_key: str = field(repr=False)
     tool_calling: bool = True
+    direct_retry: bool | None = None
 
     async def _stream(
         self, url: str, body: dict, headers: dict, progress: Callable[[dict], None]
@@ -268,6 +304,7 @@ class Model:
         vision: bool,
         tools: bool,
         require_search: bool = False,
+        direct: bool = False,
         fixed: frozenset[str] = frozenset(),
         progress: Callable[[dict], None] | None = None,
     ) -> dict:
@@ -280,6 +317,8 @@ class Model:
             "max_tokens": 3072,
             "stream": False,
         }
+        if direct:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
             body["tools"] = [_search_tool(fixed)]
             if require_search:
@@ -305,6 +344,12 @@ class Model:
                     response.raise_for_status()
                     data = await read_object(response)
             choice = data["choices"][0]
+            if (
+                not vision
+                and choice.get("finish_reason") == "length"
+                and _reasoning_draft(choice["message"])
+            ):
+                raise _ReasoningLimit("模型用尽输出额度，未生成完整答案")
             if (
                 require_search
                 and not vision
@@ -643,8 +688,10 @@ class Assistant:
                 )
             return report
 
+        direct = False
+
         async def complete(tools=False):
-            nonlocal model_calls
+            nonlocal model_calls, direct
             if progress:
                 progress({"stage": "model"})
             model_calls += 1
@@ -663,14 +710,30 @@ class Assistant:
                         "不要重复第一次查询。此次只发工具调用。"
                     )
                 request = [{"role": "system", "content": lookup_prompt}, *messages[1:]]
-            response = await self.model.complete(
-                request,
-                vision=bool(chat.images),
-                tools=tools,
-                fixed=frozenset(chat.search_options.model_dump(exclude_unset=True)),
-                require_search=required,
-                progress=progress if mode == "off" else None,
-            )
+            try:
+                response = await self.model.complete(
+                    request,
+                    vision=bool(chat.images),
+                    tools=tools,
+                    fixed=frozenset(chat.search_options.model_dump(exclude_unset=True)),
+                    require_search=required,
+                    direct=direct,
+                    progress=progress if mode == "off" else None,
+                )
+            except _ReasoningLimit:
+                enabled = self.model.direct_retry
+                if enabled is None:
+                    enabled = local_direct_retry(
+                        self.model.base_url, self.model.text_model
+                    )
+                if not enabled or direct or not evidence or model_calls >= 4:
+                    raise
+                # 不转发草稿，不复用残缺参数。已有网页可用时只重答一次，仍计入本轮总数。
+                direct = True
+                warnings.append("模型在思考时截断，已关闭工具并用本轮证据直接重答")
+                return await complete()
+            if direct and (response.get("tool_calls") or response.get("function_call")):
+                raise UpstreamError("仅允许根据已有证据重新作答")
             # 当前轮所有工具结果均追加在 messages 中。只记录成功请求实际携带的证据，
             # 不含模型草稿、对话、搜索词、无正文链接或尚未提交的后续检索结果。
             if model_evidence is not None:
@@ -927,7 +990,7 @@ class Assistant:
                 "未找到足够的可核验证据，暂不能确认。可以缩小范围或更换关键词。"
             )
         cited = validate_answer(text, evidence, project=project)
-        if not cited:
+        if not cited and model_calls < 4:
             warnings.append("已请求模型修正引用")
             if progress:
                 progress({"stage": "citation_check"})

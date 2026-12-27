@@ -39,6 +39,15 @@ def fingerprint() -> str:
     return digest.hexdigest()
 
 
+def model_options(settings_type, cfg: Config) -> dict:
+    # 模型经进程内转发，能力识别仍使用实际端点。旧版运行时保持原请求。
+    if "direct_retry" not in settings_type.model_fields:
+        return {}
+    from mewcode.web.assistant import local_direct_retry
+
+    return {"direct_retry": local_direct_retry(cfg.base_url, cfg.model)}
+
+
 class Bridge:
     """只将对话请求转发到指定模型端点，检索索引留在进程内。"""
 
@@ -263,6 +272,7 @@ async def run(cfg, out, http, limit, *, allow_remote=False):
             ],
             model_url="https://model.example/v1",
             text_model=cfg.model,
+            **model_options(Settings, cfg),
             searxng="https://index.example",
         )
         app = create_app(settings, transport=httpx.MockTransport(bridge))

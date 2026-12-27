@@ -359,3 +359,77 @@ async def test_interruption_separates_api_and_model_status_without_content(
         assert last["reasoning_only"] is True
     for word in ("local-secret", "upstream-secret", "not-for-output"):
         assert word not in str(details)
+
+
+async def test_in_process_bridge_preserves_local_model_capabilities(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("fastapi")
+    monkeypatch.setattr(frames, "select", lambda *_: [CASE])
+    cfg = Config("openai", "qwen3.5-4b", "http://127.0.0.1:1234/v1", "local-secret")
+    calls = []
+
+    def model(req):
+        body = json.loads(req.content)
+        calls.append(body)
+        if (
+            len(calls) == 1
+            and "role" in body["messages"][-1]
+            and body["messages"][-1]["role"] == "user"
+        ):
+            msg = {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "first",
+                        "type": "function",
+                        "function": {
+                            "name": "web_search",
+                            "arguments": json.dumps({"queries": ["jewels article"]}),
+                        },
+                    }
+                ],
+            }
+            reason = "tool_calls"
+        elif not body.get("chat_template_kwargs"):
+            msg = {
+                "role": "assistant",
+                "content": None,
+                "reasoning_content": "hidden draft",
+            }
+            reason = "length"
+        else:
+            msg = {"role": "assistant", "content": "Amber [S1] [S2]"}
+            reason = "stop"
+        return httpx.Response(
+            200, json={"choices": [{"message": msg, "finish_reason": reason}]}
+        )
+
+    def public(req):
+        if req.url.path.endswith("api.php"):
+            return httpx.Response(200, json={"query": {"pages": []}})
+        return httpx.Response(
+            200,
+            json={
+                "pages": [
+                    {
+                        "title": name,
+                        "key": name.replace(" ", "_"),
+                        "excerpt": name + " describes jewels made from Amber.",
+                    }
+                    for name in ("First Article", "Second Article")
+                ]
+            },
+        )
+
+    out = tmp_path / "retry"
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(model)) as lm,
+        httpx.AsyncClient(transport=httpx.MockTransport(public)) as wiki,
+    ):
+        scores = await frames.run(cfg, "dev", tmp_path, out, lm, wiki, 4)
+    assert scores == frames.replay(out, tmp_path) and scores["passed"] == 1
+    assert 2 <= scores["requests"] == len(calls) <= 4
+    assert all(call["max_tokens"] == 300 for call in calls)
+    assert calls[-1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "tools" not in calls[-1] and "hidden draft" not in str(calls)
