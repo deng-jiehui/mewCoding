@@ -142,3 +142,13 @@ async def test_routing_hint_does_not_override_an_explicit_budget_or_other_provid
                 [], [SystemBlock(_PLANNER, short_decision=True)], []
             )
             assert "chat_template_kwargs" not in body
+
+
+def test_ambiguous_planner_cases_include_both_outcomes_without_fixed_rule_labels():
+    from mewcode.subagent.coordination import route
+
+    items = routing.SPLITS["ambiguous"]
+    assert len(items) >= 12
+    assert sum(item.parallel for item in items) * 2 == len(items)
+    assert all(route(item.prompt).mode == "assess" for item in items)
+    assert all(not item.no_tools and not item.prefer_solo for item in items)

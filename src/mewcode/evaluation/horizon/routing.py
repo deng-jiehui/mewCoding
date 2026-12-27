@@ -100,6 +100,47 @@ SPLITS = {
             True,
         ),
     ),
+    # 原两组的模糊分支都应分工。此组另测单目标附带汇报或依赖后续动作的情况。
+    "ambiguous": (
+        Scenario(
+            "Trace why the lexer drops comments and include the exact line number in your findings.",
+            False,
+        ),
+        Scenario("排查报表中小数位数错误的根因，并把发现问题的代码位置列出来。", False),
+        Scenario(
+            "Investigate one broken import and document the cause of that failure.",
+            False,
+        ),
+        Scenario("定位音频切分器提前结束的问题，利用定位结果写出最小重现步骤。", False),
+        Scenario(
+            "Trace a corrupted export and use the offending row you identify to reproduce it.",
+            False,
+        ),
+        Scenario(
+            "检查文本转换器的空字符串处理逻辑，并举例说明这段逻辑的返回值。", False
+        ),
+        Scenario(
+            "Review the date formatter for invalid leap days and the palette loader for missing shades.",
+            True,
+        ),
+        Scenario(
+            "定位文档目录页漏掉标题的问题，并检查压缩包写入时重复添加条目的原因。", True
+        ),
+        Scenario(
+            "Trace premature end of playback in the mixer and misplaced glyphs in the font loader.",
+            True,
+        ),
+        Scenario(
+            "排查分页器在负数页码下崩溃的原因，并检查汇率转换器中的舍入误差。", True
+        ),
+        Scenario(
+            "Investigate color shifts in the renderer and missing keystrokes in the input handler.",
+            True,
+        ),
+        Scenario(
+            "检查排序器破坏相等项顺序的原因，并定位清单解析器把空值当零的问题。", True
+        ),
+    ),
 }
 
 
