@@ -15,7 +15,7 @@ from mewcode.tools.definitions import (
     guard_python,
     visible_functions,
 )
-from mewcode.tools.diagnostics import feedback, guard_method_edit
+from mewcode.tools.diagnostics import feedback, guard_imports, guard_method_edit
 from mewcode.tools.registry import truncate
 from mewcode.tools.source_page import page
 from mewcode.tools.spans import ReadSpan, edit_exact, lf, newline
@@ -41,6 +41,7 @@ def _write_text(
         and file.path.suffix.lower() == ".py"
     ):
         guard_python(content, original=before)
+        guard_imports(before, content)
         if line_range:
             guard_method_edit(before, content, *line_range)
     after = content.encode("utf-8")
@@ -126,7 +127,9 @@ class WriteFileTool(Tool):
         try:
             with open_workspace_file(ctx.cwd, path, writable=True, create=True) as file:
                 before = None
-                if ctx.turn is not None and not file.created:
+                if not file.created and (
+                    ctx.turn is not None or ctx.syntax_guard == "verified"
+                ):
                     before = file.stream.read(MAX_SNAPSHOT_BYTES + 1)
                 eol = (
                     newline(before.decode("utf-8", errors="replace"))

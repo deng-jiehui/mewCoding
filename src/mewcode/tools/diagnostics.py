@@ -47,6 +47,44 @@ def _free_names(source: str) -> set[str]:
     return used - defined
 
 
+def guard_imports(original: bytes, source: str) -> None:
+    """小型可信任务中，检查整文件、原文和行号替换是否丢失仍被引用的导入。"""
+    if max(len(original), len(source)) > _MAX_CHARS or b"import" not in original:
+        return
+    try:
+        before = original.decode("utf-8")
+        if _DYNAMIC.search(before) or _DYNAMIC.search(source):
+            return
+        if sum(c in "+-*/~^@&|%<>()[]{}:" for c in before + source) > 8192:
+            return
+        missing = _free_names(source)
+        if not missing:
+            return
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            imported = {
+                alias.asname or alias.name.split(".", 1)[0]
+                for node in ast.parse(before).body
+                if isinstance(node, (ast.Import, ast.ImportFrom))
+                if getattr(node, "module", None) != "__future__"
+                for alias in node.names
+            }
+    except (
+        SyntaxError,
+        ValueError,
+        RecursionError,
+        OverflowError,
+        MemoryError,
+        SystemError,
+    ):
+        return
+    if missing & imported:
+        raise ValueError(
+            "文件预检未写入。替换移除了仍在使用的导入，部分名称将无法解析。"
+            "原文件未变。保留所需的 import，或同时改掉对应引用。"
+        )
+
+
 def _simple_classes(tree: ast.Module) -> dict[str, ast.ClassDef]:
     """只在无继承和动态属性钩子的普通类上判断明显的接口丢失。"""
     classes = {}
