@@ -155,10 +155,27 @@ def with_note(message: Message, text: str) -> Message:
 
 
 @dataclass
+class _ReadCycle:
+    """仅保存本轮最近大页的指纹。重新出现的正文仍须由工具实际读取。"""
+
+    pages: list[bytes] = field(default_factory=list)
+    revisited: set[bytes] = field(default_factory=set)
+
+    def update(self, pages: list[bytes]) -> None:
+        if not pages or any(page not in self.pages for page in pages):
+            self.revisited.clear()
+        else:
+            self.revisited.update(pages)
+        self.pages = [*self.pages, *pages][-24:]
+        self.revisited.intersection_update(self.pages)
+
+
+@dataclass
 class TurnProgress:
     notes: list[tuple[Message, str]] = field(default_factory=list)
     recent: list[set[tuple[str, bytes]]] = field(default_factory=list)
     repeated: set[str] = field(default_factory=set)
+    _cycle: _ReadCycle = field(default_factory=_ReadCycle, repr=False)
     read_rounds: int = 0
     failed: set[str] = field(default_factory=set)
     command_failed: bool = False
@@ -260,7 +277,7 @@ class TurnProgress:
                 self._preloaded.clear()
         return view
 
-    def observe(self, calls, results):
+    def observe(self, calls, results, *, track_pages: bool = False):
         self.offer_baseline = False
         self.repeated.clear()
         self.failed = {
@@ -269,6 +286,18 @@ class TurnProgress:
             if c.id in results
             and (results[c.id].is_error or results[c.id].exit_code not in (None, 0))
         }
+        # 更新计划不改变源文件。写入、运行命令、读取失败或缺少回执后重新计数。
+        track_pages = (
+            track_pages
+            and not self.failed
+            and all(
+                c.id in results and c.name in _READS | {"update_plan"} for c in calls
+            )
+        )
+        if not track_pages:
+            self._cycle = _ReadCycle()
+        elif any(c.name != "read_file" for c in calls):
+            self._cycle.revisited.clear()
         if self.failed or any(c.name not in _READS for c in calls):
             self.only_read = False
         for call in calls:
@@ -338,6 +367,7 @@ class TurnProgress:
             return
         # 同一文件同一起点的相同回执，单纯调大页长没有增加信息。写入后重新计数。
         batch = set()
+        pages = []
         for call in calls:
             if output := results.get(call.id):
                 args = call.input
@@ -350,7 +380,16 @@ class TurnProgress:
                 data = json.dumps(
                     [args, output.is_error, output.content], sort_keys=True
                 )
-                batch.add((call.name, hashlib.sha256(data.encode()).digest()))
+                digest = hashlib.sha256(data.encode()).digest()
+                batch.add((call.name, digest))
+                if (
+                    track_pages
+                    and call.name == "read_file"
+                    and len(output.content) >= 1200
+                ):
+                    pages.append(digest)
+        if track_pages and all(c.name == "read_file" for c in calls):
+            self._cycle.update(pages if len(calls) == len(pages) else [])
         if batch and any(batch <= previous for previous in self.recent):
             self.repeated.update(name for name, _ in batch)
         self.recent = [*self.recent[-2:], batch]
@@ -418,7 +457,14 @@ class TurnProgress:
                     else "优先完成关键改动和验证，留一次回复交付结果，避免长篇复述计划。"
                 )
             )
-        if editing and self.read_rounds >= 2 and (remaining is None or remaining > 1):
+        if can_act and len(self._cycle.revisited) >= 2:
+            lines.append(
+                "已连续重读至少两页相同内容。不要从头轮流通读。"
+                "按行编辑只用该文件最后一次实际可见的读取范围，"
+                "若证据充分，先完成一处可验证的最小修改，再处理其余位置。"
+                "若仍缺依据，请只查具体声明或小段上下文。"
+            )
+        elif editing and self.read_rounds >= 2 and (remaining is None or remaining > 1):
             lines.append(
                 "当前仍在调查。如果用户要求实现且已有充分依据，请直接调用编辑工具完成改动，"
                 "同步更新调用方与返回值，再按要求验证。若仍有缺口，只补查缺少的事实。"

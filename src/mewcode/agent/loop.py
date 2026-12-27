@@ -549,7 +549,9 @@ class AgentLoop:
             if before_reads is not None:
                 progress.bind_reads(self._ctx, before_reads, conv.messages[-1])
             if self._team and self._team.tracks_progress:
-                progress.observe(collector.calls, results)
+                progress.observe(
+                    collector.calls, results, track_pages=syntax_guard == "verified"
+                )
             if interrupted:
                 yield AgentDone("cancelled")
                 return
