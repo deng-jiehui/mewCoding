@@ -23,6 +23,7 @@ from mewcode.providers.sse import iter_sse
 
 from .followup import contextual_query
 from .grounding import CITE, issue, validate_answer
+from .hints import source_hint
 from .questions import comparison_query, date_queries, linked_question, public_question
 from .research import (
     Evidence,
@@ -668,6 +669,7 @@ class Assistant:
             )
             == ["wikipedia"]
         )
+        hint = ""
         plain_deep = (
             not self.model.tool_calling
             and not chat.images
@@ -849,6 +851,9 @@ class Assistant:
                         )
                         if len(chat.search_options.domains) > 1:
                             data += "逐项核对网站，分别引用对应机构的材料。"
+                        elif len(query.queries) == 1:
+                            hint = source_hint(chat.message, report.sources)
+                            data += hint
                     messages.append({"role": "user", "content": data})
                 continue
             if raw:
@@ -886,7 +891,7 @@ class Assistant:
                         + "、".join(f"[{s.id}]" for s in evidence)
                         + "。不要输出网址或单列来源。若相关资料未给出所问信息，"
                         "明确说无法确认，附上已查的相关资料编号，不要猜测。"
-                        + (_TEXT_ANSWER if plain_deep else "")
+                        + (_TEXT_ANSWER + hint if plain_deep else "")
                     ),
                 }
             )
