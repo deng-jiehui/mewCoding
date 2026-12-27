@@ -345,6 +345,13 @@ class SearchCodeTool(Tool):
             locations.collect(p, source, positions)
         if not hits:
             message = f"无匹配（pattern={pattern!r}）"
+            if re.fullmatch(
+                r"""[rR](?:'[^'\r\n]+'|"[^"\r\n]+")[ \t]*,?""", pattern.strip()
+            ):
+                message += (
+                    "\n若要搜索正则本身，请直接传 pattern，"
+                    "移除 Python 字符串的 r 前缀、外层引号及末尾逗号。"
+                )
             if hints:
                 label = "近似写法" if variant else "同名声明"
                 message += (

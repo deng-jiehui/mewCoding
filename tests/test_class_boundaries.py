@@ -173,3 +173,64 @@ def test_editing_the_original_declaration_in_place_is_allowed():
     guard_method_edit(
         DUPLICATE.encode(), DUPLICATE.replace("return 3", "return 4"), 2, 3
     )
+
+
+SIBLINGS = (
+    "class Source(Parent):\n"
+    "    def helper(self):\n"
+    "        return 1\n"
+    "    def update(self):\n"
+    "        self.count = 3\n"
+    "        return self.count\n"
+    "    def other(self):\n"
+    "        return self.helper()\n"
+)
+HEADER = "    def update(self):\n        self.count = 4\n"
+
+
+def _edit_siblings(before, replacement=HEADER, last=5):
+    lines = before.splitlines(keepends=True)
+    after = "".join(lines[:1]) + replacement + "".join(lines[last:])
+    guard_method_edit(before.encode(), after, 2, last)
+
+
+@pytest.mark.parametrize("trailer", ["", "# " + "a" * 200 + "\n"])
+def test_partial_replacement_must_keep_siblings_with_unedited_callers(trailer):
+    before = SIBLINGS + trailer * 640
+    with pytest.raises(ValueError, match="兄弟方法") as caught:
+        _edit_siblings(before)
+    message = str(caught.value)
+    assert not any(word in message for word in ("Source", "helper", "other"))
+
+
+@pytest.mark.parametrize(
+    ("before", "replacement", "last"),
+    [
+        (SIBLINGS, "    helper = Parent.helper\n" + HEADER, 5),
+        (SIBLINGS, HEADER + "        self.helper = factory()\n", 5),
+        (SIBLINGS, HEADER + "        return self.count\n", 6),
+        (SIBLINGS, "    def new(self):\n        self.count = 8\n", 5),
+        (SIBLINGS, "    def helper(self):\n        return 9\n" + HEADER, 5),
+        (SIBLINGS.replace("    def other", "class Next:\n    def other"), HEADER, 5),
+        (SIBLINGS.replace("self.helper()", "obj.self.helper()"), HEADER, 5),
+        (SIBLINGS.replace("self.helper()", "self.helper"), HEADER, 5),
+        (SIBLINGS.replace("self.helper()", "1  # self.helper()"), HEADER, 5),
+        (SIBLINGS.replace("self.helper()", '"""a\nself.helper()\n"""'), HEADER, 5),
+    ],
+)
+def test_uncertain_or_deliberate_sibling_edits_are_allowed(before, replacement, last):
+    _edit_siblings(before, replacement, last)
+
+
+def test_same_name_in_another_class_does_not_replace_removed_sibling():
+    before = SIBLINGS + "class Elsewhere:\n    def helper(self):\n        return 2\n"
+    with pytest.raises(ValueError, match="兄弟方法"):
+        _edit_siblings(before)
+
+
+def test_unedited_caller_before_the_replacement_is_also_checked():
+    lines = SIBLINGS.splitlines(keepends=True)
+    before = "".join(lines[:1] + lines[6:] + lines[1:6])
+    after = "".join(lines[:1] + lines[6:]) + HEADER + lines[5]
+    with pytest.raises(ValueError, match="兄弟方法"):
+        guard_method_edit(before.encode(), after, 4, 7)

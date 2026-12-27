@@ -14,6 +14,7 @@ _MAX_SOURCE = 768 * 1024
 @dataclass
 class _Outline:
     classes: dict[int, str] = field(default_factory=dict)
+    stops: dict[int, int] = field(default_factory=dict)
     methods: dict[int, int] = field(default_factory=dict)
     plain: dict[int, str] = field(default_factory=dict)
     tails: dict[int, int] = field(default_factory=dict)
@@ -32,6 +33,8 @@ def _outline(text: str) -> _Outline:
             depth += 1
         elif kind == tokenize.DEDENT:
             depth -= 1
+            if not depth and owner:
+                result.stops[owner] = token.start[0]
         elif kind == tokenize.ERRORTOKEN:
             raise ValueError("无法识别词法边界")
         elif kind == tokenize.NEWLINE:
@@ -103,6 +106,75 @@ def _guard_duplicate(old: _Outline, new: _Outline, first: int, last: int, end: i
             )
 
 
+def _lost_sibling(
+    old: _Outline, new: _Outline, first: int, last: int, end: int, source: str
+) -> bool:
+    # 替换一直跨进目标方法中途，保留它的末尾，却把前面的完整方法抹掉了。
+    target = next(
+        (line for line in old.plain if first <= line <= last < old.tails.get(line, 0)),
+        None,
+    )
+    if target is None:
+        return False
+    owner = old.methods[target]
+    gone = {
+        name
+        for line, name in old.plain.items()
+        if old.methods[line] == owner
+        and first <= line <= old.tails.get(line, 0) <= last
+    }
+    if (
+        not gone
+        or owner >= first
+        or not any(
+            name == old.plain[target]
+            and new.methods[line] == owner
+            and first <= line <= end < new.tails.get(line, 0)
+            for line, name in new.plain.items()
+        )
+    ):
+        return False
+
+    # 仅对疑似跨界的替换再核对一次词法单元，跳过注释、字面量及不明确的绑定。
+    callers = {
+        line: tail
+        for line, tail in new.tails.items()
+        if new.methods[line] == owner
+        and line in new.plain
+        and (tail < first or line > end)
+    }
+    stop = new.stops.get(owner)
+    if not callers or not stop:
+        return False
+    called = set()
+    recent = []
+    until = 0
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type in {tokenize.NL, tokenize.COMMENT}:
+            continue
+        line = token.start[0]
+        if line < owner:
+            continue
+        if line >= stop:
+            break
+        until = callers.get(line, until)
+        word = token.string
+        if word in gone and recent[-1:] != ["."]:
+            gone.discard(word)
+        if recent and recent[-1] in gone:
+            if word in {"=", ":"}:
+                gone.discard(recent[-1])
+            elif (
+                word == "("
+                and line <= until
+                and recent[-3:-1] == ["self", "."]
+                and recent[-4:-3] != ["."]
+            ):
+                called.add(recent[-1])
+        recent = [*recent[-3:], word]
+    return bool(gone & called)
+
+
 def guard_classes(original: bytes, source: str, first: int, last: int) -> None:
     if max(len(source), len(original)) > _MAX_SOURCE:
         return
@@ -135,6 +207,7 @@ def guard_classes(original: bytes, source: str, first: int, last: int) -> None:
             return
         old = _outline(before)
         new = _outline(source)
+        lost = changes_method and _lost_sibling(old, new, first, last, end, source)
     except (
         tokenize.TokenError,
         SyntaxError,
@@ -144,6 +217,12 @@ def guard_classes(original: bytes, source: str, first: int, last: int) -> None:
     ):
         return
 
+    if lost:
+        raise ValueError(
+            "文件预检未写入。替换覆盖了同类其他方法仍在调用的兄弟方法，"
+            "且保留了目标方法的部分末尾。请用 search_code 定位目标声明，"
+            "再用 read_file 核对边界，只改目标方法或同时更新调用方。"
+        )
     if changes_method:
         _guard_duplicate(old, new, first, last, end)
     if not changes_class:

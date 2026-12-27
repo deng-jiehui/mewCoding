@@ -294,3 +294,26 @@ async def test_attribute_hint_never_interprets_general_regexes_or_mangles_names(
     (ctx.cwd / "src/only.py").write_text("return self._store._rows", encoding="utf-8")
     result = await SearchCodeTool().run(ctx, pattern, path="src/only.py")
     assert "近似写法" not in result.content and "only.py" not in result.content
+
+
+@pytest.mark.parametrize(
+    "pattern", ["r'item|lookup'", r'R"def\s+fetch", ', " r'item' ,", 'r"item"']
+)
+async def test_wrapped_pattern_prompts_without_rewriting_the_query(ctx, pattern):
+    (ctx.cwd / "src/query.py").write_text("def fetch(item): pass", encoding="utf-8")
+    result = await SearchCodeTool().run(ctx, pattern, path="src")
+    assert not result.is_error and result.content.startswith("无匹配")
+    assert "外层" in result.content and "query.py" not in result.content
+    assert not ctx.read_spans
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["r'item'", "r'item'|r'flag'", "prefixr'flag'", "r'flag", "'flag'", "r'flag' + x"],
+)
+async def test_exact_or_ambiguous_pattern_gets_no_wrapper_advice(ctx, pattern):
+    (ctx.cwd / "src/query.py").write_text("pat = r'item'", encoding="utf-8")
+    result = await SearchCodeTool().run(ctx, pattern, path="src")
+    assert "外层" not in result.content
+    if pattern == "r'item'":
+        assert "query.py:1" in result.content
