@@ -86,3 +86,53 @@ def test_nested_helpers_do_not_change_public_contract(tmp_path):
     assert not feedback(
         tmp_path / "pack.py", edited, original.encode(), edited, verified=True
     )
+
+
+@pytest.mark.parametrize(
+    ("header", "caller", "warning"),
+    [
+        ("def convert(arg, flag=False):", "return convert(x, True, 1)", True),
+        ("async def convert(arg, /, *, flag=False):", "return convert(x, 1)", True),
+        ("def convert(arg, flag=False):", "return convert(x)", False),
+        ("def convert(arg, *flags):", "return convert(x, True, 1)", False),
+        ("def convert(x):", "return convert(*x)", False),
+        ("def convert(x):", "return other.convert(x, x)", False),
+        ("def convert(x):", "return convert(x, flag=True)", False),
+        ("@adapt\ndef convert(x):", "return convert(x, x)", False),
+        ("def convert(x):", "convert = other\n    return convert(x, x)", False),
+    ],
+)
+def test_new_local_call_with_too_many_positional_args_is_diagnosed(
+    tmp_path, header, caller, warning
+):
+    from mewcode.tools.diagnostics import feedback
+
+    before = header + "\n    return 1\n\ndef main(x, other):\n    return convert(x)\n"
+    after = before.replace("return convert(x)", caller)
+    result = feedback(
+        tmp_path / "code.py", after, before.encode(), caller, verified=True
+    )
+    assert ("位置参数过多" in result) is warning
+    assert "convert" not in result
+    assert "位置参数过多" not in feedback(
+        tmp_path / "code.py", after, before.encode(), caller
+    )
+    assert "位置参数过多" not in feedback(
+        tmp_path / "code.py", after, after.encode(), caller, verified=True
+    )
+
+
+def test_signature_shortened_while_a_caller_keeps_the_old_arguments(tmp_path):
+    from mewcode.tools.diagnostics import feedback
+
+    before = "def consume(a,b):\n    return a\n\ndef run():\n    return consume(1, 2)\n"
+    after = before.replace("consume(a,b)", "consume(a)")
+    hint = feedback(
+        tmp_path / "code.py", after, before.encode(), "def consume(a):", verified=True
+    )
+    assert "位置参数过多" in hint
+
+    extra = "def other(consume):\n    return consume(1, 2)\n"
+    assert "位置参数过多" not in feedback(
+        tmp_path / "code.py", after + extra, before.encode(), extra, verified=True
+    )

@@ -368,11 +368,43 @@ def _optional_hint(text: str, before: bytes | None, inserted: str) -> str:
     )
 
 
-def _returned_keys(source: str) -> dict[str, list[set[str]]]:
+def _excess_arguments(tree: ast.Module) -> set[str]:
+    """仅判断当前模块内没有重绑定、装饰器或可变参数的独立函数。"""
+    defs = {
+        n.name: n
+        for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not n.decorator_list
+        and n.args.vararg is None
+    }
+    ambiguous = set()
+    calls = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            ambiguous.add(node.id)
+        elif isinstance(node, ast.arg):
+            ambiguous.add(node.arg)
+        elif isinstance(node, ast.alias):
+            ambiguous.add(node.asname or node.name.split(".", 1)[0])
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node is not defs.get(node.name):
+                ambiguous.add(node.name)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fn = defs.get(node.func.id)
+            if (
+                fn
+                and len(node.args) > len(fn.args.posonlyargs) + len(fn.args.args)
+                and not any(isinstance(arg, ast.Starred) for arg in node.args)
+            ):
+                calls.add(fn.name)
+    return calls - ambiguous
+
+
+def _returned_keys(tree: ast.Module) -> dict[str, list[set[str]]]:
     """只看模块中具名函数直接返回的字符串键字典，不把内层函数当作外层结果。"""
     shapes = {}
     ambiguous = set()
-    for fn in ast.parse(source).body:
+    for fn in tree.body:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if fn.name in shapes:
@@ -398,18 +430,28 @@ def _returned_keys(source: str) -> dict[str, list[set[str]]]:
     }
 
 
-def _return_hint(text: str, before: bytes | None, inserted: str) -> str:
-    if (
-        not before
-        or len(before) > _MAX_CHARS
-        or "return" not in inserted
-        or "{" not in inserted
-    ):
+def _contract_hint(text: str, before: bytes | None, inserted: str) -> str:
+    shapes = "return" in inserted and "{" in inserted
+    if not before or len(before) > _MAX_CHARS or not (shapes or "(" in inserted):
+        return ""
+    old = before.decode("utf-8")
+    if _DYNAMIC.search(text) or _DYNAMIC.search(old):
         return ""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        original = _returned_keys(before.decode("utf-8"))
-        for name, rows in _returned_keys(text).items():
+        original_tree, current_tree = ast.parse(old), ast.parse(text)
+        excess = _excess_arguments(current_tree)
+        if excess and (excess - _excess_arguments(original_tree)) & set(
+            re.findall(r"\w+", inserted)
+        ):
+            return (
+                "\n静态检查提示：当前文件中有调用传入的位置参数过多。"
+                "请核对函数定义和所有调用处，新增参数时保留原调用方式。"
+            )
+        if not shapes:
+            return ""
+        original = _returned_keys(original_tree)
+        for name, rows in _returned_keys(current_tree).items():
             previous = original.get(name, [])
             if len(rows) != len(previous) or not previous[0]:
                 continue
@@ -450,7 +492,7 @@ def feedback(
                 + "）。核对参数、导入及调用方，其他函数的局部变量不会自动传入。"
             )
         hint = _optional_hint(text, before, inserted)
-        return hint or (_return_hint(text, before, inserted) if verified else "")
+        return hint or (_contract_hint(text, before, inserted) if verified else "")
     except (
         SyntaxError,
         ValueError,
