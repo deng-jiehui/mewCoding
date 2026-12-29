@@ -51,7 +51,9 @@ def schema(files, bind):
     }}
 
 
-def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False):
+def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False, current=False, recovery=None):
+    if (current and recovery) or ((current or recovery) and (not previous or allow_pair)):
+        raise ValueError("Observation and recovery require separate serial histories")
     tools = [schema(files, bind)]
     workspace = "\n".join(f"{p}\n```python\n{files[p]}```" for p in sorted(files))
     instructions = "已读取工作区全部文件。最多两轮，每轮只调用一次 edit_file，完成后只回复 DONE。"
@@ -60,14 +62,21 @@ def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False):
             "已读取工作区全部文件。最多两轮，每轮调用一次 edit_file，完成后只回复 DONE。"
             "若要修改两个不同文件，首轮也可以连续给出两次独立的 edit_file 调用，成功后结束。"
         )
+    label = "工作区当前内容如下。" if current else "工作区初始内容如下。"
+    if recovery:
+        instructions = "已读取工作区全部文件。最多三轮，每轮只调用一次 edit_file，完成后只回复 DONE。"
     messages = [
         {"role": "system", "content": instructions},
-        {"role": "user", "content": issue + "\n工作区初始内容如下。\n" + workspace},
+        {"role": "user", "content": issue + "\n" + label + "\n" + workspace},
     ]
     if previous:
         response, feedback = previous
         messages += [{"role": "assistant", "content": response},
                      {"role": "user", "content": "工具反馈：" + feedback}]
+    if recovery:
+        response, feedback = recovery
+        messages += [{"role": "assistant", "content": response},
+                     {"role": "user", "content": "工具反馈：" + feedback + "这是额外的最后一轮。"}]
     return tok.apply_chat_template(messages, tools=tools, tokenize=False,
                                    add_generation_prompt=True, enable_thinking=False)
 
@@ -124,6 +133,12 @@ def first_step(files, text, *, allow_pair):
         if status != "applied":
             return status, files
     return "applied_pair", staged
+
+
+def recovery_eligible(turns):
+    """One additional generation only after a rejected first call, never after DONE."""
+    return (len(turns) == 2 and turns[0]["status"] in ("invalid_call", "wrong_path", "rejected_edit")
+            and turns[1]["status"] not in ("done", "applied_pair"))
 
 
 FEEDBACK = {

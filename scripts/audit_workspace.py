@@ -7,7 +7,7 @@ from collections import Counter
 from math import comb
 from pathlib import Path
 
-from mewcode.training.workspace import MAX_ENUM_PATHS, first_step, load_cases, passes, recoveries, step
+from mewcode.training.workspace import MAX_ENUM_PATHS, first_step, load_cases, passes, recoveries, recovery_eligible, step
 
 
 def check_splits(train, dev):
@@ -26,14 +26,44 @@ def audit(train, report, digest):
                 operators=operators, eligible=len(items) >= 4 and len(operators) >= 2)
 
 
+def verify_shared_turns(baseline, branch):
+    """Check the exact saved H0 prefix and the scope of the intervention."""
+    variant = branch["arm"][-2:]
+    if (variant not in ("HF", "HR") or baseline["arm"] != branch["arm"][:-2] + "H0"
+            or baseline["sha256"] != branch["sha256"]):
+        raise ValueError("Expected matching observation arms")
+    for original, result in zip(baseline["rows"], branch["rows"], strict=True):
+        before, after = original["turns"], result["turns"]
+        if original["id"] != result["id"] or not before:
+            raise ValueError("Unexpected task order")
+        if variant == "HF" and before[0]["status"] == "applied":
+            valid = len(before) == len(after) == 2 and before[0] == after[0]
+        elif variant == "HR" and recovery_eligible(before):
+            valid = len(after) == 3 and before == after[:2]
+        else:
+            valid = before == after
+        if not valid:
+            raise ValueError("Unexpected change to shared turns")
+
+
 def summarize(dev, report, digest):
     if report["split"] != "dev" or report["sha256"] != digest:
         raise ValueError("Mismatched development panel")
     totals = Counter()
     groups = Counter()
     for case, row in zip(dev, report["rows"], strict=True):
-        if row["id"] != case["id"] or len(row["turns"]) not in (1, 2):
+        turns = row["turns"]
+        if row["id"] != case["id"] or not 1 <= len(turns) <= 3:
             raise ValueError("Invalid trajectory")
+        extra = report["arm"].endswith("HR") and recovery_eligible(turns[:2])
+        if (len(turns) == 3) != extra:
+            raise ValueError("Unexpected recovery budget")
+        if extra:
+            totals["extra_turns"] += 1
+            totals["extra_inputs"] += turns[2]["inputs"]
+            totals["extra_outputs"] += turns[2]["outputs"]
+        if report["arm"].endswith("HF") and turns[0]["status"] == "applied":
+            totals["refreshed"] += 1
         files = case["files"]
         fallback = report["arm"].endswith("H1") and len(files) > MAX_ENUM_PATHS
         if fallback != row["fallback"]:
@@ -123,6 +153,12 @@ def main():
             if report["arm"] != path.stem:
                 raise ValueError("Unexpected arm label")
             reports[path.stem] = report
+        for arm, report in reports.items():
+            if arm.endswith(("HF", "HR")):
+                key = arm[:-2] + "H0"
+                if key not in reports:
+                    raise ValueError("Missing serial baseline")
+                verify_shared_turns(reports[key], report)
         if args.compare:
             if any(key not in reports for key in args.compare):
                 parser.error("Missing comparison arm")

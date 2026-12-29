@@ -191,3 +191,126 @@ def test_replay_uses_only_the_rejected_first_response():
     ]
     with pytest.raises(ValueError, match="serial"):
         replay_pairs(dev, dict(report, arm="M0HB"), "d")
+
+
+def test_serial_budget_and_recovery_without_final_done(monkeypatch):
+    from scripts.audit_workspace import summarize
+    from scripts.eval_workspace import observation_branch
+
+    case = dict(CASE, split="dev", checks=dict.fromkeys(FILES, CHECKS["a/c.py"]))
+    a, b = call("a/c.py"), call("b/c.py")
+    outputs = iter([a, b, a + "\n" + b, a, b])
+    prompts = []
+
+    def fake(model, tok, texts):
+        for text in texts:
+            prompts.append(json.loads(text)[0])
+            yield dict(text=next(outputs), truncated=False, inputs=40, outputs=15)
+
+    monkeypatch.setattr("scripts.eval_workspace.generate", fake)
+    successful = rollout(None, Tokenizer(), [case], False)
+    assert successful[0]["passed"]
+    assert [t["status"] for t in successful[0]["turns"]] == ["applied", "applied"]
+    rejected = rollout(None, Tokenizer(), [case], False)
+    assert not rejected[0]["passed"]
+    assert [t["status"] for t in rejected[0]["turns"]] == ["invalid_call", "applied"]
+    for path in FILES:
+        assert not passes(step(FILES, call(path))[1], case["checks"])
+    assert observation_branch(None, Tokenizer(), [case], rejected, "HF") == rejected
+    assert observation_branch(None, Tokenizer(), [case], successful, "HR") == successful
+    recovered = observation_branch(None, Tokenizer(), [case], rejected, "HR")
+    assert len(prompts) == 5 and len(prompts[-1]) == 6
+    assert "初始" in prompts[-1][1]["content"] and "x + 4" not in prompts[-1][1]["content"]
+    assert prompts[-1][2]["content"] == a + "\n" + b and prompts[-1][4]["content"] == a
+    assert len(rejected[0]["turns"]) == 2 and recovered[0]["passed"]
+    report = dict(arm="M0HR", split="dev", sha256="s", rows=recovered)
+    counts = summarize([case], report, "s")["counts"]
+    assert counts["extra_turns"] == 1 and counts["extra_outputs"] == 15
+    with pytest.raises(ValueError, match="budget"):
+        summarize([case], dict(report, arm="M0H0"), "s")
+
+
+def test_refresh_exposes_updated_file_for_dependent_edit(monkeypatch):
+    from scripts.eval_workspace import observation_branch
+
+    case = dict(CASE, split="dev")
+    first = call("a/c.py", "x + 3")
+    dependent = call("a/c.py").replace("x + 2", "x + 3")
+    assert step(FILES, dependent)[0] == "rejected_edit"
+    observations = []
+
+    def fake(model, tok, texts):
+        for text in texts:
+            messages = json.loads(text)[0]
+            workspace = messages[1]["content"]
+            observations.append(workspace)
+            if len(messages) == 2:
+                response = first
+            elif "x + 3" in workspace:
+                response = dependent
+            else:
+                response = call("a/c.py")
+            yield dict(text=response, truncated=False, inputs=50, outputs=20)
+
+    monkeypatch.setattr("scripts.eval_workspace.generate", fake)
+    base = rollout(None, Tokenizer(), [case], False)
+    refreshed = observation_branch(None, Tokenizer(), [case], base, "HF")
+    assert not base[0]["passed"] and refreshed[0]["passed"]
+    assert base[0]["turns"][0] == refreshed[0]["turns"][0]
+    assert len(base[0]["turns"]) == len(refreshed[0]["turns"]) == 2
+    assert observations[0] == observations[1]
+    assert observations[2].count("x + 3") == observations[2].count("x + 2") == 1
+    assert "当前内容" in observations[2] and "x + 4" not in observations[2]
+    assert observation_branch(None, Tokenizer(), [case], base, "HR") == base
+
+
+def test_recovery_never_overrides_done():
+    from mewcode.training.workspace import recovery_eligible
+
+    assert not recovery_eligible([dict(status="invalid_call"), dict(status="done")])
+    assert not recovery_eligible([dict(status="applied"), dict(status="rejected_edit")])
+
+
+def test_shared_prefix_cannot_be_resampled_or_extend_unaffected_tasks():
+    from scripts.audit_workspace import verify_shared_turns
+
+    def report(arm, *turns):
+        return dict(arm=arm, sha256="same", rows=[dict(id="one", turns=list(turns))])
+
+    applied = dict(status="applied", text="a")
+    done = dict(status="done", text="DONE")
+    rejected = dict(status="invalid_call", text="invalid")
+    base = report("M0H0", applied, done)
+    verify_shared_turns(base, report("M0HF", applied, applied))
+    with pytest.raises(ValueError, match="shared turns"):
+        verify_shared_turns(base, report("M0HF", dict(applied, text="other"), done))
+    with pytest.raises(ValueError, match="shared turns"):
+        verify_shared_turns(base, report("M0HR", applied, done, applied))
+    failed = report("M0H0", rejected, applied)
+    verify_shared_turns(failed, report("M0HR", rejected, applied, applied))
+    with pytest.raises(ValueError, match="shared turns"):
+        verify_shared_turns(failed, report("M0HR", rejected, done, applied))
+    with pytest.raises(ValueError, match="shared turns"):
+        verify_shared_turns(failed, report("M0HF", rejected, done))
+
+
+def test_reused_baseline_checks_digest_split_and_replays_status(tmp_path):
+    from scripts.eval_workspace import saved_serial
+
+    dev = [dict(CASE, split="dev")]
+    first = dict(status="applied", text=call("a/c.py"), outputs=42)
+    done = dict(status="done", text="DONE", outputs=2)
+    rows = [dict(id=CASE["id"], turns=[first, done], fallback=False, passed=True)]
+    report = dict(arm="M0H0", sha256="digest", split="dev", rows=rows)
+    path = tmp_path / "M0H0.json"
+    path.write_text(json.dumps(report))
+    assert saved_serial(tmp_path, "M0H0", "digest", dev) == rows
+    for other in (dict(report, arm="M1H0"), dict(report, split="train"),
+                  dict(report, sha256="wrong")):
+        path.write_text(json.dumps(other))
+        with pytest.raises(ValueError, match="matching serial"):
+            saved_serial(tmp_path, "M0H0", "digest", dev)
+    first["text"] = call("outside.py")
+    path.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="replay"):
+        saved_serial(tmp_path, "M0H0", "digest", dev)

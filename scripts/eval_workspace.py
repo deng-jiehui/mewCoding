@@ -1,12 +1,15 @@
-"""Collect training trajectories or run a matched two-turn workspace panel."""
+"""Collect training trajectories or run controlled workspace development panels."""
 
 import argparse
 import hashlib
 import json
+from copy import deepcopy
 from pathlib import Path
 
 from mewcode.training.grpo import decode_call
-from mewcode.training.workspace import FEEDBACK, MAX_ENUM_PATHS, first_step, load_cases, passes, prompt, step
+from mewcode.training.workspace import (
+    FEEDBACK, MAX_ENUM_PATHS, first_step, load_cases, passes, prompt, recovery_eligible, step,
+)
 
 
 def generate(model, tok, texts, *, sampling=False):
@@ -58,6 +61,65 @@ def rollout(model, tok, cases, bind, *, sampling=False, allow_pair=False):
     return rows
 
 
+def observation_branch(model, tok, cases, baseline, variant):
+    """Share the unchanged greedy prefix, without consulting any test outcomes."""
+    if variant not in ("HF", "HR"):
+        raise ValueError("Expected HF or HR")
+    rows = []
+    active, texts, states = [], [], []
+    for index, (case, original) in enumerate(zip(cases, baseline, strict=True)):
+        if original["id"] != case["id"]:
+            raise ValueError("Mismatched baseline")
+        turns = deepcopy(original["turns"])
+        row = dict(id=case["id"], group=case["group"], turns=turns, fallback=False)
+        rows.append(row)
+        refresh = variant == "HF" and turns[0]["status"] == "applied"
+        recover = variant == "HR" and recovery_eligible(turns)
+        if refresh:
+            del turns[1:]
+        files = case["files"]
+        history = []
+        for action in turns:
+            status, files = step(files, action["text"])
+            if status != action["status"]:
+                raise ValueError("Serial baseline replay mismatch")
+            if status != "done":
+                history.append((action["text"], FEEDBACK[status]))
+        states.append(files)
+        if refresh or recover:
+            active.append(index)
+            texts.append(prompt(tok, case["issue"], files if refresh else case["files"],
+                                False, history[0], current=refresh,
+                                recovery=history[1] if recover else None))
+    for index, action in zip(active, generate(model, tok, texts), strict=True):
+        action["status"], states[index] = step(states[index], action["text"])
+        rows[index]["turns"].append(action)
+    for row, case, files in zip(rows, cases, states, strict=True):
+        row["passed"] = passes(files, case["checks"])
+    return rows
+
+
+def saved_serial(folder, arm, digest, cases):
+    """Load a pinned greedy H0 report for a separate, retrospective dev check."""
+    report = json.loads((folder / f"{arm}.json").read_text("utf-8"))
+    if (not arm.endswith("H0") or report["arm"] != arm or report["split"] != "dev"
+            or report["sha256"] != digest):
+        raise ValueError("Expected matching serial development report")
+    for case, row in zip(cases, report["rows"], strict=True):
+        turns = row["turns"]
+        if (case["split"] != "dev" or case["id"] != row["id"] or row["fallback"]
+                or len(turns) not in (1, 2) or (turns[0]["status"] == "done") != (len(turns) == 1)):
+            raise ValueError("Invalid serial trajectory")
+        state = case["files"]
+        for action in turns:
+            status, state = step(state, action["text"])
+            if status != action["status"] or not 1 <= action["outputs"] <= 160:
+                raise ValueError("Serial replay mismatch")
+        if passes(state, case["checks"]) != row["passed"]:
+            raise ValueError("Serial score mismatch")
+    return report["rows"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("model", "cases", "output"):
@@ -65,10 +127,17 @@ def main():
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--control", type=Path)
     parser.add_argument("--collect", action="store_true", help="Training-only M0H0 samples")
-    parser.add_argument("--batch-pilot", action="store_true", help="Compare serial vs two-file edits on dev")
+    pilot = parser.add_mutually_exclusive_group()
+    pilot.add_argument("--observation-pilot", action="store_true",
+                       help="Compare refreshed files and an extra retry on dev")
+    pilot.add_argument("--batch-pilot", action="store_true", help="Compare serial vs two-file edits on dev")
+    parser.add_argument("--reuse-serial", type=Path,
+                        help="Prior dev H0 reports from the same model, adapter, tokenizer and settings")
     args = parser.parse_args()
-    if args.collect and args.batch_pilot:
-        parser.error("Two-file pilot is development only")
+    if args.reuse_serial and not args.observation_pilot:
+        parser.error("--reuse-serial requires --observation-pilot")
+    if args.collect and (args.batch_pilot or args.observation_pilot):
+        parser.error("Pilots are development only")
     if args.control and not args.adapter:
         parser.error("--control requires --adapter")
     if args.collect and args.adapter:
@@ -94,9 +163,19 @@ def main():
             model.set_adapter("control")
             model.eval()
         variants = ["H0"] if args.collect else ["H0", "HB" if args.batch_pilot else "H1"]
+        if args.observation_pilot:
+            variants = ["H0", "HF", "HR"]
+        baseline = None
         for variant in variants:
             arm = name + variant
-            rows = rollout(model, tok, cases, variant == "H1", allow_pair=variant == "HB")
+            if variant == "H0" and args.reuse_serial:
+                rows = saved_serial(args.reuse_serial, arm, digest, cases)
+            elif variant in ("HF", "HR"):
+                rows = observation_branch(model, tok, cases, baseline, variant)
+            else:
+                rows = rollout(model, tok, cases, variant == "H1", allow_pair=variant == "HB")
+            if variant == "H0":
+                baseline = rows
             data = dict(arm=arm, split=cases[0]["split"], sha256=digest, rows=rows)
             (args.output / f"{arm}.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
             print(arm, sum(r["passed"] for r in rows), len(rows), flush=True)
