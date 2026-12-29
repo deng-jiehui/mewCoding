@@ -40,6 +40,13 @@ FOCUS_CASES = (
     Case("pydicom__pydicom-1694", "f8cf45b6c121e5a4bf4a43f71aba3bc64af3db9c",
          "pydicom/dataset.py", 2495),
 )
+# Unseen repositories. Locations come from the public term3 expression and stack.
+TRANSFER_CASES = (
+    Case("pvlib__pvlib-python-1154", "0b8f24c265d76320067a5ee908a57d475cd1bb24",
+         "pvlib/irradiance.py", 889),
+    Case("pylint-dev__astroid-1268", "ce5cbce5ba11cdc2f8139ade66feea1e181a7944",
+         "astroid/nodes/as_string.py", 56),
+)
 DEV_SHA = "b90bcbfaca1b5f65155500124a977876c264a4003ab384aca4dfc39a54bef89f"
 CHECK = "先核对目标对象和参数，保留无关分支。选择能唯一定位的最小原文片段，直接调用工具，不输出代码块。"
 
@@ -114,7 +121,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("root", "model", "adapter", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
-    parser.add_argument("--pilot", choices=("original", "focus", "path"), default="original")
+    parser.add_argument("--pilot", choices=("original", "focus", "path", "transfer"), default="original")
+    parser.add_argument("--control", type=Path)
     args = parser.parse_args()
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["USE_HUB_KERNELS"] = "0"
@@ -122,19 +130,24 @@ def main():
     from peft import PeftModel
     from transformers import AutoTokenizer, Qwen3_5ForCausalLM, set_seed
 
-    focus = args.pilot != "original"
+    selection = {"original": CASES, "transfer": TRANSFER_CASES}.get(args.pilot, FOCUS_CASES)
     variants = {"original": ("H0", "H1"), "focus": ("H0", "H2"),
-                "path": ("H0", "H3", "H2", "H2P")}[args.pilot]
-    cases = list(problems(args.root, FOCUS_CASES if focus else CASES))
+                "path": ("H0", "H3", "H2", "H2P"), "transfer": ("H0", "H3")}[args.pilot]
+    cases = list(problems(args.root, selection))
     args.output.mkdir(parents=True, exist_ok=False)
     set_seed(42)
     tok = AutoTokenizer.from_pretrained(args.model, local_files_only=True)
     model = Qwen3_5ForCausalLM.from_pretrained(
         args.model, local_files_only=True, dtype=torch.bfloat16, device_map={"": 0},
     ).eval()
-    for arm in [m + h for m in ("M0", "M1") for h in variants]:
+    models = ["M0", "M1"] + (["MC"] if args.control else [])
+    for arm in [m + h for m in models for h in variants]:
         if arm == "M1H0":
             model = PeftModel.from_pretrained(model, args.adapter, local_files_only=True).eval()
+        if arm == "MCH0":
+            model.load_adapter(args.control, adapter_name="control", local_files_only=True)
+            model.set_adapter("control")
+            model.eval()
         folder = args.output / arm
         folder.mkdir()
         for case, issue, source in cases:

@@ -33,7 +33,11 @@ def verified_calls(tasks: list[EditTask], raw: bytes) -> list[tuple[EditTask, st
 
 
 def encode_call(tokenizer, task, text, max_tokens):
-    prompt = tokenizer.encode(task.prompt(tokenizer), add_special_tokens=False)
+    return encode_completion(tokenizer, task.prompt(tokenizer), text, max_tokens)
+
+
+def encode_completion(tokenizer, prompt_text, text, max_tokens):
+    prompt = tokenizer.encode(prompt_text, add_special_tokens=False)
     response = tokenizer.encode(text, add_special_tokens=False)
     if tokenizer.eos_token_id in response or len(response) + 1 > max_tokens:
         raise ValueError("预热样本缺少有效的完整回复")
@@ -45,16 +49,28 @@ def encode_call(tokenizer, task, text, max_tokens):
 
 def warm_start(policy, tokenizer, tasks, samples: Path, output: Path, max_tokens: int):
     """One pass of completion-only SFT on the existing LoRA, before GRPO."""
-    import torch
-
     raw = samples.read_bytes()
     calls = verified_calls(tasks, raw)
     encoded = [encode_call(tokenizer, task, text, max_tokens) for task, text in calls]
+    stats = fit_completions(policy, encoded)
+    for stat, (task, _) in zip(stats, calls, strict=True):
+        stat["path"] = task.path
+    policy.save_pretrained(output / "warm-adapter")
+    summary = dict(samples_sha256=hashlib.sha256(raw).hexdigest(), learning_rate=1e-5, updates=stats)
+    (output / "warm.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary
+
+
+def fit_completions(policy, encoded, *, optimizer=None):
+    """One optimizer step per encoded completion on a trainable LoRA."""
+    import torch
+
     params = [p for p in policy.parameters() if p.requires_grad]
-    optimizer = torch.optim.AdamW(params, lr=1e-5, weight_decay=0.0)
+    if optimizer is None:
+        optimizer = torch.optim.AdamW(params, lr=1e-5, weight_decay=0.0)
     policy.train()
     stats = []
-    for (task, _), (tokens, labels) in zip(calls, encoded, strict=True):
+    for tokens, labels in encoded:
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             loss = policy(
@@ -67,12 +83,9 @@ def warm_start(policy, tokenizer, tasks, samples: Path, output: Path, max_tokens
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
         optimizer.step()
-        stats.append(dict(path=task.path, loss=loss.item(), grad_norm=norm.item(),
+        stats.append(dict(loss=loss.item(), grad_norm=norm.item(),
                           total_tokens=len(tokens), supervised_tokens=sum(x != -100 for x in labels)))
     optimizer.zero_grad(set_to_none=True)
     if not any(s["grad_norm"] > 0 for s in stats):
         raise RuntimeError("No warm-start gradient")
-    policy.save_pretrained(output / "warm-adapter")
-    summary = dict(samples_sha256=hashlib.sha256(raw).hexdigest(), learning_rate=1e-5, updates=stats)
-    (output / "warm.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    return summary
+    return stats

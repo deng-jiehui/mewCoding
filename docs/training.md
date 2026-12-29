@@ -41,3 +41,5 @@ CUDA_VISIBLE_DEVICES=0 python -m mewcode.training.grpo \
 第 4 至 6 轮对照和复现命令见[成功轨迹预热和工具路径实验](edit-warm-start.md)。
 
 多文件开发对照、失败回放和训练门槛见[同名文件与两轮编辑实验](workspace-edits.md)。
+
+第 7 轮采用训练专用功能检查，详见[语义错误重试与等量替换](semantic-retries.md)。
