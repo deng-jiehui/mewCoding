@@ -1,0 +1,37 @@
+# 在单卡上训练 MewCode 文件编辑
+
+这个实验使用 Qwen3.5-4B 的语言模型、BF16 LoRA 和 TRL 的 GRPO。模型看到任务和已读取的文件原文，按 Qwen 的工具格式生成一次 `edit_file`。实验只测试这一步，不会启动 MewCode 的交互会话，也不会修改默认服务模型。
+
+## 准备环境
+
+在仓库根目录操作。推荐 Linux、Python 3.12 和一张支持 BF16 的 CUDA 显卡。训练依赖与日常开发环境分开安装。
+
+```bash
+python3.12 -m venv .mewcode/training/venv
+source .mewcode/training/venv/bin/activate
+python -m pip install -e '.[training]'
+```
+
+请先按下文说明在本地准备训练集和验证集，仓库不包含数据集。首次运行可直接下载 [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B/tree/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a) 的固定版本。若本地已有完整模型目录，在命令中加上 `--model-dir .mewcode/training/Qwen3.5-4B`，可同时设置 `HF_HUB_OFFLINE=1`。
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m mewcode.training.grpo \
+  --output .mewcode/training/runs/first --steps 4 --generations 4
+```
+
+每步采一道题，生成 4 个候选，逐个做前向和反向传播。默认每次最多生成 160 个 token，输入和预留输出合计不超过 2048 个 token。显存不足时可改用 `--generations 2`。每次使用新的输出目录，默认不开启外部训练日志服务。
+
+## 奖励与验证
+
+每个候选必须是以 EOS 结束的单次工具调用。验证器只接受题目指定的文件名，在临时目录中执行 MewCode 的 `read_file` 和 `edit_file`，不运行模型生成的代码。修改后与期望文件逐字节相同得 1 分，其余得 0 分。不同替换范围如果产出相同文件，可以同样得分。语义等价但格式不同的修改可能得 0 分，因此应选择结果唯一的编辑任务。
+
+默认从本地 `examples/training/` 读取题目，也可用 `--data 目录` 指定路径。目录中需提供 `train.jsonl` 和 `eval.jsonl`。每行一个 JSON 对象，包含文件名 `path`、要求 `instruction`、原文 `source` 和期望全文 `expected`，后者仅供验证器使用。文件名只支持小写字母开头、后接小写字母、数字或下划线的单个 .py 文件。请保留末尾换行，避免将同一题的改写版本分到两组。程序检查原文完全重复的情况。
+
+## 查看结果
+
+- `samples.jsonl` 保存每组训练采样的输出、长度和奖励。缺少 EOS 的截断回复按空输出处理。
+- `report.json` 包含训练参数、数据摘要、显存峰值、组内奖励有差异的组数 `mixed_groups` 以及权重是否更新。显存为 PyTorch 分配峰值，驱动和其他进程的占用另计。
+- `adapter/` 保存变化后的 LoRA 权重。若全部分组同分且权重没有改变，程序会提示失败，不导出空适配器。先检查采样格式、截断情况和题目难度。
+- `before` 和 `after` 记录关闭和开启适配器时对同一组验证题的贪心生成结果。验证集只用于对照，样本量很小，不足以推断真实仓库修复能力。
+
+在日常开发环境执行 `python -m pytest -q tests/test_training_edits.py` 可以单独验证工具解析、编辑奖励和数据隔离，无需安装训练依赖。训练器参数见 [TRL GRPO 文档](https://huggingface.co/docs/trl/grpo_trainer)。

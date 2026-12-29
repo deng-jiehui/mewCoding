@@ -16,6 +16,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+training = [
+    "torch==2.16.0",
+    "transformers==5.27.1",
+    "peft==0.22.0",
+    "trl==1.21.0",
+]
 evaluation = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.30,<1",

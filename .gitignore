@@ -15,3 +15,5 @@ build/
 .mewcode/evals/
 .mewcode/evaluation/
 .mewcode/services/
+.mewcode/training/
+examples/training/*.jsonl
