@@ -51,11 +51,17 @@ def schema(files, bind):
     }}
 
 
-def prompt(tok, issue, files, bind, previous=None):
+def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False):
     tools = [schema(files, bind)]
     workspace = "\n".join(f"{p}\n```python\n{files[p]}```" for p in sorted(files))
+    instructions = "已读取工作区全部文件。最多两轮，每轮只调用一次 edit_file，完成后只回复 DONE。"
+    if allow_pair:
+        instructions = (
+            "已读取工作区全部文件。最多两轮，每轮调用一次 edit_file，完成后只回复 DONE。"
+            "若要修改两个不同文件，首轮也可以连续给出两次独立的 edit_file 调用，成功后结束。"
+        )
     messages = [
-        {"role": "system", "content": "已读取工作区全部文件。最多两轮，每轮只调用一次 edit_file，完成后只回复 DONE。"},
+        {"role": "system", "content": instructions},
         {"role": "user", "content": issue + "\n工作区初始内容如下。\n" + workspace},
     ]
     if previous:
@@ -94,6 +100,30 @@ def step(files, text):
     if args["path"] not in files:
         return "wrong_path", files
     return asyncio.run(_apply(files, args))
+
+
+def first_step(files, text, *, allow_pair):
+    """Sandbox only. Stage exactly two independent edits or discard both."""
+    if not allow_pair or text.count("<tool_call>") < 2:
+        return step(files, text)
+    validate(files)
+    if text.count("<tool_call>") != 2 or text.count("</tool_call>") != 2:
+        return "invalid_call", files
+    left, boundary, right = text.strip().partition("</tool_call>\n<tool_call>")
+    if not boundary:
+        return "invalid_call", files
+    calls = [left + "</tool_call>", "<tool_call>" + right]
+    edits = [parse_edit(call) for call in calls]
+    if not all(edits) or edits[0]["path"] == edits[1]["path"]:
+        return "invalid_call", files
+    if any(edit["path"] not in files for edit in edits):
+        return "wrong_path", files
+    staged = files
+    for call in calls:
+        status, staged = step(staged, call)
+        if status != "applied":
+            return status, files
+    return "applied_pair", staged
 
 
 FEEDBACK = {

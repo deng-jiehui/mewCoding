@@ -117,3 +117,77 @@ def test_summary_rechecks_scores_and_fallbacks():
     for bad in (dict(row, passed=False), dict(row, fallback=True)):
         with pytest.raises(ValueError):
             summarize(dev, dict(panel, rows=[bad]), "h")
+
+
+def test_two_edits_require_opt_in_and_are_atomic():
+    from mewcode.training.workspace import first_step
+
+    pair = call("a/c.py") + "\n" + call("b/c.py")
+    assert first_step(FILES, pair, allow_pair=False) == ("invalid_call", FILES)
+    status, staged = first_step(FILES, pair, allow_pair=True)
+    assert status == "applied_pair"
+    assert passes(staged, dict.fromkeys(FILES, CHECKS["a/c.py"]))
+    assert all(text == SOURCE for text in FILES.values())
+    for second in (call("a/c.py"), call("../b/c.py"), call("c.py"),
+                   call("b/c.py").replace("x + 2", "x + 5"), call("b/c.py", "x + 2"),
+                   call("b/c.py") + "\n" + call("a/c.py"), call("b/c.py") + "tail"):
+        rejected, after = first_step(FILES, call("a/c.py") + "\n" + second, allow_pair=True)
+        assert rejected in ("wrong_path", "invalid_call", "rejected_edit")
+        assert after == FILES
+
+
+def test_batch_consumes_both_edit_slots(monkeypatch):
+    outputs = [call("a/c.py") + "\n" + call("b/c.py")]
+    def fake(model, tok, texts):
+        for _ in texts:
+            yield dict(text=outputs.pop(), truncated=False, inputs=20, outputs=12)
+
+    monkeypatch.setattr("scripts.eval_workspace.generate", fake)
+    dev = [dict(CASE, split="dev", checks=dict.fromkeys(FILES, CHECKS["a/c.py"]))]
+    rows = rollout(None, Tokenizer(), dev, False, allow_pair=True)
+    assert len(rows[0]["turns"]) == 1 and rows[0]["passed"]
+    from scripts.audit_workspace import summarize
+    panel = dict(split="dev", sha256="d", arm="M0HB", rows=rows)
+    assert summarize(dev, panel, "d")["counts"]["applied_pair"] == 1
+    rows[0]["turns"].append(rows[0]["turns"][0])
+    with pytest.raises(ValueError, match="completion"):
+        summarize(dev, panel, "d")
+
+
+def test_paired_counts_discordant_tasks_only():
+    from scripts.audit_workspace import paired
+
+    dev = [dict(CASE, id=str(i), split="dev") for i in range(4)]
+    def panel(model, solved):
+        rows = []
+        for item in dev:
+            ok = item["id"] in solved
+            action = dict(text=call("a/c.py") if ok else "DONE", inputs=80, outputs=4,
+                          truncated=False, status="applied" if ok else "done")
+            rows.append(dict(id=item["id"], turns=[action], passed=ok, fallback=False))
+        return dict(arm=model, rows=rows, sha256="d", split="dev")
+
+    base = panel("M0H0", {"0", "3"})
+    other = panel("M1H0", {"3", "1"})
+    both = paired(dev, "d", base, other)
+    assert both["wins"] == ["1"] and both["losses"] == ["0"] and both["ties"] == 2
+    assert both["exact_p"] == 1.0 and both["delta"] == 0
+    assert paired(dev, "d", base, base)["exact_p"] is None
+    worse = paired(dev, "d", base, panel("M1H0", set()))
+    assert worse["exact_p"] == 0.5 and worse["delta"] == -0.5
+
+
+def test_replay_uses_only_the_rejected_first_response():
+    from scripts.audit_workspace import replay_pairs
+
+    dev = [dict(CASE, split="dev", checks=dict.fromkeys(FILES, CHECKS["a/c.py"]))]
+    pair = call("a/c.py") + "\n" + call("b/c.py")
+    first = dict(text=pair, status="invalid_call", truncated=False, inputs=60, outputs=110)
+    last = dict(text="DONE", status="done", truncated=False, inputs=180, outputs=2)
+    row = dict(id=CASE["id"], turns=[first, last], passed=False, fallback=False)
+    report = dict(arm="M0H0", split="dev", sha256="d", rows=[row])
+    assert replay_pairs(dev, report, "d")["first_turn_pairs"] == [
+        dict(id=CASE["id"], original=False, replayed=True)
+    ]
+    with pytest.raises(ValueError, match="serial"):
+        replay_pairs(dev, dict(report, arm="M0HB"), "d")

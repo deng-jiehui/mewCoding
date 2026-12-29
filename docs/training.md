@@ -43,3 +43,5 @@ CUDA_VISIBLE_DEVICES=0 python -m mewcode.training.grpo \
 多文件开发对照、失败回放和训练门槛见[同名文件与两轮编辑实验](workspace-edits.md)。
 
 第 7 轮采用训练专用功能检查，详见[语义错误重试与等量替换](semantic-retries.md)。
+
+[双文件调用对照](paired-edits.md)复核第 7 轮的回退原因，记录独立的工具协议开发实验。

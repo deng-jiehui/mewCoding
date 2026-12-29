@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from mewcode.training.grpo import decode_call
-from mewcode.training.workspace import FEEDBACK, MAX_ENUM_PATHS, load_cases, passes, prompt, step
+from mewcode.training.workspace import FEEDBACK, MAX_ENUM_PATHS, first_step, load_cases, passes, prompt, step
 
 
 def generate(model, tok, texts, *, sampling=False):
@@ -30,7 +30,7 @@ def generate(model, tok, texts, *, sampling=False):
                        outputs=len(ids), truncated=ids[-1] != tok.eos_token_id)
 
 
-def rollout(model, tok, cases, bind, *, sampling=False):
+def rollout(model, tok, cases, bind, *, sampling=False, allow_pair=False):
     rows = [dict(id=c["id"], group=c["group"], turns=[],
                  fallback=bind and len(c["files"]) > MAX_ENUM_PATHS) for c in cases]
     states = [c["files"] for c in cases]
@@ -43,12 +43,15 @@ def rollout(model, tok, cases, bind, *, sampling=False):
             if turn:
                 last = rows[i]["turns"][0]
                 previous = last["text"], FEEDBACK[last["status"]]
-            prompts.append(prompt(tok, case["issue"], case["files"], bind, previous))
+            prompts.append(prompt(tok, case["issue"], case["files"], bind, previous, allow_pair=allow_pair))
         outputs = generate(model, tok, prompts, sampling=True) if sampling else generate(model, tok, prompts)
         for i, action in zip(active, outputs, strict=True):
-            action["status"], states[i] = step(states[i], action["text"])
+            if turn == 0:
+                action["status"], states[i] = first_step(states[i], action["text"], allow_pair=allow_pair)
+            else:
+                action["status"], states[i] = step(states[i], action["text"])
             rows[i]["turns"].append(action)
-        active = [i for i in active if rows[i]["turns"][-1]["status"] != "done"]
+        active = [i for i in active if rows[i]["turns"][-1]["status"] not in ("done", "applied_pair")]
     # No test outcomes are fed into either generation turn.
     for row, case, state in zip(rows, cases, states, strict=True):
         row["passed"] = passes(state, case["checks"])
@@ -62,7 +65,10 @@ def main():
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--control", type=Path)
     parser.add_argument("--collect", action="store_true", help="Training-only M0H0 samples")
+    parser.add_argument("--batch-pilot", action="store_true", help="Compare serial vs two-file edits on dev")
     args = parser.parse_args()
+    if args.collect and args.batch_pilot:
+        parser.error("Two-file pilot is development only")
     if args.control and not args.adapter:
         parser.error("--control requires --adapter")
     if args.collect and args.adapter:
@@ -87,9 +93,10 @@ def main():
             model.load_adapter(args.control, adapter_name="control", local_files_only=True)
             model.set_adapter("control")
             model.eval()
-        for bind in ([False] if args.collect else [False, True]):
-            arm = name + ("H1" if bind else "H0")
-            rows = rollout(model, tok, cases, bind)
+        variants = ["H0"] if args.collect else ["H0", "HB" if args.batch_pilot else "H1"]
+        for variant in variants:
+            arm = name + variant
+            rows = rollout(model, tok, cases, variant == "H1", allow_pair=variant == "HB")
             data = dict(arm=arm, split=cases[0]["split"], sha256=digest, rows=rows)
             (args.output / f"{arm}.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
             print(arm, sum(r["passed"] for r in rows), len(rows), flush=True)
