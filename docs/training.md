@@ -35,3 +35,5 @@ CUDA_VISIBLE_DEVICES=0 python -m mewcode.training.grpo \
 - `before` 和 `after` 记录关闭和开启适配器时对同一组验证题的贪心生成结果。验证集只用于对照，样本量很小，不足以推断真实仓库修复能力。
 
 在日常开发环境执行 `python -m pytest -q tests/test_training_edits.py` 可以单独验证工具解析、编辑奖励和数据隔离，无需安装训练依赖。训练器参数见 [TRL GRPO 文档](https://huggingface.co/docs/trl/grpo_trainer)。
+
+仓库修复开发对照见 [SWE-bench Lite 两题预定位编辑实验](edit-pilot.md)。
