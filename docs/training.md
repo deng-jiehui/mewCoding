@@ -37,3 +37,5 @@ CUDA_VISIBLE_DEVICES=0 python -m mewcode.training.grpo \
 在日常开发环境执行 `python -m pytest -q tests/test_training_edits.py` 可以单独验证工具解析、编辑奖励和数据隔离，无需安装训练依赖。训练器参数见 [TRL GRPO 文档](https://huggingface.co/docs/trl/grpo_trainer)。
 
 仓库修复开发对照见 [SWE-bench Lite 两题预定位编辑实验](edit-pilot.md)。
+
+第 4 至 6 轮对照和复现命令见[成功轨迹预热和工具路径实验](edit-warm-start.md)。

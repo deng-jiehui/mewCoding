@@ -79,11 +79,12 @@ def focused_source(source: str, line: int) -> str:
 def render(tokenizer, case, issue, source, harness):
     window = "".join(source.splitlines(keepends=True)[max(0, case.line - 181):case.line + 60])
     instruction = "修复以下问题，所示文件为相关片段。\n" + issue
-    if harness == "H2":
+    if harness in ("H2", "H2P"):
         window = focused_source(source, case.line)
     if harness == "H1":
         instruction += "\n" + CHECK
-    return edit_prompt(tokenizer, Path(case.path).name, instruction, window)
+    return edit_prompt(tokenizer, Path(case.path).name, instruction, window,
+                       bind_path=harness in ("H3", "H2P"))
 
 
 async def candidate(path: str, source: str, text: str) -> tuple[str, str]:
@@ -113,7 +114,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("root", "model", "adapter", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
-    parser.add_argument("--pilot", choices=("original", "focus"), default="original")
+    parser.add_argument("--pilot", choices=("original", "focus", "path"), default="original")
     args = parser.parse_args()
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["USE_HUB_KERNELS"] = "0"
@@ -121,8 +122,9 @@ def main():
     from peft import PeftModel
     from transformers import AutoTokenizer, Qwen3_5ForCausalLM, set_seed
 
-    focus = args.pilot == "focus"
-    variant = "H2" if focus else "H1"
+    focus = args.pilot != "original"
+    variants = {"original": ("H0", "H1"), "focus": ("H0", "H2"),
+                "path": ("H0", "H3", "H2", "H2P")}[args.pilot]
     cases = list(problems(args.root, FOCUS_CASES if focus else CASES))
     args.output.mkdir(parents=True, exist_ok=False)
     set_seed(42)
@@ -130,17 +132,13 @@ def main():
     model = Qwen3_5ForCausalLM.from_pretrained(
         args.model, local_files_only=True, dtype=torch.bfloat16, device_map={"": 0},
     ).eval()
-    for arm in ("M0H0", "M1H0", "M0" + variant, "M1" + variant):
+    for arm in [m + h for m in ("M0", "M1") for h in variants]:
         if arm == "M1H0":
             model = PeftModel.from_pretrained(model, args.adapter, local_files_only=True).eval()
-        if arm == "M0" + variant:
-            model.base_model.disable_adapter_layers()
-        if arm == "M1" + variant:
-            model.base_model.enable_adapter_layers()
         folder = args.output / arm
         folder.mkdir()
         for case, issue, source in cases:
-            prompt = render(tok, case, issue, source, arm[-2:])
+            prompt = render(tok, case, issue, source, arm[2:])
             inputs = tok(prompt, return_tensors="pt").to(model.device)
             size = inputs.input_ids.shape[1]
             if size > 8192:

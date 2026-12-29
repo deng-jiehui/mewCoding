@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,9 +30,12 @@ class EditTask:
         return edit_prompt(tokenizer, self.path, self.instruction, self.source)
 
 
-def edit_prompt(tokenizer, path: str, instruction: str, source: str) -> str:
+def edit_prompt(tokenizer, path: str, instruction: str, source: str, *, bind_path=False) -> str:
     """Render a read-only problem without requiring a reference answer."""
     spec = EditFileTool().spec()
+    parameters = deepcopy(spec.parameters)
+    if bind_path:
+        parameters["properties"]["path"]["enum"] = [path]
     messages = [
         {"role": "system", "content": "文件已经读过。请只调用一次 edit_file，不要解释，不要改变无关内容或格式。"},
         {"role": "user", "content": f"{instruction}\n已读取 {path}，原文如下：\n```python\n{source}```"},
@@ -39,7 +43,7 @@ def edit_prompt(tokenizer, path: str, instruction: str, source: str) -> str:
     return tokenizer.apply_chat_template(
         messages, tokenize=False, add_generation_prompt=True, enable_thinking=False,
         tools=[{"type": "function", "function": {
-            "name": spec.name, "description": spec.description, "parameters": spec.parameters,
+            "name": spec.name, "description": spec.description, "parameters": parameters,
         }}],
     )
 

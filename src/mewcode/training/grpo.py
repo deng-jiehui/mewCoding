@@ -132,22 +132,39 @@ def run(args) -> None:
     )
     policy = trainer.model
     policy.print_trainable_parameters()
+    warm = None
+    if args.warm_start_samples:
+        from .warm_start import warm_start
+
+        warm = warm_start(policy, tokenizer, train, args.warm_start_samples,
+                          args.output, args.max_tokens)
+        set_seed(args.seed)
     trainer.train()
     peak = torch.cuda.max_memory_allocated() / 2**30
     # Standard LoRA B matrices start at zero. Check for an actual update.
+    initial = {}
+    if warm:
+        from safetensors.torch import load_file
+
+        initial = load_file(args.output / "warm-adapter" / "adapter_model.safetensors")
     updated = False
     for name, param in policy.named_parameters():
         if not param.requires_grad:
             continue
         if not torch.isfinite(param).all().item():
             raise RuntimeError(f"检测到无效权重 {name}")
-        if ".lora_B." in name and torch.count_nonzero(param).item():
-            updated = True
+        if ".lora_B." in name:
+            if warm:
+                key = name.replace(".default.weight", ".weight")
+                updated |= not torch.equal(initial[key], param.detach().cpu())
+            else:
+                updated |= bool(torch.count_nonzero(param).item())
     policy.eval()
     policy.gradient_checkpointing_disable()
     if updated:
         policy.save_pretrained(args.output / "adapter")
     summary = {
+        "warm_start": warm,
         "model": source, "revision": options.get("revision"), "seed": args.seed,
         "learning_rate": args.learning_rate,
         "data_sha256": fingerprints, "device": torch.cuda.get_device_name(),
@@ -169,6 +186,7 @@ def run(args) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--warm-start-samples", type=Path, help="仅限同一训练集的 samples.jsonl")
     parser.add_argument("--model-dir", type=Path, help="本地 Qwen3.5-4B 目录，默认按固定版本下载")
     parser.add_argument("--data", type=Path, default=Path("examples/training"))
     parser.add_argument("--output", type=Path, required=True, help="新建的实验目录")

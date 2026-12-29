@@ -9,19 +9,25 @@ from pathlib import Path
 SOURCE_SHA = "e83a0c524cdce5a4492dfe0c9bc7d642aa5ed267ddbae5ffd1e563fe54cae6b8"
 
 
-def examples(source: Path):
+def examples(source: Path, start: int = 1, count: int = 16):
     raw = source.read_bytes()
     if hashlib.sha256(raw).hexdigest() != SOURCE_SHA:
         raise ValueError("Expected pinned CodeXGLUE Small validation inputs")
-    return raw.decode("utf-8").splitlines()[:16]
+    rows = raw.decode("utf-8").splitlines()
+    if start < 1 or count < 1 or start + count - 1 > len(rows):
+        raise ValueError("Invalid 1-based validation range")
+    return rows[start - 1:start - 1 + count]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("source", "model", "adapter", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
+    parser.add_argument("--start", type=int, default=1, help="First validation line, one-based")
+    parser.add_argument("--count", type=int, default=16)
+    parser.add_argument("--control", type=Path, help="Optional GRPO-only adapter")
     args = parser.parse_args()
-    rows = examples(args.source)
+    rows = examples(args.source, args.start, args.count)
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["USE_HUB_KERNELS"] = "0"
     import torch
@@ -44,9 +50,16 @@ def main():
         ) for row in rows
     ]
     with torch.inference_mode():
-        for label in ("base", "adapter"):
+        labels = ["base", "adapter"]
+        if args.control:
+            labels.append("control")
+        for label in labels:
             if label == "adapter":
                 model = PeftModel.from_pretrained(model, args.adapter, local_files_only=True).eval()
+            elif label == "control":
+                model.load_adapter(args.control, adapter_name="control", local_files_only=True)
+                model.set_adapter("control")
+                model.eval()
             predictions = []
             lengths = []
             for start in range(0, len(prompts), 4):

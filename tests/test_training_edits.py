@@ -102,3 +102,59 @@ def test_invalid_learning_rate_rejected_before_model_load(monkeypatch, tmp_path,
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 2
+
+
+def test_warm_start_filters_and_revalidates():
+    from mewcode.training.warm_start import verified_calls
+
+    def sample(text, reward=1, path=TASK.path):
+        return json.dumps(dict(path=path, output=text, reward=reward)).encode() + b"\n"
+
+    raw = sample(call(TASK.source, TASK.expected)) + sample(call()) + sample("bad", 0)
+    assert verified_calls([TASK], raw) == [(TASK, call())]
+    for bad in (sample("bad"), sample(call(), path="heldout.py", reward=0),
+                sample(call(new="b = 4")), sample(call(path="/tmp/one.py"))):
+        with pytest.raises(ValueError):
+            verified_calls([TASK], raw + bad)
+    with pytest.raises(ValueError):
+        verified_calls([TASK, TASK], raw)
+    with pytest.raises(ValueError):
+        verified_calls([TASK], sample("bad", 0))
+
+
+def test_warm_start_labels_and_length():
+    from mewcode.training.warm_start import encode_call
+
+    class Encoder(Tokenizer):
+        def encode(self, text, *, add_special_tokens):
+            assert not add_special_tokens
+            return [3, 4] if text == call() else [1, 2]
+
+    assert encode_call(Encoder(), TASK, call(), 3) == ([1, 2, 3, 4, 99], [-100, -100, 3, 4, 99])
+    with pytest.raises(ValueError):
+        encode_call(Encoder(), TASK, call(), 2)
+
+
+def test_paired_panel_checks_holdout_and_does_not_remap_paths(tmp_path):
+    from scripts.eval_edit_paths import held_out, outcome, paired_prompt
+
+    def save(name, task):
+        path = tmp_path / name
+        path.write_text(json.dumps(asdict(task)))
+        return path
+
+    save("train.jsonl", TASK)
+    save("eval.jsonl", EditTask("two.py", "edit", "c", "d"))
+    other = EditTask("new.py", "edit", "a", "b")
+    assert held_out(tmp_path, save("dev", other)) == [other]
+    for overlap in (EditTask("new.py", "edit", TASK.source, "other"),
+                    EditTask("two.py", "edit", "e", "f")):
+        with pytest.raises(ValueError):
+            held_out(tmp_path, save("dev", overlap))
+    assert outcome(TASK, call(path="/opt/site-packages/app/one.py")) == "wrong_path"
+    assert outcome(TASK, call()) == "solved"
+    assert outcome(TASK, call(new="other")) == "failed_edit"
+    assert outcome(TASK, "") == "empty_or_truncated"
+    assert outcome(TASK, "{}") == "invalid_call"
+    assert "/opt/" in paired_prompt(Tokenizer(), TASK, True, True)
+    assert "/opt/" not in paired_prompt(Tokenizer(), TASK, False, True)

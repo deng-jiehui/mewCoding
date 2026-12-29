@@ -72,3 +72,33 @@ def test_refinement_refuses_wrong_split(tmp_path):
     path.write_text("unrelated")
     with pytest.raises(ValueError, match="validation inputs"):
         examples(path)
+
+
+def test_path_schema_only_changes_path_enum():
+    class Capture:
+        def apply_chat_template(self, messages, **kwargs):
+            return messages, kwargs["tools"][0]["function"]["parameters"]
+
+    case = SimpleNamespace(path="pkg/a.py", line=2)
+    for original, bound in (("H0", "H3"), ("H2", "H2P")):
+        def show(harness):
+            return render(Capture(), case, "issue", "def f():\n    pass\n", harness)
+
+        changed = show(bound)
+        plain = show(original)
+        assert changed[1]["properties"]["path"].pop("enum") == ["a.py"]
+        assert changed == plain
+        assert "enum" not in plain[1]["properties"]["path"]
+
+
+def test_refinement_range_is_one_based_and_bounded(tmp_path, monkeypatch):
+    import hashlib
+    from scripts import eval_refinement
+
+    path = tmp_path / "dev"
+    path.write_bytes(b"a\nb\nc\n")
+    monkeypatch.setattr(eval_refinement, "SOURCE_SHA", hashlib.sha256(path.read_bytes()).hexdigest())
+    assert eval_refinement.examples(path, 2, 2) == ["b", "c"]
+    for args in ((0, 1), (2, 0), (2, 3)):
+        with pytest.raises(ValueError):
+            eval_refinement.examples(path, *args)
