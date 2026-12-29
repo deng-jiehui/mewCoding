@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -117,7 +118,7 @@ def run(args) -> None:
         per_device_train_batch_size=1, gradient_accumulation_steps=args.generations,
         num_generations=args.generations, max_completion_length=args.max_tokens,
         bf16=True, gradient_checkpointing=True, use_vllm=False,
-        learning_rate=1e-5, beta=0.0, loss_type="grpo", temperature=1.0,
+        learning_rate=args.learning_rate, beta=0.0, loss_type="grpo", temperature=1.0,
         logging_steps=1, save_strategy="no", report_to="none",
     )
     trainer = GRPOTrainer(
@@ -148,6 +149,7 @@ def run(args) -> None:
         policy.save_pretrained(args.output / "adapter")
     summary = {
         "model": source, "revision": options.get("revision"), "seed": args.seed,
+        "learning_rate": args.learning_rate,
         "data_sha256": fingerprints, "device": torch.cuda.get_device_name(),
         "steps": trainer.state.global_step, "generations": args.generations,
         "max_tokens": args.max_tokens, "groups": rewards.groups, "mixed_groups": rewards.mixed,
@@ -174,7 +176,10 @@ def main() -> None:
     parser.add_argument("--generations", type=int, choices=[2, 4], default=4)
     parser.add_argument("--max-tokens", type=int, default=160)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--learning-rate", type=float, default=1e-5)
     args = parser.parse_args()
+    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
+        parser.error("学习率必须是正的有限数")
     if args.steps < 1 or args.max_tokens < 1:
         parser.error("训练步数和输出长度必须为正数")
     if args.output.exists():

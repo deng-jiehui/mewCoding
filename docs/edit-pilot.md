@@ -65,3 +65,5 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH="$PWD/src" python -m pytest \
 - 2026-09-21 [RRSI](https://arxiv.org/abs/2609.24972) 逐步收紧单次编辑预算，使用批评器筛查题目特化修改，剪除代价高或收益小的变更。[官方实现](https://github.com/google-research/rrsi) 可供后续审查。当前只改一个提示变量，记录输出成本并拒绝零收益变化。
 
 后续应先在训练侧验证更短的编辑范围与有效奖励分差，再考虑增加工具轮次。独立评测前应冻结候选、限制调用和总 token 数，沿用相同的无修改对照，并在具备官方环境后复核。
+
+第 4 轮的加载检查、上下文对照和 CodeXGLUE 验证见[后续实验](edit-pilot-focus.md)。

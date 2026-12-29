@@ -1,6 +1,7 @@
 """Generate, but never execute, localized SWE-bench Lite dev repair candidates."""
 
 import argparse
+import ast
 import asyncio
 import difflib
 import hashlib
@@ -31,11 +32,19 @@ CASES = (
     Case("pydicom__pydicom-1256", "49a3da4a3d9c24d7e8427a25048a1c7d5c4f7724",
          "pydicom/jsonrep.py", 227),
 )
+# A second development pair. For the iterable issue we prelocate the string
+# representation method of the named class. The other location is in the trace.
+FOCUS_CASES = (
+    Case("pydicom__pydicom-1139", "b9fb05c177b685bf683f7f57b2d57374eb7d882d",
+         "pydicom/valuerep.py", 750),
+    Case("pydicom__pydicom-1694", "f8cf45b6c121e5a4bf4a43f71aba3bc64af3db9c",
+         "pydicom/dataset.py", 2495),
+)
 DEV_SHA = "b90bcbfaca1b5f65155500124a977876c264a4003ab384aca4dfc39a54bef89f"
 CHECK = "先核对目标对象和参数，保留无关分支。选择能唯一定位的最小原文片段，直接调用工具，不输出代码块。"
 
 
-def problems(root: Path):
+def problems(root: Path, cases=CASES):
     data = root / "dev.parquet"
     if hashlib.sha256(data.read_bytes()).hexdigest() != DEV_SHA:
         raise ValueError("Unexpected dev split")
@@ -43,7 +52,7 @@ def problems(root: Path):
 
     columns = ["instance_id", "base_commit", "repo", "problem_statement"]
     rows = {r["instance_id"]: r for r in pq.read_table(data, columns=columns).to_pylist()}
-    for case in CASES:
+    for case in cases:
         row = rows[case.instance]
         if row["base_commit"] != case.commit:
             raise ValueError(case.instance)
@@ -51,10 +60,27 @@ def problems(root: Path):
         yield case, row["problem_statement"], (root / directory / case.path).read_text("utf-8")
 
 
+def focused_source(source: str, line: int) -> str:
+    """Keep whole methods around the public location, preserving indentation."""
+    lines = source.splitlines(keepends=True)
+    tree = ast.parse(source)
+    classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)
+               and n.lineno <= line <= n.end_lineno]
+    parent = min(classes, key=lambda n: n.end_lineno - n.lineno) if classes else tree
+    selected = [n for n in parent.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.lineno <= line + 12 and n.end_lineno >= line - 12]
+    if not selected:
+        return "".join(lines[max(0, line - 31):line + 30])
+    start = min([selected[0].lineno] + [d.lineno for d in selected[0].decorator_list])
+    header = lines[parent.lineno - 1] if classes else ""
+    return header + "".join(lines[start - 1:selected[-1].end_lineno])
+
+
 def render(tokenizer, case, issue, source, harness):
-    # Both arms receive the same issue and window, with no interactive feedback.
     window = "".join(source.splitlines(keepends=True)[max(0, case.line - 181):case.line + 60])
     instruction = "修复以下问题，所示文件为相关片段。\n" + issue
+    if harness == "H2":
+        window = focused_source(source, case.line)
     if harness == "H1":
         instruction += "\n" + CHECK
     return edit_prompt(tokenizer, Path(case.path).name, instruction, window)
@@ -87,6 +113,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("root", "model", "adapter", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
+    parser.add_argument("--pilot", choices=("original", "focus"), default="original")
     args = parser.parse_args()
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["USE_HUB_KERNELS"] = "0"
@@ -94,19 +121,21 @@ def main():
     from peft import PeftModel
     from transformers import AutoTokenizer, Qwen3_5ForCausalLM, set_seed
 
-    cases = list(problems(args.root))
+    focus = args.pilot == "focus"
+    variant = "H2" if focus else "H1"
+    cases = list(problems(args.root, FOCUS_CASES if focus else CASES))
     args.output.mkdir(parents=True, exist_ok=False)
     set_seed(42)
     tok = AutoTokenizer.from_pretrained(args.model, local_files_only=True)
     model = Qwen3_5ForCausalLM.from_pretrained(
         args.model, local_files_only=True, dtype=torch.bfloat16, device_map={"": 0},
     ).eval()
-    for arm in ("M0H0", "M1H0", "M0H1", "M1H1"):
+    for arm in ("M0H0", "M1H0", "M0" + variant, "M1" + variant):
         if arm == "M1H0":
             model = PeftModel.from_pretrained(model, args.adapter, local_files_only=True).eval()
-        if arm == "M0H1":
+        if arm == "M0" + variant:
             model.base_model.disable_adapter_layers()
-        if arm == "M1H1":
+        if arm == "M1" + variant:
             model.base_model.enable_adapter_layers()
         folder = args.output / arm
         folder.mkdir()

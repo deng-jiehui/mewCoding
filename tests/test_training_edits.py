@@ -90,3 +90,15 @@ def test_splits_reject_overlap_even_for_different_filenames(tmp_path):
     (tmp_path / "eval.jsonl").write_text(json.dumps(row), encoding="utf-8")
     with pytest.raises(ValueError, match="有重复源文件"):
         load_splits(tmp_path)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_invalid_learning_rate_rejected_before_model_load(monkeypatch, tmp_path, value):
+    from mewcode.training.grpo import main
+
+    monkeypatch.setattr("sys.argv", [
+        "grpo", "--output", str(tmp_path / "new"), "--learning-rate", value,
+    ])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2

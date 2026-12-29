@@ -44,3 +44,31 @@ def test_candidate_is_a_diff_without_writing_to_repository(tmp_path):
     assert run(call.replace("a.py", "../a.py")) == ("invalid_call", "")
     assert run(call.replace("x = 1", "x = 3")) == ("rejected_edit", "")
     assert target.read_text() == "x = 1\n"
+
+
+def test_focus_keeps_whole_decorated_method_and_drops_distant_method():
+    from scripts.eval_edit_pilot import focused_source
+
+    source = (
+        "class A:\n    @property\n    def near(self):\n        return 1\n"
+        + "\n" * 20
+        + "    def far(self):\n        return 2\n"
+    )
+    assert focused_source(source, 4) == source.split("\n\n")[0] + "\n"
+
+
+def test_focus_falls_back_to_bounded_window_without_function():
+    from scripts.eval_edit_pilot import focused_source
+
+    source = "".join(f"x = {n}\n" for n in range(100))
+    window = focused_source(source, 50)
+    assert window.startswith("x = 19\n") and window.endswith("x = 79\n")
+
+
+def test_refinement_refuses_wrong_split(tmp_path):
+    from scripts.eval_refinement import examples
+
+    path = tmp_path / "unknown"
+    path.write_text("unrelated")
+    with pytest.raises(ValueError, match="validation inputs"):
+        examples(path)
