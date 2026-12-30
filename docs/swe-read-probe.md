@@ -108,3 +108,42 @@ python -m scripts.score_swe_choice --data "$DEV" --rankings rankings.json \
   --archives "$OTHER_SOURCES" --results choices --output first-read.json
 sha256sum -c choices.sha256
 ```
+
+### 15 题首次读取结果
+
+两种权重在每套排序下的 15 条调用记录逐条相同。四组都合法读取 15 次，截断 0 次。每题一次选择，汇总如下。
+
+| 权重 | 排序 | 首选命中 | 前 8 名覆盖 | 候选缺失 | 已覆盖但选错 | 总输入 / 输出 token | CPU 秒 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 原模型 | BM25 | 10/15 | 12/15 | 3 | 2 | 13249 / 466 | 341.72 |
+| 原模型 | 文件名优先 | 11/15 | 13/15 | 2 | 2 | 13251 / 466 | 341.64 |
+| R8 | BM25 | 10/15 | 12/15 | 3 | 2 | 13249 / 466 | 334.33 |
+| R8 | 文件名优先 | 11/15 | 13/15 | 2 | 2 | 13251 / 466 | 334.07 |
+
+15 题都是单文件改动，故表中的首选和前 8 名两列分别也是 K=1、8 的完整覆盖率、任一命中率、宏平均和微平均文件召回率。排序变化的 5 题中两种权重均由 3/5 到 4/5。唯一新增命中是 astroid-1978，原本未进入候选。两种权重均无退化，通过本次检索候选的复核条件。排序带来的配对变化为 +6.7 个百分点，保守 95% 区间为 −25.2 至 +35.7。换用 R8 的变化为 0，区间为 −25.3 至 +25.3。两种权重在相同任务上的结果不能合并为 30 个独立样本。
+
+事后复核沿用最初八题的词法排序，输入为同样八个路径和前 640 token，不额外展示源码。原始首位在两套排序上各命中 6/15、7/15，词法重排为 7/15、8/15。两种模型相对对应词法重排均新增 3 题、损失 0 题，配对差值区间为 −22.0 至 +51.8 个百分点。两套排序下 pvlib-1606 和 astroid-1333 均有候选但选错。文件名优先后 sqlfluff-1733、1763 仍缺失候选。检索与选择都有改进空间，未观察到 R8 权重收益。无 Docker 环境，未执行修复测试。
+
+```bash
+python -m scripts.audit_swe_choice --data "$DEV" --rankings rankings.json --model "$MODEL" \
+  --archives "$OTHER_SOURCES" --results choices --output lexical-audit.json
+```
+
+## 训练分区的文件选择预检
+
+[CodeScout 原文](https://arxiv.org/html/2603.17829v1)和[官方代码](https://github.com/OpenHands/codescout)将软件工程任务转为定位任务，结合文件、模块和函数三个层次的 F1。本次只核验文件级单次读取。借鉴 [LocAgent](https://github.com/gersteinlab/LocAgent) 对定义与文件的关联，尝试用一个可见的定义名帮助区分候选。[CoHARL 原文](https://arxiv.org/html/2610.36469v1)于 2026-10-27 公开，利用执行轨迹修改多套工具环境，共享策略在不同环境中学习。这里仅比较同一权重在两种观察下的轨迹，尚未开展多环境联合训练。
+
+使用 [SWE-Gym Lite 固定版本](https://huggingface.co/datasets/SWE-Gym/SWE-Gym-Lite/tree/f70b1a29ab120eb0a0ee7a1deb029825e735b2b0) 的 train 分区，见[项目说明](https://github.com/SWE-Gym/SWE-Gym)。限定 dask/dask、pydantic/pydantic、python/mypy，分别按 instance_id 字典序取前四题。抽取仅依赖仓库和 ID，12 个起始提交和问题均不同，仓库与上述开发题分离。数据卡未列出单独的数据许可，此处仅做本地只读预检，未发布数据、生成训练集或更新权重。原独立测试集封存。
+
+两臂沿用文件名优先的八个候选和相同顺序。对照只给路径，另一臂为每个文件最多附一个公开问题前 640 token 中出现、同时由该文件声明的函数名或类名。按候选中出现该定义的文件数从少到多选取，同频优先取问题中靠前的名字。仅对源码做词法分析，不导入仓库。预检有 10/12 题出现匹配。两臂累计输入 10694、10841 token，最长分别 1162、1175 token。原模型、R8 均使用同一贪心配置，一次调用，上限 96 token，上下文 2048，CPU FP32，种子 42，批量 4。
+
+四组落盘后独立读取训练参考改动。按任务比较新增命中与回退，另报输入、输出、耗时。只有路径组失败、同权重证据组在同题实际读到唯一参考文件，才记为一条可供复核的候选。相同实例跨权重去重，只保存指向已有预测的索引，不用参考答案构造调用。需看到跨仓库的独特纠正、净收益且无回退，才值得继续检查。即使满足也仅支持定位诊断，不能据此启动第 9 轮、替代权限路线门槛或声称修复成功。
+
+```bash
+python -m scripts.gym_read_probe --data "$GYM_TRAIN" --archives "$GYM_SOURCES" --model "$MODEL" \
+  --adapter "$R8" --tasks gym-tasks.json --output gym-choices
+sha256sum gym-tasks.json gym-choices/*.json > gym.sha256
+python -m scripts.score_gym_read --data "$GYM_TRAIN" --archives "$GYM_SOURCES" \
+  --tasks gym-tasks.json --results gym-choices --output gym-scores.json
+sha256sum -c gym.sha256
+```

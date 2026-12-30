@@ -11,18 +11,23 @@ from scripts.swe_path_retrieval import remaining
 from scripts.swe_read_probe import digest, sources, write
 
 
-def score(data, rankings, results, archives):
-    views = panels(data, rankings)
+def load_reports(views, results, checksum):
     reports = {}
     for model in ("M0", "R8"):
         for arm, tasks in views.items():
             name = model+"-"+arm
             r = json.loads((results/f"{name}.json").read_text("utf-8"))
-            if ((r["model"], r["arm"], r["sha256"]) != (model, arm, RANKINGS)
+            if ((r["model"], r["arm"], r["sha256"]) != (model, arm, checksum)
                     or [x["id"] for x in r["rows"]] != [t["id"] for t in tasks]):
                 raise ValueError("Unexpected first-read report")
             reports[name] = r
 
+    return reports
+
+
+def score(data, rankings, results, archives):
+    views = panels(data, rankings)
+    reports = load_reports(views, results, RANKINGS)
     changed = []
     for i, (task, ref) in enumerate(zip(views["bm25"], remaining(data, "patch"), strict=True)):
         sha = ref["base_commit"]
