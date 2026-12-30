@@ -148,7 +148,7 @@ def checked(path, expected):
     return path
 
 
-def audit(root):
+def screen(root):
     import pyarrow.parquet as pq
 
     train = [checked(root/f"train-{i:05d}-of-00011.parquet", h) for i, h in TRAIN.items()]
@@ -159,16 +159,25 @@ def audit(root):
         if slug in REPOS and row["instance_id"].startswith(repo+"."):
             tasks[row["instance_id"]] = slug
     source = checked(root/"tool-00004-of-00008.parquet", TRAJECTORIES)
-    meta = pq.read_table(source, columns=["instance_id", "traj_id", "resolved"]).to_pylist()
-    if len({r["traj_id"] for r in meta}) != len(meta):
+    ids = pq.read_table(source, columns=["traj_id"])["traj_id"].to_pylist()
+    if not all(ids) or len(set(ids)) != len(ids):
         raise ValueError("Repeated rollout ID")
-    data = pq.read_table(source, columns=["instance_id", "resolved", "messages"],
+    data = pq.read_table(source, columns=["instance_id", "resolved", "messages", "traj_id"],
                          filters=[("instance_id", "in", sorted(tasks))]).to_pylist()
-    rows = [(x["instance_id"], x["resolved"], indicators(json.loads(x["messages"]))) for x in data]
+    rows = [(x["instance_id"], x["resolved"], indicators(json.loads(x["messages"])), x["traj_id"])
+            for x in data]
+    return train, tasks, source, rows
+
+
+def audit(root):
+    import pyarrow.parquet as pq
+
+    _, tasks, source, rows = screen(root)
+    meta = pq.read_table(source, columns=["instance_id", "resolved"]).to_pylist()
     result = dict(shard_rows=len(meta), shard_tasks=len({r["instance_id"] for r in meta}),
                   shard_resolved=sum(r["resolved"] for r in meta))
     for label, status in (("all", None), ("resolved", True), ("unresolved", False)):
-        group = [(i, flags) for i, ok, flags in rows if status is None or ok is status]
+        group = [(i, flags) for i, ok, flags, _ in rows if status is None or ok is status]
         result[label] = dict(rows=len(group), tasks=len({i for i, _ in group}),
                              repos=len({tasks[i] for i, _ in group}),
                              screened_repos=len({tasks[i] for i, f in group if "pair_without_test_edit" in f}),
