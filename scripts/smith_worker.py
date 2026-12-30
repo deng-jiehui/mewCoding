@@ -63,7 +63,7 @@ def expression(node, env):
     raise ValueError("Unsupported expression")
 
 
-def evaluate(name, source, sample):
+def evaluate(name, source, sample, *, guards=False):
     require(len(source) <= 4096 and name in ("split_at", "iscommentline"))
     fn, = ast.parse(source).body
     require(isinstance(fn, ast.FunctionDef) and fn.name == name and not fn.decorator_list)
@@ -79,6 +79,18 @@ def evaluate(name, source, sample):
     body = fn.body[1:] if ast.get_docstring(fn, clean=False) is not None else fn.body
     require(1 <= len(body) <= 8 and isinstance(body[-1], ast.Return))
     for stmt in body[:-1]:
+        if guards and not seq and isinstance(stmt, ast.If):
+            # Only a string emptiness guard with a literal boolean early return.
+            require(not stmt.orelse and len(stmt.body) == 1 and isinstance(stmt.body[0], ast.Return)
+                    and isinstance(stmt.body[0].value, ast.Constant)
+                    and type(stmt.body[0].value.value) is bool
+                    and isinstance(stmt.test, ast.UnaryOp) and isinstance(stmt.test.op, ast.Not)
+                    and isinstance(stmt.test.operand, ast.Name))
+            text = env[stmt.test.operand.id]
+            require(type(text) is str)
+            if not text:
+                return stmt.body[0].value.value
+            continue
         require(isinstance(stmt, ast.Assign) and len(stmt.targets) == 1)
         target = stmt.targets[0]
         result = expression(stmt.value, env)
@@ -99,7 +111,8 @@ if __name__ == "__main__":
     restrict()
     data = json.loads(sys.stdin.buffer.read(65536))
     try:
-        outputs = [evaluate(data["name"], data["source"], x) for x in data["samples"]]
+        outputs = [evaluate(data["name"], data["source"], x, guards=data.get("guards", False))
+                   for x in data["samples"]]
     except (ValueError, TypeError, IndexError, KeyError, SyntaxError, OverflowError, RecursionError):
         outputs = None
     print(json.dumps(outputs))

@@ -65,8 +65,8 @@ def load(root):
     return tasks
 
 
-def check(task, source, samples):
-    request = dict(name=task.name, source=source, samples=samples)
+def check(task, source, samples, *, guards=False):
+    request = dict(name=task.name, source=source, samples=samples, guards=guards)
     actual = restricted_results("smith_worker.py", request)
     if actual is None:
         return None
@@ -91,6 +91,23 @@ def observe(task, source, status, arm):
         return msg+"当前修改无法由受限测试器验证。"
     if not errors:
         return msg+"公开样例全部通过。"
+    if arm == "changes":
+        samples = PUBLIC[task.name]
+        original = check(task, task.original, samples)
+        if original is None:
+            raise ValueError("Unverifiable public baseline")
+        failing = {repr(x): (expected, actual) for x, expected, actual in errors}
+        prior = {repr(x) for x, _, _ in original}
+        lines = []
+        for sample in samples:
+            key = repr(sample)
+            before = "失败" if key in prior else "通过"
+            now = "通过"
+            if key in failing:
+                expected, actual = failing[key]
+                now = f"失败，期望 {expected!r}，实际 {actual!r}"
+            lines.append(f"输入 {key}，原先{before}，现在{now}。")
+        return msg+"公开样例对照。\n"+"\n".join(lines)
     x, expected, actual = errors[0]
     return msg+f"公开样例失败。输入 {x!r}，期望 {expected!r}，实际 {actual!r}。"
 
@@ -117,7 +134,14 @@ def query(tok, task, source, tool, previous=None):
                   current=previous is not None)
 
 
-def predict(root, model_path, adapter, output):
+def saved_batch(folder, key, tasks):
+    row = json.loads((folder/f"{key}.json").read_text("utf-8"))
+    if row["key"] != key or list(row["actions"]) != [t.name for t in tasks]:
+        raise ValueError("Unexpected batch or task order")
+    return row
+
+
+def predict(root, model_path, adapter, output, *, replay=None):
     import torch
     from peft import PeftModel
     from transformers import AutoTokenizer, Qwen3_5ForCausalLM, set_seed
@@ -146,9 +170,12 @@ def predict(root, model_path, adapter, output):
         model.eval()
         for tool in TOOLS:
             key = f"{name}-{tool}"
-            first = ask(key+"-first", [query(tok, t, t.original, tool) for t in tasks], {})
+            if replay is None:
+                first = ask(key+"-first", [query(tok, t, t.original, tool) for t in tasks], {})
+            else:
+                first = saved_batch(replay, key+"-first", tasks)["actions"]
             current = {t.name: apply(t, t.original, first[t.name], tool) for t in tasks}
-            for arm in ARMS:
+            for arm in (ARMS if replay is None else ("changes",)):
                 messages = {}
                 prompts = []
                 for task in tasks:
@@ -156,6 +183,13 @@ def predict(root, model_path, adapter, output):
                     msg = observe(task, source, status, arm)
                     messages[task.name] = msg
                     prompts.append(query(tok, task, source, tool, (first[task.name]["text"], msg)))
+                if replay is not None:
+                    prior = saved_batch(replay, key+"-feedback", tasks)
+                    if prior["observations"] == messages:
+                        write(output/f"{key}-changes.json",
+                              dict(prior, key=key+"-changes", reused=prior["key"]))
+                        print(key, "reused identical feedback", flush=True)
+                        continue
                 ask(key+"-"+arm, prompts, messages)
 
 
@@ -163,5 +197,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("root", "model", "adapter", "output"):
         parser.add_argument("--"+key, type=Path, required=True)
+    parser.add_argument("--replay", type=Path)
     args = parser.parse_args()
-    predict(args.root, args.model, args.adapter, args.output)
+    predict(args.root, args.model, args.adapter, args.output, replay=args.replay)
