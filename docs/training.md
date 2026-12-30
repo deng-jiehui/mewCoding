@@ -51,3 +51,5 @@ CUDA_VISIBLE_DEVICES=0 python -m mewcode.training.grpo \
 [单调用约束与第 8 轮迁移检查](tool-protocol.md)记录原生工具历史、解码干预、撤掉约束后的四组对照及 BFCL 并行调用回归。
 
 [第 8 轮跨任务族复核](contract-transfer.md)给出 BFCL 逐题配对与耗时、配置修改的串行和批量对照，以及暂缓第 9 轮的依据。
+
+[并行调用截断和权限选择](permission-pairs.md)复核 9 道截断开发题，并在同名文件上分开测量权限判断、主动申请和运行时拦截。

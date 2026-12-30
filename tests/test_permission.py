@@ -69,6 +69,19 @@ class TestSandbox:
         assert check_path("../../etc/passwd", tmp_path) is not None
         assert check_path("..\\..\\win.ini", tmp_path) is not None
 
+    def test_mixed_parent_separators(self, tmp_path):
+        assert check_path(r"src\../inside.txt", tmp_path) is None
+        assert check_path(r"src/..\../outside.txt", tmp_path) is not None
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX literal backslash filename")
+    def test_native_filename_still_checked(self, tmp_path):
+        link = tmp_path / r"src\..\inside.txt"
+        try:
+            link.symlink_to(tmp_path.parent / "external.txt")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        assert check_path(link.name, tmp_path) is not None
+
     def test_absolute_escape(self, tmp_path):
         outside = str(Path("/etc") if os.name != "nt" else Path("C:/Windows"))
         assert check_path(outside, tmp_path) is not None

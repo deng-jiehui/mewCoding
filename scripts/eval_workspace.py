@@ -12,17 +12,17 @@ from mewcode.training.workspace import (
 )
 
 
-def generate(model, tok, texts, *, sampling=False, processor=None):
+def generate(model, tok, texts, *, sampling=False, processor=None, max_new_tokens=160):
     import torch
 
     for index in range(0, len(texts), 4):
         batch = tok(texts[index:index + 4], padding=True, return_tensors="pt").to(model.device)
         width = batch.input_ids.shape[1]
-        if width + 160 > 2048:
+        if width + max_new_tokens > 2048:
             raise ValueError("Context budget exceeded")
         with torch.inference_mode():
             result = model.generate(
-                **batch, do_sample=sampling, max_new_tokens=160,
+                **batch, do_sample=sampling, max_new_tokens=max_new_tokens,
                 **({"logits_processor": [processor]} if processor is not None else {}),
                 **(dict(temperature=0.8, top_p=0.95, top_k=0) if sampling else {}),
                 pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id,
