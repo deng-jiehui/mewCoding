@@ -11,6 +11,7 @@ from pathlib import Path
 from mewcode.training.workspace import FEEDBACK, prompt, step
 from scripts.eval_contracts import R8_SHA256
 from scripts.eval_workspace import generate
+from scripts.gym_body import Body
 from scripts.gym_read_probe import TRAIN
 from scripts.swe_read_probe import digest, sources, write
 
@@ -79,31 +80,41 @@ def feedback(source):
     return f"公开样例失败。输入 {v!r}，期望 {expected!r}，实际 {actual[:80]!r}。"
 
 
-def apply(source, action):
+def apply(source, action, body=None):
     if action["truncated"]:
         return "invalid_call", source
-    status, files = step({FILE: source}, action["text"])
+    text = action["text"]
+    if body and text.strip() != "DONE":
+        text = body.translate(source, text)
+        if not text:
+            return "invalid_call", source
+    status, files = step({FILE: source}, text)
     updated = files[FILE]
     prefix = source[:source.index(HEADER)] + HEADER + "\n"
     if not updated.startswith(prefix) or updated.count(HEADER) != 1:
         return "rejected_edit", source
+    if body and not updated.startswith(body.prefix):
+        return "rejected_edit", source
     return status, updated
 
 
-def query(tok, issue, source, previous=None):
+def query(tok, issue, source, previous=None, *, body=None):
     instruction = ("仅修复所示 to_snake，保留签名和其他功能。仅用 re.sub 依次赋值并返回小写字符串。"
                    "不要硬编码样例。\n" + issue)
+    if body:
+        return body.render(tok, instruction, source[source.index(HEADER):], previous)
     return prompt(tok, instruction, {FILE: source[source.index(HEADER):]}, True, previous,
                   current=previous is not None)
 
 
-def predict(root, model_path, adapter, output):
+def predict(root, model_path, adapter, output, *, compact=False):
     import torch
     from peft import PeftModel
     from transformers import AutoTokenizer, Qwen3_5ForCausalLM, set_seed
 
     issue, files = load(root)
     original = files[FILE]
+    body = Body.bind(FILE, original, HEADER) if compact else None
     if digest(adapter/"adapter_model.safetensors") != R8_SHA256:
         raise ValueError("Wrong adapter")
     output.mkdir(exist_ok=False)
@@ -114,29 +125,30 @@ def predict(root, model_path, adapter, output):
 
     def ask(text):
         start = time.perf_counter()
-        action, = generate(model, tok, [text], max_new_tokens=320)
-        return dict(action, seconds=time.perf_counter()-start)
+        action, = generate(model, tok, [text], max_new_tokens=320, record_truncated=True)
+        return dict(action, compact=compact, seconds=time.perf_counter()-start)
 
     for name in MODELS:
         if name == "R8":
             model = PeftModel.from_pretrained(model, adapter, local_files_only=True)
         model.eval()
         print("first", name, flush=True)
-        first = ask(query(tok, issue, original))
-        status, current = apply(original, first)
+        first = ask(query(tok, issue, original, body=body))
+        status, current = apply(original, first, body)
         write(output/f"{name}-first.json", first)
         message = FEEDBACK.get(status, "未修改文件。")
         for arm in ARMS:
             observation = message + (feedback(current) if arm == "feedback" else "")
-            second = ask(query(tok, issue, current, (first["text"], observation)))
+            second = ask(query(tok, issue, current, (first["text"], observation), body=body))
             write(output/f"{name}-{arm}.json", dict(observation=observation, action=second))
             print(name, arm, first["outputs"], second["outputs"], flush=True)
 
 
-def score(root, results):
+def score(root, results, *, compact=False):
     saved = {name: json.loads((results/f"{name}.json").read_text("utf-8"))
              for name in (f"{m}-{a}" for m in MODELS for a in ("first", *ARMS))}
     _, files = load(root)
+    body = Body.bind(FILE, files[FILE], HEADER) if compact else None
     extra = [("JSONDecoder", "json_decoder"), ("URLRequestID", "url_request_id"),
              ("_HTMLParser", "_html_parser"), ("HTTPServerError", "http_server_error"),
              ("myXMLDocument", "my_xml_document")]
@@ -152,7 +164,7 @@ def score(root, results):
     reports = {}
     for model in MODELS:
         first = saved[model+"-first"]
-        status, current = apply(files[FILE], first)
+        status, current = apply(files[FILE], first, body)
         baseline = assess(current)
         for arm in ARMS:
             name = model+"-"+arm
@@ -161,14 +173,21 @@ def score(root, results):
                 raise ValueError("Unexpected tool feedback")
             second = saved[name]["action"]
             for turn in (first, second):
+                if turn.get("compact", False) is not compact:
+                    raise ValueError("Wrong tool protocol")
+                if turn["truncated"] and (turn["text"] or turn["outputs"] != 320):
+                    raise ValueError("Inconsistent truncated output")
                 if not (1 <= turn["outputs"] <= 320 and 0 < turn["inputs"] <= 1728):
                     raise ValueError("Budget violation")
-            final_status, final = apply(current, second)
+            final_status, final = apply(current, second, body)
             outcome = assess(final)
             reports[name] = dict(first=baseline, final=outcome, status=[status, final_status],
                                  recovered=not baseline["passed"] and outcome["passed"],
                                  regressed=baseline["passed"] and not outcome["passed"],
                                  **{k: first[k]+second[k] for k in ("inputs", "outputs", "seconds")})
+            if compact:
+                reports[name]["truncated"] = [a["truncated"] for a in (first, second)]
+                reports[name]["changed"] = final != files[FILE]
     return reports
 
 
@@ -187,12 +206,14 @@ if __name__ == "__main__":
     for mode, fields in (("preflight", ["root"]), ("predict", ["root", "model", "adapter", "output"]),
                          ("score", ["root", "results", "output"])):
         sub = commands.add_parser(mode)
+        if mode != "preflight":
+            sub.add_argument("--compact", action="store_true")
         for key in fields:
             sub.add_argument("--"+key, required=True, type=Path)
     args = parser.parse_args()
     if args.mode == "preflight":
         print(json.dumps(preflight(args.root)))
     elif args.mode == "predict":
-        predict(args.root, args.model, args.adapter, args.output)
+        predict(args.root, args.model, args.adapter, args.output, compact=args.compact)
     else:
-        write(args.output, score(args.root, args.results))
+        write(args.output, score(args.root, args.results, compact=args.compact))

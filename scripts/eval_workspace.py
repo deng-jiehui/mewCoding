@@ -12,7 +12,8 @@ from mewcode.training.workspace import (
 )
 
 
-def generate(model, tok, texts, *, sampling=False, processor=None, max_new_tokens=160):
+def generate(model, tok, texts, *, sampling=False, processor=None, max_new_tokens=160,
+             record_truncated=False):
     import torch
 
     for index in range(0, len(texts), 4):
@@ -30,8 +31,12 @@ def generate(model, tok, texts, *, sampling=False, processor=None, max_new_token
         for i, ids in enumerate(result[:, width:].tolist()):
             if tok.eos_token_id in ids:
                 ids = ids[:ids.index(tok.eos_token_id) + 1]
-            yield dict(text=decode_call(tok, ids), inputs=int(batch.attention_mask[i].sum()),
-                       outputs=len(ids), truncated=ids[-1] != tok.eos_token_id)
+            action = dict(text=decode_call(tok, ids), inputs=int(batch.attention_mask[i].sum()),
+                          outputs=len(ids), truncated=ids[-1] != tok.eos_token_id)
+            if record_truncated and action["truncated"]:
+                # Local diagnostics only. Never use the partial text as a tool call or retry input.
+                action["partial"] = tok.decode(ids, skip_special_tokens=False)
+            yield action
 
 
 def rollout(model, tok, cases, bind, *, sampling=False, allow_pair=False):

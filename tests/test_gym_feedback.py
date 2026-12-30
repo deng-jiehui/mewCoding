@@ -76,3 +76,87 @@ def test_feedback_is_public_only_and_scores_require_every_arm(tmp_path, monkeypa
     p.write_text(json.dumps(dict(json.loads(p.read_text()), observation="unknown")))
     with pytest.raises(ValueError, match="feedback"):
         pilot.score(None, tmp_path)
+
+
+def body_action(value):
+    return dict(text=("<tool_call>\n<function=replace_body>\n<parameter=body>\n" + value
+                      + "\n</parameter>\n</function>\n</tool_call>"),
+                inputs=111, outputs=45, compact=True, truncated=False, seconds=1)
+
+
+def test_compact_binding_tracks_current_body_and_never_changes_other_source():
+    source = "import re\n" + SOURCE.replace("\n    s =", '\n    """Preserve me."""\n    s =')
+    binding = pilot.Body.bind(pilot.FILE, source, pilot.HEADER)
+    assert binding.prefix.endswith('"""Preserve me."""\n')
+    new = "s = re.sub('a', 'z', camel)\nreturn s.lower()"
+    status, updated = pilot.apply(source, body_action(new), binding)
+    assert status == "applied"
+    assert updated == binding.prefix + "    s = re.sub('a', 'z', camel)\n    return s.lower()\n"
+    second = body_action(source[len(binding.prefix):])
+    assert pilot.apply(updated, second, binding) == ("applied", source)
+    assert pilot.apply(updated, dict(second, text="DONE"), binding) == ("done", updated)
+    assert not binding.translate("changed prefix\n"+source, second["text"])
+    with pytest.raises(ValueError):
+        pilot.Body.bind(pilot.FILE, source+"\nother = 1\n", pilot.HEADER)
+
+
+def test_compact_protocol_rejects_nonlocal_actions_and_unfinished_prefixes():
+    source = SOURCE.replace("\n    s =", '\n    """Preserve."""\n    s =')
+    binding = pilot.Body.bind(pilot.FILE, source, pilot.HEADER)
+    ok = body_action("return camel.lower()")
+    for action in (body_action(" "), edit("a", "z"), dict(ok, text=ok["text"]*2),
+                   dict(ok, text=ok["text"].replace("body>", "path>")),
+                   dict(ok, text="", truncated=True, partial=ok["text"], outputs=320)):
+        assert pilot.apply(source, action, binding) == ("invalid_call", source)
+
+
+def test_compact_scoring_uses_status_control_and_checks_protocol(tmp_path, monkeypatch):
+    source = SOURCE.replace("\n    s =", '\n    """Preserve."""\n    s =')
+    monkeypatch.setattr(pilot, "load", lambda _: ("issue", {pilot.FILE: source}))
+    monkeypatch.setattr(pilot, "regressions", lambda _: [("regression", "held")])
+    monkeypatch.setattr(pilot, "check", lambda text, cases: [] if "'z'" in text else [("a", "z", "a")])
+    failed = dict(body_action(""), text="", partial="DO NOT APPLY", truncated=True, outputs=320)
+    accepted = body_action("s = re.sub('a', 'z', camel)\nreturn s.lower()")
+    for model in pilot.MODELS:
+        pilot.write(tmp_path/f"{model}-first.json", failed)
+        for arm in pilot.ARMS:
+            note = pilot.FEEDBACK["invalid_call"] + (pilot.feedback(source) if arm == "feedback" else "")
+            pilot.write(tmp_path/f"{model}-{arm}.json",
+                        dict(observation=note, action=accepted if arm == "feedback" else failed))
+    reports = pilot.score(None, tmp_path, compact=True)
+    assert reports["M0-feedback"]["truncated"] == [True, False]
+    assert reports["M0-feedback"]["recovered"] and reports["M0-feedback"]["changed"]
+    assert not reports["R8-status"]["changed"]
+    with pytest.raises(ValueError, match="protocol"):
+        pilot.score(None, tmp_path)
+
+
+def test_unfinished_output_is_only_retained_separately_when_requested():
+    torch = pytest.importorskip("torch")
+
+    class Batch(dict):
+        def to(self, device):
+            return self
+
+        __getattr__ = dict.__getitem__
+
+    class Tok:
+        eos_token_id = 1
+        pad_token_id = 0
+
+        def __call__(self, texts, **kwargs):
+            return Batch(input_ids=torch.tensor([[7]]), attention_mask=torch.tensor([[1]]))
+
+        def decode(self, ids, **kwargs):
+            return "unfinished"
+
+    class Model:
+        device = "cpu"
+
+        def generate(self, **kwargs):
+            return torch.tensor([[7, 8, 9]])
+
+    for record in (True, False):
+        action, = pilot.generate(Model(), Tok(), ["issue"], max_new_tokens=2, record_truncated=record)
+        assert action["truncated"] and not action["text"]
+        assert action.get("partial") == ("unfinished" if record else None)
