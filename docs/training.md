@@ -76,3 +76,5 @@ python -m scripts.online_permissions --model "$MODEL" --adapter "$R8" --data "$D
 本轮[在线结果和权限稳定性检查](permission-order.md)记录未达标的两项门槛、误判分析和受控重排对照。第 9 轮没有启动。
 
 [权限规则与模型路由对照](permission-routing.md)描述可信结构化目标的确定性对照、文件旁权限标注和独立运行时检查。
+
+[首次文件选择诊断](swe-read-probe.md)使用 8 道固定 SWE-bench Lite 开发题，分开检查检索覆盖和模型选文件能力。该指标不计入修复成绩。
