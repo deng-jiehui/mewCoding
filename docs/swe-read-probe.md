@@ -368,3 +368,40 @@ python -m scripts.score_smith_feedback --numeric --root "$SMITH" --predictions p
   --changes changes --output scores.json
 sha256sum -c predictions.sha256 changes.sha256
 ```
+
+### 数值任务的冻结结果
+
+四份首轮批次、八份第二轮批次和四份复用记录均通过校验。三态评分器重放的输出与原评分文件逐字节一致。原模型与 R8 在同一工具和反馈条件下生成的动作完全相同。每轮上限 320 token，实际截断 0 次。下表对两种权重都成立，依次报告公开、回归和未反馈检查。
+
+| 函数 | edit_file 首轮 | replace_body 首轮 | 状态、首错和全部反馈后的结果 |
+| --- | --- | --- | --- |
+| Tenacity 重试边界 | 3/3、3/3、6/6 | 未验证 | 各自保持首轮结果 |
+| pdfminer.six 坐标顺序 | 2/2、3/3、6/6 | 2/2、3/3、6/6 | 各自保持首轮结果 |
+
+原接口 2/2，精简接口 1/2，每组的第二轮均回复 DONE。每种权重在两题上的总输出依次为 323 和 152 token。仅状态时输入 3865 和 3331 token，首错反馈时 3875 和 3345 token。没有可展示的公开失败，全部反馈与首错反馈相同，四批均直接复用。因此这里没有比较两种不同失败信息的机会。独有语义纠正、未验证转通过、首轮通过后退化均为 0，完整通过都来自首轮。
+
+另对两批共四个训练函数做事后接口检查。仅在没有文档字符串、单次调用、完整重复固定签名、下面只有缩进内容时尝试移除这一行。重新使用原工具解析、权限检查和受限评分。只重放相同首轮，不生成第二轮，不改变生产接口。两种权重精简接口分别从 2/4 到 3/4，均是同一个 Tenacity 任务从未验证变为通过。R8 的注释识别从未验证变成确认错误，公开 3/4、回归 0/3、未反馈 4/6。原 edit_file 在两种权重上均已达 3/4，没有超出该对照。该规则只保留为诊断。
+
+### 公开训练轨迹的可验证性筛查
+
+[SWE-smith 论文](https://arxiv.org/abs/2504.21798)于 2025-04-30 首发。[官方流程](https://swesmith.com/guides/train_swe_agent/)在仓库环境评分后筛选成功轨迹用于监督训练。本次取[固定轨迹版本](https://huggingface.co/datasets/SWE-bench/SWE-smith-trajectories/blob/08e109b4a59eaeebf80e4675cd125d42e7ac99a4/README.md)中体积最小的工具调用分片 04，按实际元数据统计。该分片有 3012 条记录、2600 个不同任务，其中 1255 条记录标为已解决。未混入 XML 或其他分片的副本。
+
+先与上述固定训练分区小于 17 MB 的 9 个分片精确匹配实例及带版本的仓库名称。根据训练元数据选定 23 个仓库，排除既有 SWE-bench Lite 开发仓库、已用的 SWE-Gym 和四个 SWE-smith 诊断仓库。只分析匹配行的消息结构，不读取参考补丁列，不执行任何命令，不使用最终评估数据。按任务计数，后面各列可能重叠。
+
+| 上游状态 | 任务 | 有 Python 替换确认 | 同路径多次替换 | 匹配失败后同路径替换成功 | 配对测试信号 | 另排除可见测试替换后 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 已解决 | 100 | 100 | 78 | 7 | 9 | 7 |
+| 未解决 | 158 | 157 | 114 | 24 | 1 | 1 |
+
+配对测试信号要求同一 Python 路径在 pytest 失败摘要前后都有替换确认，随后同一命令报告通过。额外按文件名排除可见的测试替换。其他命令仍可能改变测试或环境，摘要也未验证测试集合与退出码。上游未解决组同样存在这种信号。7 道已解决候选分布在 6 个仓库，本地独立确认语义纠正仍为 0。候选只用于后续复核，未导出训练集。
+
+轨迹卡标注 MIT。按实例版本核对了六个上游快照的根许可文件，均含 MIT 条款，包括 [exceptiongroup](https://github.com/agronholm/exceptiongroup/blob/0b4f49378b585a338ae10abd72ec2006c5057d7b/LICENSE)、[typeguard](https://github.com/agronholm/typeguard/blob/b6a7e4387c30a9f7d635712157c889eb073c1ea3/LICENSE)、[textdistance](https://github.com/life4/textdistance/blob/c3aca916bd756a8cb71114688b469ec90ef5b232/LICENSE)、[python-markdownify](https://github.com/matthewwithanm/python-markdownify/blob/6258f5c38b97ab443b4ddf03e6676ce29b392d06/LICENSE)、[radon](https://github.com/rubik/radon/blob/54b88e5878b2724bf4d77f97349588b811abdff2/LICENSE)及 [deepdiff](https://github.com/seperman/deepdiff/blob/ed2520229d0369813f6e54cdf9c7e68e8073ef62/LICENSE)。未核清轨迹中可能包含的第三方材料，不分发轨迹。[SWE-Gym 的 OpenHands 轨迹](https://huggingface.co/datasets/SWE-Gym/OpenHands-Sampled-Trajectories/tree/baf3a4e4bff514d48ddc08a93a2ade5c126212c7)未见明确的数据集许可字段，暂不采用。
+
+复现时先核验原两批预测摘要。将固定版本的训练分片及轨迹分片按原文件名放在同一目录，脚本验证每份 SHA-256，只输出统计。
+
+```bash
+python -m scripts.audit_smith_body "$STRING_RUN" "$NUMERIC_RUN"
+python -m scripts.audit_smith_traces "$PARQUET_DIR"
+```
+
+下一步需要可用的受隔离仓库测试环境。当前没有 Docker、Podman 或 bwrap，非特权用户命名空间也不可用。应在相同缺陷版本上固定测试、检查失败编辑和后续修改，剔除改动测试或无法复现的记录。若取得充分的独立纠正轨迹，再按仓库和版本隔离未见任务，比较等量只含成功编辑和包含纠正过程的训练数据。保持原模型和原工具基线，用相同轮次、输入和输出预算交叉比较训练前后与接口规则开关，按完整测试通过和回归判定。当前没有启动训练，也没有官方完整仓库修复成绩。
