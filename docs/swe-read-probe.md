@@ -191,3 +191,41 @@ python -m scripts.score_gym_read --scope --data "$GYM_TRAIN" --archives "$SCOPE_
   --tasks scope-tasks.json --results scope-choices --output scope-scores.json
 sha256sum -c scope.sha256
 ```
+
+### 第二批 12 题结果
+
+六组完成后用冻结程序重放，评分文件逐字节一致。12 道都是单文件题，每题八个候选，完整覆盖和文件召回率均为 10/12。两种权重在每种观察下的逐条输出完全相同，因此独立任务数为 12。下表的首选成绩也是 K=1 的完整覆盖率和文件召回率。
+
+| 观察 | 原模型及 R8 各自首选命中 | 有效调用 | 候选有目标但未命中 | 输入 / 输出 token | 原模型 / R8 CPU 秒 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 路径 | 7/12 | 11/12 | 3 | 10192 / 362 | 250.51 / 258.44 |
+| 加源码行 | 6/12 | 12/12 | 4 | 11723 / 368 | 276.94 / 286.75 |
+| 再加所属定义 | 5/12 | 12/12 | 5 | 12148 / 367 | 285.35 / 294.74 |
+
+DVC 1808、Modin 6400 未进入候选，后者在纯路径组的调用也无效，只计一次失败。没有截断。Hydra 1006 和 1661 在三种观察下均选错。路径换成源码行后，DVC 1661 由错转对，Modin 5940、6298 由对转错。再加所属定义仅新增 DVC 1681 一次退化。相对路径，带所属定义组净变化 −16.7 个百分点，保守配对 95% 区间为 −61.0 至 +38.4。小样本不足以推断总体退化。
+
+DVC 1661 在普通源码行组已通过。按两个对照都失败的预设条件，所属定义没有独特纠正候选。保留原路径基线，停止继续调整单次定位提示。两批任务均未执行仓库修复测试。
+
+## 从定位转向有反馈的局部修复
+
+[SWE-Gym 论文](https://arxiv.org/abs/2412.21139)于 2024-12-30 首发，[官方实现](https://github.com/SWE-Gym/SWE-Gym)使用仓库环境和测试验证轨迹。[SWE-smith 论文](https://arxiv.org/abs/2504.21798)于 2025-04-30 首发，[官方代码](https://github.com/SWE-bench/SWE-smith)构造使已有测试失败的训练任务。这里先复现一项公开故障，并确认已有回归用例通过。沿用 [CodeScout 的小模型定位工作](https://github.com/OpenHands/codescout)区分定位与实际修复的指标。参考 [CoHARL 的轨迹反馈方案](https://arxiv.org/html/2610.36469v1)，只改变首轮编辑后的可见反馈，没有在线修改工具或训练策略。
+
+按公开描述中明确的模块、函数和标准库依赖选取 SWE-Gym Lite train 的 pydantic__pydantic-8316。该题与前两批实例和版本不同，与首批有仓库重合，只用于训练预检。[原始模块](https://github.com/pydantic/pydantic/blob/20c0c6d9219e29a95f5e1cadeb05ec39d8c15c24/pydantic/alias_generators.py)和[原有用例](https://github.com/pydantic/pydantic/blob/20c0c6d9219e29a95f5e1cadeb05ec39d8c15c24/tests/test_utils.py)固定在同一提交。读取实例 ID、起始提交和问题描述三列。只处理公开问题中 Additional Notes 之前的 to_snake 部分。未读取参考修复、测试补丁或独立评估数据。
+
+当前环境缺少 Docker，unshare 与现有 bubblewrap 均无法建立用户命名空间。没有改变宿主权限。这个预检只验证一小类可解释的函数体。项目的 read_file 和 edit_file 在临时副本上工作，仅接受目标函数体变更。独立 Python 子进程使用 [libseccomp](https://man7.org/linux/man-pages/man3/seccomp_load.3.html) 限制系统调用，限制 CPU、内存和墙钟时间，读取请求前检查文件访问已被禁止。验证器只解释受限的字符串赋值、正则替换及小写转换，不导入目标仓库，不执行生成的 Python。超出解释器范围的实现记为无法验证，可能漏掉正确实现。它不适用于任意仓库代码执行。
+
+预检复现了原始故障。3 个可用于反馈的样例全失败，从原仓库 test_camel2snake 读取的 17 组输入输出全部通过。没有运行 pytest 仓库套件。最终检查另加 5 个未展示的本地变体。该实验属于预定位、函数级行为检查，不能作为 SWE-Gym 或 SWE-bench 官方解决率。
+
+每种权重共用一次首轮输出。第二轮均展示编辑后的目标函数、上次回复和工具状态。反馈组另给首条公开样例失败信息或全部通过状态。两种权重各自比较两臂，CPU FP32、种子 42、贪心、每臂两轮，每轮最多输出 320 token，上下文 2048。保存两条共享首轮和四条第二轮后独立重放评分。三组共 25 项须全部通过，分别记录首轮成功、纠正和退化。一个实例最多计为一道任务，不触发训练或默认模型切换。
+
+复现时将固定 train.parquet 和以完整提交号命名的 .tgz 放在同一目录。需要 Linux、可用的 libseccomp.so.2 和已有训练环境。预检失败时停止，不回退到直接运行候选。
+
+```bash
+set -e
+export CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=4
+python -m scripts.gym_feedback preflight --root "$PILOT"
+python -m scripts.gym_feedback predict --root "$PILOT" --model "$MODEL" --adapter "$R8" --output predictions
+sha256sum predictions/*.json > predictions.sha256
+python -m scripts.gym_feedback score --root "$PILOT" --results predictions --output scores.json
+sha256sum -c predictions.sha256
+```
