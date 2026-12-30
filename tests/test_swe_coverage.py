@@ -121,3 +121,49 @@ def test_archive_replay_scores_only_locked_results(monkeypatch, tmp_path):
     path.write_text(json.dumps(predictions))
     with pytest.raises(ValueError, match="Invalid retrieval"):
         score_swe_paths.score(None, tmp_path, path, score_swe_paths.digest(path))
+
+
+def test_first_choice_panels_and_scoring_require_four_matching_arms(monkeypatch, tmp_path):
+    import json
+    from scripts import score_swe_choice as scoring, swe_path_choice as chooser
+
+    ranking = tmp_path/"ranking.json"
+    archive = tmp_path/"base.tgz"
+    archive.write_bytes(b"fixture")
+    ranking.write_text(json.dumps([dict(id="x", sha="base", archive=scoring.digest(archive),
+                                        bm25=["a.py"], literal=["b.py"])]))
+    with pytest.raises(ValueError, match="frozen"):
+        chooser.panels(None, ranking)
+    monkeypatch.setattr(chooser, "RANKINGS", scoring.digest(ranking))
+    public = dict(instance_id="x", base_commit="base", problem_statement="hello")
+    monkeypatch.setattr(chooser, "remaining", lambda *_: [public])
+    views = chooser.panels(None, ranking)
+    assert views["bm25"][0]["candidates"] == [{"path": "a.py"}]
+    assert views["literal"][0]["candidates"] == [{"path": "b.py"}]
+    calls = []
+
+    def refs(data, field):
+        calls.append(field)
+        return [dict(instance_id="x", base_commit="base", patch="diff --git a/b.py b/b.py")]
+
+    monkeypatch.setattr(scoring, "remaining", refs)
+    monkeypatch.setattr(scoring, "sources", lambda *_: {"a.py": "a", "b.py": "b"})
+    monkeypatch.setattr(scoring, "RANKINGS", chooser.RANKINGS)
+    for model in ("M0", "R8"):
+        for arm, tasks in views.items():
+            with pytest.raises(FileNotFoundError):
+                scoring.score(None, ranking, tmp_path, tmp_path)
+            assert calls == []
+            path = tasks[0]["candidates"][0]["path"]
+            action = dict(inputs=50, outputs=30, truncated=False, text=(
+                f"<tool_call>\n<function=read_file>\n<parameter=path>\n{path}\n"
+                "</parameter>\n</function>\n</tool_call>"))
+            report = dict(model=model, arm=arm, sha256=chooser.RANKINGS, seconds=10,
+                          rows=[dict(id="x", path=path, action=action)])
+            (tmp_path/f"{model}-{arm}.json").write_text(json.dumps(report))
+    result = scoring.score(None, ranking, tmp_path, tmp_path)
+    assert calls == ["patch"]
+    assert result["changed"] == ["x"]
+    assert result["paired"]["M0-bm25 to M0-literal"]["wins"] == ["x"]
+    assert result["arms"]["R8-bm25"]["hit"] == 0
+    assert result["arms"]["R8-literal"]["hit"] == 1

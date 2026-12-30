@@ -93,3 +93,18 @@ python -m scripts.score_swe_paths --data "$DEV" --archives "$OTHER_SOURCES" --re
 15 题均为单文件题，15 个参考文件都在索引内，新建、缺失、过滤均为 0。主分母和可索引分母一致，多文件项仍无数据。前 8 名任一命中、完整覆盖、两种召回率均由 12/15（80.0%）升至 13/15（86.7%）。有文件名提示时为 6/7 → 7/7，未写文件名时均为 6/8。排序改变了 5 题，其中 3 题候选集合改变。完整覆盖新增 1 题，损失 0 题，达到预设检索判据，配对差值 95% 区间为 −25.2 至 +35.7 个百分点。
 
 结果只支持保留一个检索候选方案。下一步在这 15 题冻结的两套排序上比较两种权重的真实首次选择，检验新增候选是否被选中、顺序改变是否造成回退。该检查属于同一批开发题的后续分析，不能代替跨仓库验证，也不能用于训练。
+
+### 首次读取的四组复核
+
+复用已锁定的 15 对排序，保留全部题目。原模型、R8 各自对 BM25 和文件名优先顺序做一次只显示路径的首次选择。沿用原来的模板、种子、批量、上下文和生成预算。四组各生成 15 次，完整问题只用于检索，选择时仍只显示前 640 token。运行前检查两组最长输入均为 1167 token。累计输入分别为 13249 和 13251 token。
+
+事先约定主指标为全部 15 题的首次读取命中数。分别比较排序和模型的配对得失，另列排序发生变化的 5 题、合法调用数、截断、token 和耗时。只有两种权重下命中都增加、无逐题回退、合法调用数不降，才支持继续验证该检索方案。四组输出落盘后才在独立进程评分。此检查不改变训练门槛或默认权重。
+
+```bash
+python -m scripts.swe_path_choice --data "$DEV" --rankings rankings.json \
+  --model "$MODEL" --adapter "$R8" --output choices
+sha256sum choices/*.json > choices.sha256
+python -m scripts.score_swe_choice --data "$DEV" --rankings rankings.json \
+  --archives "$OTHER_SOURCES" --results choices --output first-read.json
+sha256sum -c choices.sha256
+```

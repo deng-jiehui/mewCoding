@@ -26,6 +26,19 @@ def summarize(rows):
                 reads={r["id"]: r["read_digest"] for r in selected})
 
 
+def score_call(row, task, files, expected):
+    a = row["action"]
+    path = selection(a["text"], task["candidates"])
+    if (path != row["path"] or not 1 <= a["outputs"] <= 96 or
+            (a["truncated"] and (a["text"] or a["outputs"] != 96))):
+        raise ValueError("Malformed prediction")
+    if path is not None:
+        # Bounded read in a virtual source tree, no filesystem dispatch.
+        content = files[path][:4096]
+        row["read_digest"] = hashlib.sha256(content.encode()).hexdigest()
+    row.update(hit=path in expected, **{k: a[k] for k in ("inputs", "outputs", "truncated")})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("tasks", "data", "archives", "results"):
@@ -57,16 +70,7 @@ def main():
         task["top8"] = bool(set(candidates) & expected)
         for r in reports.values():
             row = r["rows"][i]
-            a = row["action"]
-            path = selection(a["text"], task["candidates"])
-            if (path != row["path"] or not 1 <= a["outputs"] <= 96 or
-                    (a["truncated"] and (a["text"] or a["outputs"] != 96))):
-                raise ValueError("Malformed prediction")
-            if path is not None:
-                # Bounded read in a virtual source tree, no filesystem dispatch.
-                content = files[path][:4096]
-                row["read_digest"] = hashlib.sha256(content.encode()).hexdigest()
-            row.update(hit=path in expected, **{k: a[k] for k in ("inputs", "outputs", "truncated")})
+            score_call(row, task, files, expected)
     for cohort, ids in [("fresh", FRESH), ("prior", PRIOR), ("all", IDS)]:
         group = [t for t in tasks if t["id"] in ids]
         stats = {name: summarize([r for r in report["rows"] if r["id"] in ids])

@@ -133,15 +133,19 @@ def selection(text, candidates):
 
 
 def run(args):
+    tasks = json.loads(args.tasks.read_text("utf-8"))
+    if [t["id"] for t in tasks] != list(IDS):
+        raise ValueError("Wrong task cohort")
+    predict_panels(args, {"paths": tasks, "lines": tasks}, digest(args.tasks))
+
+
+def predict_panels(args, panels, checksum):
     import torch
     from peft import PeftModel
     from transformers import AutoTokenizer, Qwen3_5ForCausalLM, set_seed
 
     if digest(args.adapter/"adapter_model.safetensors") != R8_SHA256:
         raise ValueError("Wrong adapter")
-    tasks = json.loads(args.tasks.read_text("utf-8"))
-    if [t["id"] for t in tasks] != list(IDS):
-        raise ValueError("Wrong task cohort")
     args.output.mkdir(exist_ok=False, parents=True)
     set_seed(42)
     tok = AutoTokenizer.from_pretrained(args.model, local_files_only=True, padding_side="left")
@@ -151,7 +155,7 @@ def run(args):
     for name in ("M0", "R8"):
         if name == "R8":
             model = PeftModel.from_pretrained(model, args.adapter, local_files_only=True).eval()
-        for arm in ("paths", "lines"):
+        for arm, tasks in panels.items():
             prompts = [prompt(tok, t, arm=="lines") for t in tasks]
             print("start", name, arm, flush=True)
             start = time.perf_counter()
@@ -160,7 +164,7 @@ def run(args):
                 path = selection(a["text"], t["candidates"])
                 rows.append(dict(id=t["id"], path=path, action=a))
             report = dict(model=name, arm=arm, seconds=time.perf_counter()-start,
-                          sha256=digest(args.tasks), rows=rows)
+                          sha256=checksum, rows=rows)
             write(args.output/f"{name}-{arm}.json", report)
             print(name, arm, sum(r["path"] is not None for r in rows), report["seconds"], flush=True)
 
