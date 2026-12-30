@@ -156,7 +156,7 @@ def predict_panels(args, panels, checksum):
         if name == "R8":
             model = PeftModel.from_pretrained(model, args.adapter, local_files_only=True).eval()
         for arm, tasks in panels.items():
-            prompts = [prompt(tok, t, arm=="lines") for t in tasks]
+            prompts = [prompt(tok, t, arm in ("lines", "scoped")) for t in tasks]
             print("start", name, arm, flush=True)
             start = time.perf_counter()
             rows = []

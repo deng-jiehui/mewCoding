@@ -147,3 +147,47 @@ python -m scripts.score_gym_read --data "$GYM_TRAIN" --archives "$GYM_SOURCES" \
   --tasks gym-tasks.json --results gym-choices --output gym-scores.json
 sha256sum -c gym.sha256
 ```
+
+### 首批 12 道训练题结果
+
+四组均正确解析并读取 12 次，截断 0 次。每题只有一个参考文件，首次读取命中、完整覆盖和文件召回均为 7/12。在相同观察下，原模型和 R8 的逐题调用记录完全相同。
+
+| 权重 | 观察 | 命中 | 输入 / 输出 token | CPU 秒 |
+| --- | --- | ---: | ---: | ---: |
+| 原模型 | 路径 | 7/12 | 10694 / 368 | 272.40 |
+| 原模型 | 路径与定义名 | 7/12 | 10841 / 369 | 277.03 |
+| R8 | 路径 | 7/12 | 10694 / 368 | 283.40 |
+| R8 | 路径与定义名 | 7/12 | 10841 / 369 | 289.92 |
+
+前八名覆盖 10/12，其中 7/10 首选正确。四组共有 5 道独立失败，按实例去重。两种权重增加定义名后都新增 0 题、退化 0 题，净变化的保守配对 95% 区间为 −30.6 至 +30.6 个百分点。没有产生符合规则的纠正轨迹，未达继续训练的条件。
+
+| 仓库 | 四组均命中 | 未进入候选 | 在候选内但选错 |
+| --- | --- | --- | --- |
+| Dask | 6801、6818 | 10972、6626 | 无 |
+| Pydantic | 5662、5706、6043 | 无 | 5386 |
+| mypy | 10284、10308 | 无 | 10174、10382 |
+
+两道 Dask 题的参考文件都已被索引。6626 是唯一随证据改变选择的题，两次均未命中。另三道选择错误中，只有 Pydantic 5386 的参考候选带有匹配的定义名。仅要求公开问题与声明名称精确匹配，不能充分提供区分文件的依据。训练诊断不计作正式修复分数。独立评分重放与保存的结果逐字节相同，扩展错误归因后原有各指标仍一致。
+
+### 另三个训练仓库的对照方案
+
+[RepoNav 原文](https://arxiv.org/html/2609.08355v1)于 2026-09-08 公开，[官方实现](https://github.com/CCChz233/reponav)比较片段检索与按文件组织的结构化导航。此次仅借用其中一项思路，检验与问题匹配的源码行所在的类或函数能否帮助区分文件。不实现整套树形导航，不增加交互轮数。[SWE-Gym 论文](https://arxiv.org/abs/2412.21139)和[实现](https://github.com/SWE-Gym/SWE-Gym)使用可执行环境和测试验证软件工程轨迹，当前验证只覆盖首次文件读取。
+
+仍取同一版本的 SWE-Gym Lite train，限定 iterative/dvc、facebookresearch/hydra、modin-project/modin。按实例 ID 字典序各取前四题，共 12 题，取样在查看正文和补丁前固定。对照首批训练题检查仓库、起始提交、问题和实例 ID 均无重复。两批结果分别统计。预检不读取 SWE-bench 开发或最终评测答案。
+
+原模型、R8 各比较三种观察，共六组。使用相同的八个候选和顺序，完整问题用于 BM25 和文件名优先检索。问题展示前 640 token，单次调用最多 96 token，上下文 2048，CPU FP32，种子 42，批量 4。每组单独统计实际输入、输出和耗时。
+
+1. paths 只展示路径。
+2. lines 在每条路径后展示最多 32 token 的源码。按可见问题词的逆文档频率之和选择一行，只看每行前 200 字符，同分选最早出现者，无匹配留空。
+3. scoped 在同一行后附上由 Python 语法树解析出的所属类或函数名，合计最多 48 token。没有所属定义或解析失败时保持原行。仓库代码不导入、不执行。
+
+主要比较 scoped 与 lines，同时报告相对 paths 的逐题得失。六组全部落盘后才在单独进程读取训练补丁。只有同一权重的两个对照都选错而 scoped 实际读对唯一参考文件，才记为纠正候选。跨模型按实例去重。仅当多仓库有独特纠正且两种权重相对各自两个对照均有净收益、无退化，才值得继续复核。预检不会自动启动训练，不改变权限路线的晋级条件或默认权重。
+
+```bash
+python -m scripts.gym_read_probe --scope --data "$GYM_TRAIN" --archives "$SCOPE_SOURCES" \
+  --model "$MODEL" --adapter "$R8" --tasks scope-tasks.json --output scope-choices
+sha256sum scope-tasks.json scope-choices/*.json > scope.sha256
+python -m scripts.score_gym_read --scope --data "$GYM_TRAIN" --archives "$SCOPE_SOURCES" \
+  --tasks scope-tasks.json --results scope-choices --output scope-scores.json
+sha256sum -c scope.sha256
+```
