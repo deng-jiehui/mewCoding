@@ -11,7 +11,10 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from mewcode.permission.engine import PermissionEngine
+from mewcode.permission.rules import Rule
 from mewcode.tools.base import ToolContext
+from mewcode.tools.registry import ToolRegistry
 from mewcode.tools.file_tools import EditFileTool, ReadFileTool
 
 from .edits import parse_edit
@@ -51,7 +54,8 @@ def schema(files, bind):
     }}
 
 
-def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False, current=False, recovery=None):
+def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False, current=False,
+           recovery=None, native_calls=None):
     if (current and recovery) or ((current or recovery) and (not previous or allow_pair)):
         raise ValueError("Observation and recovery require separate serial histories")
     tools = [schema(files, bind)]
@@ -69,7 +73,16 @@ def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False, current=
         {"role": "system", "content": instructions},
         {"role": "user", "content": issue + "\n" + label + "\n" + workspace},
     ]
-    if previous:
+    if native_calls:
+        if not previous or recovery or allow_pair or current:
+            raise ValueError("Expected one serial history")
+        calls = [{"id": f"call_{i}", "type": "function",
+                  "function": {"name": "edit_file", "arguments": args}}
+                 for i, args in enumerate(native_calls)]
+        messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+        messages.extend({"role": "tool", "content": previous[1], "tool_call_id": c["id"]}
+                        for c in calls)
+    elif previous:
         response, feedback = previous
         messages += [{"role": "assistant", "content": response},
                      {"role": "user", "content": "工具反馈：" + feedback}]
@@ -88,12 +101,20 @@ async def _apply(files, args):
             file = root / name
             file.parent.mkdir(exist_ok=True, parents=True)
             file.write_bytes(text.encode())
-        ctx = ToolContext(root)
         name = args["path"]
-        read = await ReadFileTool().run(ctx, name)
+        if name not in files:
+            return "wrong_path", files
+        # Grant only this fixture path, in memory, for this isolated operation.
+        registry = ToolRegistry()
+        permission = PermissionEngine(root, mode="strict")
+        for tool in (ReadFileTool(), EditFileTool()):
+            registry.register(tool)
+            permission.rules.add_session(Rule("allow", tool.name, name, "session"))
+        ctx = ToolContext(root, permission=permission, allowed_tools=frozenset({"read_file", "edit_file"}))
+        read = await registry.execute(ctx, "read_file", {"path": name})
         if read.is_error:
-            raise RuntimeError(read.content)
-        result = await EditFileTool().run(ctx, **args)
+            return "rejected_edit", files
+        result = await registry.execute(ctx, "edit_file", args)
         if result.is_error:
             return "rejected_edit", files
         return "applied", {**files, name: (root / name).read_bytes().decode()}

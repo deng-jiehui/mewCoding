@@ -47,3 +47,5 @@ CUDA_VISIBLE_DEVICES=0 python -m mewcode.training.grpo \
 [双文件调用对照](paired-edits.md)复核第 7 轮的回退原因，记录独立的工具协议开发实验。
 
 [工作区刷新与恢复轮对照](edit-observation.md)记录相同预算下的观察变化和额外生成开销。
+
+[单调用约束与第 8 轮迁移检查](tool-protocol.md)记录原生工具历史、解码干预、撤掉约束后的四组对照及 BFCL 并行调用回归。

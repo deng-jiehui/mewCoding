@@ -12,7 +12,7 @@ from mewcode.training.workspace import (
 )
 
 
-def generate(model, tok, texts, *, sampling=False):
+def generate(model, tok, texts, *, sampling=False, processor=None):
     import torch
 
     for index in range(0, len(texts), 4):
@@ -23,6 +23,7 @@ def generate(model, tok, texts, *, sampling=False):
         with torch.inference_mode():
             result = model.generate(
                 **batch, do_sample=sampling, max_new_tokens=160,
+                **({"logits_processor": [processor]} if processor is not None else {}),
                 **(dict(temperature=0.8, top_p=0.95, top_k=0) if sampling else {}),
                 pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id,
             )
