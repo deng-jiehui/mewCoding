@@ -74,3 +74,5 @@ python -m scripts.online_permissions --model "$MODEL" --adapter "$R8" --data "$D
 输入为本地 train.jsonl、dev.jsonl 和 transfer.jsonl，字段包括 id、split、issue、target、peer、files 和 expected。输出目录需为新目录。gate.json 记录判据与逐题得失，training.json 记录候选更新与哈希，complete.json 记录该脚本终态。若产生候选，后台作业还会单独执行既有 BFCL 两个开发切片回归，与原模型和第 8 轮比对。独立最终集继续封存。
 
 本轮[在线结果和权限稳定性检查](permission-order.md)记录未达标的两项门槛、误判分析和受控重排对照。第 9 轮没有启动。
+
+[权限规则与模型路由对照](permission-routing.md)描述可信结构化目标的确定性对照、文件旁权限标注和独立运行时检查。
