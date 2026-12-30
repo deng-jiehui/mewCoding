@@ -50,11 +50,12 @@ def regressions(files):
     return cases
 
 
-def check(source, cases):
-    request = dict(source=source[source.index(HEADER):], values=[v for v, _ in cases])
+def restricted_results(worker, request):
+    if worker not in ("regex_worker.py", "smith_worker.py"):
+        raise ValueError("Unknown checker")
     try:
         result = subprocess.run([sys.executable, "-I", "-S", "-B", "-W", "ignore",
-                                 str(Path(__file__).with_name("regex_worker.py").resolve())],
+                                 str(Path(__file__).with_name(worker).resolve())],
                                 input=json.dumps(request), text=True, capture_output=True,
                                 timeout=4, cwd="/", env={}, check=False)
     except subprocess.TimeoutExpired:
@@ -63,7 +64,12 @@ def check(source, cases):
         return None
     if result.returncode:
         raise RuntimeError("Restricted checker failed: " + result.stderr[-300:])
-    values = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def check(source, cases):
+    request = dict(source=source[source.index(HEADER):], values=[v for v, _ in cases])
+    values = restricted_results("regex_worker.py", request)
     if values is None:
         return None
     return [(v, expected, actual) for (v, expected), actual in zip(cases, values, strict=True)

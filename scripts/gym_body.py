@@ -23,15 +23,17 @@ class Body:
     prefix: str
 
     @classmethod
-    def bind(cls, path, original, header):
+    def bind(cls, path, original, header, *, require_docstring=True):
         """Bind only the final, already identified function in the trusted base file."""
         last = ast.parse(original).body[-1]
         lines = original.splitlines(keepends=True)
         if (not isinstance(last, ast.FunctionDef) or original.count(header) != 1
-                or lines[last.lineno-1].rstrip() != header or not ast.get_docstring(last)
-                or len(last.body) < 2 or last.end_lineno != len(lines)):
-            raise ValueError("Expected a single final function with a docstring")
-        return cls(path, "".join(lines[:last.body[1].lineno-1]))
+                or lines[last.lineno-1].rstrip() != header or last.end_lineno != len(lines)):
+            raise ValueError("Expected a single final function")
+        index = int(ast.get_docstring(last, clean=False) is not None)
+        if (require_docstring and not index) or len(last.body) <= index:
+            raise ValueError("Missing required docstring or implementation")
+        return cls(path, "".join(lines[:last.body[index].lineno-1]))
 
     def translate(self, source, text):
         """Only the validated fixture supplies path and preimage, including on retries."""
