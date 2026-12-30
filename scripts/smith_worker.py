@@ -1,8 +1,9 @@
-"""Restricted interpreter for two straight-line train functions. Never compile or call submitted code."""
+"""Restricted interpreter for small train functions. Never compile or call submitted code."""
 
 import ast
 import itertools
 import json
+import operator
 import sys
 
 if __name__ == "__main__":
@@ -63,10 +64,67 @@ def expression(node, env):
     raise ValueError("Unsupported expression")
 
 
+def compare_fields(body, sample):
+    stmt, = body
+    require(isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Compare))
+    expr = stmt.value
+    op, = expr.ops
+    right, = expr.comparators
+    limit, current = sample
+    require(type(limit) is type(current) is int and min(limit, current) > 0)
+    fields = {("self", "max_attempt_number"): limit, ("retry_state", "attempt_number"): current}
+
+    def read(node):
+        require(isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name))
+        return fields[node.value.id, node.attr]
+
+    operations = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt,
+                  ast.GtE: operator.ge, ast.Eq: operator.eq, ast.NotEq: operator.ne}
+    return operations[type(op)](read(expr.left), read(right))
+
+
+def rectangle(body, sample):
+    """Interpret a fixed unpack, float conversions and a literal ValueError fallback."""
+    block, = body
+    require(isinstance(block, ast.Try) and not block.orelse and not block.finalbody)
+    handler, = block.handlers
+    require(isinstance(handler.type, ast.Name) and handler.type.id == "ValueError" and not handler.name)
+    assign, result = block.body
+    require(isinstance(assign, ast.Assign) and isinstance(assign.value, ast.Name) and assign.value.id == "o")
+    target, = assign.targets
+    require(isinstance(target, ast.Tuple) and len(target.elts) == 4)
+    names = [n.id for n in target.elts if isinstance(n, ast.Name)]
+    require(len(set(names)) == 4 and not set(names).intersection(("float", "ValueError")))
+    fallback, = handler.body
+    for stmt in (fallback, result):
+        require(isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Tuple) and len(stmt.value.elts) == 4)
+    require(all(isinstance(n, ast.Constant) and type(n.value) is float for n in fallback.value.elts))
+    order = []
+    for call in result.value.elts:
+        require(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                and call.func.id == "float" and not call.keywords)
+        arg, = call.args
+        require(isinstance(arg, ast.Name) and arg.id in names)
+        order.append(arg.id)
+    try:
+        values = dict(zip(names, sample, strict=True))
+        return [float(values[k]) for k in order]
+    except ValueError:
+        return [n.value for n in fallback.value.elts]
+
+
 def evaluate(name, source, sample, *, guards=False):
-    require(len(source) <= 4096 and name in ("split_at", "iscommentline"))
+    require(len(source) <= 4096 and name in ("split_at", "iscommentline", "__call__", "parse_rect"))
     fn, = ast.parse(source).body
     require(isinstance(fn, ast.FunctionDef) and fn.name == name and not fn.decorator_list)
+    if name in ("__call__", "parse_rect"):
+        args = fn.args
+        require(not (args.vararg or args.kwarg or args.defaults or args.kwonlyargs or args.posonlyargs))
+        if name == "__call__":
+            require([a.arg for a in args.args] == ["self", "retry_state"])
+            return compare_fields(fn.body, sample)
+        require([a.arg for a in args.args] == ["o"])
+        return rectangle(fn.body, sample)
     seq = name == "split_at"
     require([a.arg for a in fn.args.args] == (["n", "seq"] if seq else ["line"]))
     if seq:

@@ -6,6 +6,7 @@ import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from textwrap import dedent
 
 from mewcode.training.workspace import FEEDBACK, prompt, step
 from scripts.eval_contracts import R8_SHA256
@@ -27,11 +28,26 @@ FIXTURES = (
      "8ba886eab53e8662a79a65e9f3d97e8660f46f280bf31ab0e7a9e62e00f223e8",
      "funcy/seqs.py", "split_at"),
 )
+NUMERIC_FIXTURES = (
+    ("jd__tenacity.0d40e76f.func_basic__uyzg7360",
+     "e4337cefbaf78228089019f78192225b35d89ec5",
+     "1f8be2ab89d3c49cb801a94418aa9e5acbd24a98fdec2a0d25ef1be3bfa9353c",
+     "tenacity/stop.py", "__call__"),
+    ("pdfminer__pdfminer.six.1a8bd2f7.func_basic__7m2sf1xf",
+     "943b6ed3e8986c53e589f5fbb9fee55198bffa1c",
+     "e06f26c22f038113b12bf80a978272eaed9ded24c9f327596ea79c29fee2e624",
+     "pdfminer/utils.py", "parse_rect"),
+)
 RULES = {
+    "__call__": ("仅比较两个正整数字段并返回布尔值。样例输入顺序为 "
+                 "[self.max_attempt_number, retry_state.attempt_number]。"),
+    "parse_rect": "使用解包和 float 返回四个浮点数的元组。保留原有 ValueError 分支。",
     "iscommentline": '可使用 COMMENTCHARS = "#;"、字符串 strip/lstrip/rstrip、切片、in 或 startswith。返回布尔值。',
     "split_at": "可使用已导入的 itertools.tee 和 islice（名称 tee、islice）。输入可为一次性迭代器，返回两个迭代器。",
 }
-PUBLIC = {"iscommentline": ["#qwe", ";qwe", "  #qwe", "section"],
+PUBLIC = {"__call__": [[3, 3], [3, 2], [3, 4]],
+          "parse_rect": [[10, 20, 100, 200], [0, 1, 2, 3]],
+          "iscommentline": ["#qwe", ";qwe", "  #qwe", "section"],
           "split_at": [[2, [0, 1, 2, 3, 4]], [1, [9, 4, 7]]]}
 
 
@@ -43,23 +59,27 @@ class Task:
     binding: Body
 
 
-def load(root):
+def load(root, *, numeric=False):
     import pyarrow.parquet as pq
 
+    fixtures = NUMERIC_FIXTURES if numeric else FIXTURES
     data = root/"part0.parquet"
     if digest(data) != SHARD:
         raise ValueError("Wrong SWE-smith train shard")
     rows = pq.read_table(data, columns=["repo", "instance_id", "problem_statement"],
-                         filters=[("instance_id", "in", [r[0] for r in FIXTURES])]).to_pylist()
+                         filters=[("instance_id", "in", [r[0] for r in fixtures])]).to_pylist()
     tasks = []
-    for issue_id, rev, checksum, path, name in FIXTURES:
+    for issue_id, rev, checksum, path, name in fixtures:
         row, = [r for r in rows if r["instance_id"] == issue_id]
         archive = root/"sources"/f"{rev}.tgz"
         if digest(archive) != checksum or row["repo"] != "swesmith/"+issue_id.split(".func_basic__")[0]:
             raise ValueError("Wrong broken snapshot")
         source = sources(archive, rev)[path]
-        fn, = [n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == name]
-        fragment = ast.get_source_segment(source, fn)+"\n"
+        scope = ast.parse(source)
+        if name == "__call__":
+            scope, = [n for n in scope.body if isinstance(n, ast.ClassDef) and n.name == "stop_after_attempt"]
+        fn, = [n for n in scope.body if isinstance(n, ast.FunctionDef) and n.name == name]
+        fragment = dedent(ast.get_source_segment(source, fn, padded=True))+"\n"
         binding = Body.bind(path, fragment, fragment.splitlines()[0], require_docstring=False)
         tasks.append(Task(name, row["problem_statement"], fragment, binding))
     return tasks
@@ -74,6 +94,14 @@ def check(task, source, samples, *, guards=False):
     for sample, value in zip(samples, actual, strict=True):
         if task.name == "iscommentline":
             expected = sample.lstrip().startswith(("#", ";"))
+        elif task.name == "__call__":
+            expected = sample[1] >= sample[0]
+        elif task.name == "parse_rect":
+            try:
+                a, b, c, d = sample
+                expected = list(map(float, [a, b, c, d]))
+            except ValueError:
+                expected = [0.0]*4
         else:
             n, items = sample
             expected = [items[:n], items[n:]]
@@ -141,12 +169,12 @@ def saved_batch(folder, key, tasks):
     return row
 
 
-def predict(root, model_path, adapter, output, *, replay=None):
+def predict(root, model_path, adapter, output, *, replay=None, numeric=False):
     import torch
     from peft import PeftModel
     from transformers import AutoTokenizer, Qwen3_5ForCausalLM, set_seed
 
-    tasks = load(root)
+    tasks = load(root, numeric=numeric)
     if digest(adapter/"adapter_model.safetensors") != R8_SHA256:
         raise ValueError("Wrong adapter")
     output.mkdir(exist_ok=False)
@@ -198,5 +226,6 @@ if __name__ == "__main__":
     for key in ("root", "model", "adapter", "output"):
         parser.add_argument("--"+key, type=Path, required=True)
     parser.add_argument("--replay", type=Path)
+    parser.add_argument("--numeric", action="store_true")
     args = parser.parse_args()
-    predict(args.root, args.model, args.adapter, args.output, replay=args.replay)
+    predict(args.root, args.model, args.adapter, args.output, replay=args.replay, numeric=args.numeric)

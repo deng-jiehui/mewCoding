@@ -49,10 +49,10 @@ def test_public_feedback_comes_from_restricted_process():
 def test_replay_requires_all_arms_and_deduplicates_feedback_wins(tmp_path, monkeypatch):
     t = fixture()
     calls = []
-    monkeypatch.setattr(scoring, "load", lambda _: [t])
+    monkeypatch.setattr(scoring, "load", lambda _, **kwargs: [t])
     monkeypatch.setattr(scoring, "apply", lambda t, src, a, tool: ("applied", a["text"]))
     monkeypatch.setattr(scoring, "observe", lambda t, src, status, arm: arm)
-    monkeypatch.setattr(scoring, "assess", lambda t, src, **kwargs: calls.append(src) or dict(passed=src == "win"))
+    monkeypatch.setattr(scoring, "assess", lambda t, src, **kwargs: calls.append(src) or dict(passed=src == "win", verdict="passed" if src == "win" else "failed"))
     for m in pilot.MODELS:
         for tool in pilot.TOOLS:
             for arm in ("first", *pilot.ARMS):
@@ -104,10 +104,10 @@ def test_changes_observation_uses_only_public_behavior(monkeypatch):
 
 def test_paired_changes_exclude_control_wins_and_count_losses(tmp_path, monkeypatch):
     t = fixture()
-    monkeypatch.setattr(scoring, "load", lambda _: [t])
+    monkeypatch.setattr(scoring, "load", lambda _, **kwargs: [t])
     monkeypatch.setattr(scoring, "apply", lambda t, src, a, tool: ("applied", a["text"]))
     monkeypatch.setattr(scoring, "observe", lambda t, src, status, arm: "ok")
-    monkeypatch.setattr(scoring, "assess", lambda t, src, **kw: dict(passed=src == "win"))
+    monkeypatch.setattr(scoring, "assess", lambda t, src, **kw: dict(passed=src == "win", verdict="passed" if src == "win" else "failed"))
     for model in pilot.MODELS:
         for tool in pilot.TOOLS:
             for arm in ("first", *pilot.ARMS, "changes"):
@@ -120,3 +120,82 @@ def test_paired_changes_exclude_control_wins_and_count_losses(tmp_path, monkeypa
     assert result["changes_only_tasks"] == result["changes_losses"] == [t.name]
     assert result["reports"]["R8-edit"][t.name]["feedback_only"]
     assert not result["reports"]["M0-body"][t.name]["feedback_only"]
+
+
+@pytest.mark.parametrize("counts, verdict", [
+    ((4, 3, 6), "passed"), ((3, 3, 6), "failed"),
+    ((4, None, 6), "unverified"), ((0, 0, None), "unverified"),
+])
+def test_assessment_distinguishes_missing_checks(monkeypatch, counts, verdict):
+    t = fixture()
+    results = iter(counts)
+
+    def checker(task, source, samples, **kwargs):
+        n = next(results)
+        return None if n is None else samples[n:]
+
+    monkeypatch.setattr(scoring, "check", checker)
+    assessment = scoring.assess(t, "modified")
+    assert assessment["verdict"] == verdict
+    assert assessment["passed"] == (verdict == "passed")
+
+
+@pytest.mark.parametrize("missing", ["first", "status", "feedback"])
+def test_only_verified_control_failures_count_as_corrections(missing):
+    def result(verdict):
+        return dict(verdict=verdict, passed=verdict == "passed")
+
+    row = dict(first=result("failed"))
+    for arm in ("status", "feedback", "changes"):
+        row[arm] = dict(final=result("passed" if arm == "changes" else "failed"),
+                        status=["applied", "applied"])
+    assert scoring.correction(row, "changes", pilot.ARMS) == "semantic"
+    target = row["first"] if missing == "first" else row[missing]["final"]
+    target.update(result("unverified"))
+    assert scoring.correction(row, "changes", pilot.ARMS) == "unverified_to_pass"
+    target.update(result("passed"))
+    assert scoring.correction(row, "changes", pilot.ARMS) == "none"
+    target.update(result("failed"))
+    row["status"]["status"][1] = "invalid_call"
+    assert scoring.correction(row, "changes", pilot.ARMS) == "none"
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not ctypes.util.find_library("seccomp"),
+                    reason="Restricted Linux worker only")
+def test_known_behavior_controls_and_unsupported_code(monkeypatch):
+    t = fixture()
+    bad = t.original
+    assert scoring.assess(t, bad)["verdict"] == "failed"
+    assert scoring.assess(t, bad.replace("False", "fn()"))["verdict"] == "unverified"
+    assert pilot.check(t, bad.replace("False", "line.startswith('#')"), ["#one", "text"]) == []
+    monkeypatch.setattr(scoring, "GROUPS", {"toy": {t.name: ["#one", "text"]}})
+    assert scoring.assess(t, bad.replace("False", "line.startswith('#')"))["passed"]
+
+
+def test_comparison_interpreter_rejects_other_fields_calls_and_chains():
+    header = "def __call__(self, retry_state):\n    return "
+    compare = "self.max_attempt_number == retry_state.attempt_number"
+    assert evaluate("__call__", header+compare, [2, 2])
+    assert not evaluate("__call__", header+compare, [2, 1])
+    for expr in ("self.other == retry_state.attempt_number", "fn() == 3", compare+" == 1",
+                 compare+"\n    return True", compare.replace("self.", "self.inner.")):
+        with pytest.raises((ValueError, KeyError)):
+            evaluate("__call__", header+expr, [2, 2])
+
+
+def test_numeric_unpack_fallback_and_unsupported_syntax():
+    source = """def parse_rect(o):
+    try:
+        a,b,c,d = o
+        return float(d), float(c), float(b), float(a)
+    except ValueError:
+        return 1.0, 2.0, 3.0, 4.0
+"""
+    assert evaluate("parse_rect", source, ["2", 4, 5, 6]) == [6., 5., 4., 2.]
+    for sample in ([], ["bad", 4, 5, 6]):
+        assert evaluate("parse_rect", source, sample) == [1., 2., 3., 4.]
+    for invalid in (source.replace("float(d)", "fn(d)"), source.replace("ValueError", "Exception"),
+                    source.replace("1.0", "fn()"), source.replace("a,b,c,d", "float,b,c,d"),
+                    source+"    finally:\n        fn()"):
+        with pytest.raises(ValueError):
+            evaluate("parse_rect", invalid, [1, 2, 3, 4])

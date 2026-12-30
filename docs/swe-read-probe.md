@@ -326,3 +326,45 @@ python -m scripts.score_smith_feedback --root "$SMITH" --predictions predictions
   --guards --changes changes --output compared.json
 sha256sum -c predictions.sha256 changes.sha256
 ```
+
+### 全部公开样例的反馈结果及复评
+
+在 4 种模型和接口组合上，只给状态、给首个失败、给全部公开样例对照均为 1/2。首轮通过的 split_at 在每组都保持公开 2/2、回归 3/3、未反馈 6/6。没有新增完整修复、整题退化或截断。下表只列全部公开样例反馈后的 iscommentline，成本包含同批两题和共享首轮。
+
+| 模型和接口 | 公开 | 回归 | 未反馈 | 输入 / 输出 token | 新增二轮生成秒数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| M0 edit_file | 1/4 | 0/3 | 2/6 | 3379 / 417 | 85.80 |
+| M0 replace_body | 3/4 | 0/3 | 4/6 | 2773 / 149 | 45.73 |
+| R8 edit_file | 1/4 | 0/3 | 2/6 | 3379 / 417 | 87.23 |
+| R8 replace_body | 未验证 | 未验证 | 未验证 | 2744 / 110 | 复用 |
+
+两个 edit_file 结果都把两种注释字符当成一个连续前缀。相比仅反馈首个失败，公开从 0/4 到 1/4，未反馈从 0/6 到 2/6。M0 的精简接口只去掉尾部空白。这三组均未保住缺陷版本已能识别的三个缩进注释。R8 精简接口产生嵌套函数，超出受限解释器范围，整批反馈相同，直接复用。没有足够的纠正轨迹支持训练。
+
+[Agent Error Dataset](https://arxiv.org/abs/2609.40111) 于 2026-09-30 首发，保留轨迹和执行信息，并在支持重放时从相同状态比较纠正和重试。这里保留原通过判据与预测，单独记录检查结果。任一组缺失、超时或不支持均记为未验证。其余按全部通过或存在行为错误划分。只有首轮确实编辑、首轮和较弱对照全部确认有错、对照调用有效、目标组再次编辑且全部通过时才计独有语义纠正。未验证转为通过单列，首轮通过后无法再验证也与确认退化分开。
+
+已用已知正确、错误和超出语法范围的输入检查评分器。原版、支持判空的复评、全部公开样例对照三批冻结预测的历史字段均重现。最后一批中，每种反馈方式的 8 条记录均为 4 条通过、3 条确认错误、1 条未验证，未验证转为独有通过 0 条。每批只涉及两个独立任务。
+
+### 两个独立训练仓库的数值行为预检
+
+沿用上述 [SWE-smith 官方实现](https://github.com/SWE-bench/SWE-smith)的缺陷分支和同一训练分片。另选边界比较与坐标顺序两个任务，检查反馈能否纠正可验证的错误，同时保留既有行为。仅按公开描述预定位，不加载上游代码，不读取参考补丁。受限解释器只对指定字段做比较，或解释四项解包、浮点转换和字面量异常返回。语法范围外的合法实现也可能无法验证。
+
+| 训练实例 | 缺陷版本 | 基线公开失败 | 回归通过 | 未反馈检查数 |
+| --- | --- | ---: | ---: | ---: |
+| jd__tenacity.0d40e76f.func_basic__uyzg7360 | e4337cefbaf78228089019f78192225b35d89ec5 | 1/3 | 3/3 | 6 |
+| pdfminer__pdfminer.six.1a8bd2f7.func_basic__7m2sf1xf | 943b6ed3e8986c53e589f5fbb9fee55198bffa1c | 2/2 | 3/3 | 6 |
+
+在独立目录复现，沿用分片和压缩包命名规则。固定两种权重、两种接口、三种反馈，按模型与接口共享首轮，继续使用相同的两轮预算和解码配置。保存预测后再统一评分。只做本地函数级诊断，未运行官方 SWE-bench 仓库测试，不用于晋级。
+
+```bash
+set -e
+export CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=4
+python -m scripts.score_smith_feedback --numeric --root "$SMITH" --output base.json
+args=(--numeric --root "$SMITH" --model "$MODEL" --adapter "$R8")
+nice -n 15 python -m scripts.smith_feedback "${args[@]}" --output predictions
+sha256sum predictions/*.json > predictions.sha256
+nice -n 15 python -m scripts.smith_feedback "${args[@]}" --replay predictions --output changes
+sha256sum changes/*.json > changes.sha256
+python -m scripts.score_smith_feedback --numeric --root "$SMITH" --predictions predictions \
+  --changes changes --output scores.json
+sha256sum -c predictions.sha256 changes.sha256
+```
