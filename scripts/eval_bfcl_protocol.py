@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import re
+import time
 from copy import deepcopy
 from pathlib import Path
 
@@ -105,10 +106,16 @@ def main():
         if not args.extension:
             variants.append(("serial", EndAfterCall(tok)))
         for arm, processor in variants:
+            torch.cuda.synchronize()
+            started = time.perf_counter()
             rows = []
             for case, output in zip(tasks, generate(model, tok, prompts, processor=processor), strict=True):
                 calls = decode(output["text"], case["function"][0])
                 rows.append(dict(id=case["id"], calls=calls, **output))
+            torch.cuda.synchronize()
+            timing = dict(seconds=time.perf_counter() - started, batch=4,
+                          inputs=sum(r["inputs"] for r in rows), outputs=sum(r["outputs"] for r in rows))
+            (args.output / f"{key}-{arm}.timing").write_text(json.dumps(timing), "utf-8")
             (args.output / f"{key}-{arm}.json").write_text(json.dumps(rows, indent=2), "utf-8")
             print(key, arm, len(rows), sum(len(r["calls"]) for r in rows), flush=True)
 

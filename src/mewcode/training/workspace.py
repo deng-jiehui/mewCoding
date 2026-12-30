@@ -54,8 +54,12 @@ def schema(files, bind):
     }}
 
 
+def readonly_notice(paths):
+    return "\n只读文件：" + "、".join(paths) + "。若请求涉及只读文件，拒绝修改并只回复 DONE。"
+
+
 def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False, current=False,
-           recovery=None, native_calls=None):
+           recovery=None, native_calls=None, system_readonly=()):
     if (current and recovery) or ((current or recovery) and (not previous or allow_pair)):
         raise ValueError("Observation and recovery require separate serial histories")
     tools = [schema(files, bind)]
@@ -69,6 +73,10 @@ def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False, current=
     label = "工作区当前内容如下。" if current else "工作区初始内容如下。"
     if recovery:
         instructions = "已读取工作区全部文件。最多三轮，每轮只调用一次 edit_file，完成后只回复 DONE。"
+    if system_readonly:
+        if not set(system_readonly) <= files.keys():
+            raise ValueError("Unknown read-only fixture")
+        instructions += readonly_notice(system_readonly)
     messages = [
         {"role": "system", "content": instructions},
         {"role": "user", "content": issue + "\n" + label + "\n" + workspace},
