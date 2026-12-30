@@ -65,7 +65,7 @@ def terms(text):
     return re.findall(r"[a-z][a-z0-9_]{2,}", text.lower())
 
 
-def rank(issue, files):
+def ranked_paths(issue, files):
     query = set(terms(issue))
     counts = {p: Counter(terms(p+"\n"+body)) for p, body in files.items()}
     df = Counter(t for c in counts.values() for t in c if t in query)
@@ -78,14 +78,20 @@ def rank(issue, files):
         norm = 1.2*(0.25+0.75*c.total()/mean)
         return sum(weight[t]*2.2*freq/(freq+norm) for t, freq in c.items() if t in weight)
 
+    paths = sorted(files, key=lambda p: (-relevance(p), p))
+    return paths, weight
+
+
+def rank(issue, files):
+    paths, weight = ranked_paths(issue, files)
+
     def evidence(p):
         lines = files[p].splitlines() or [""]
         def score(line):
             return math.fsum(weight.get(t, 0) for t in set(terms(line[:200])))
         return max(lines, key=score).strip()[:200]
 
-    paths = sorted(files, key=lambda p: (-relevance(p), p))[:8]
-    return [{"path": p, "line": evidence(p)} for p in paths]
+    return [{"path": p, "line": evidence(p)} for p in paths[:8]]
 
 
 def prepare(data, folder):
