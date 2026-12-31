@@ -130,3 +130,24 @@ def test_next_shards_exclude_entire_previous_review_before_message_parsing(tmp_p
     previous.write_text("{}")
     with pytest.raises(ValueError, match="Wrong dataset revision"):
         admission.build(tmp_path, tmp_path, control, previous=previous)
+
+
+def test_coverage_counts_repeated_ids_and_stops_before_replay(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+
+    tasks = {"x": {"repo": "a.123"}, "y": {"repo": "a.456"}}
+    sources = {5: tmp_path/"five", 6: tmp_path/"six"}
+    for shard, ids in [(5, ["x", "y", "outside"]), (6, ["x"])]:
+        pq.write_table(pa.table(dict(instance_id=ids, resolved=[True]*len(ids))), sources[shard])
+    ledger = dict(records=[dict(repo="a.123", shard=5, status="awaiting_review"),
+                           dict(repo="a.456", shard=5, status="awaiting_review"),
+                           dict(repo="a.123", shard=6, status="duplicate_task_or_trace")],
+                  pending_by_repo={"a": 2}, max_after_repo_cap=2, screened_by_shard={5: 2, 6: 1})
+    result = admission.coverage(sources, tasks, ledger)
+    assert result["distinct_screened"] == 2 and result["screened_repos"] == 1
+    assert result["per_shard"][5]["rows"] == 3 and result["per_shard"][5]["matched"] == 2
+    assert result["pending"] == 2 and result["pending_repos"] == 1
+    assert result["max_after_repo_cap"] == 2 and result["stop_before_replay"]
+    with pytest.raises(ValueError, match="repository cap"):
+        admission.coverage(sources, tasks, dict(ledger, max_after_repo_cap=12))

@@ -105,7 +105,32 @@ NEXT_TOOLS = {
 }
 
 
-def build(train_dir, tool_dir, panel_path, *, previous=None):
+def coverage(sources, tasks, ledger):
+    """Count rows and unique IDs separately. Read no code or tool messages."""
+    import pyarrow.parquet as pq
+
+    counts = Counter(slug(r["repo"]) for r in ledger["records"] if r["status"] == "awaiting_review")
+    cap = sum(min(3, n) for n in counts.values())
+    if dict(counts) != ledger["pending_by_repo"] or cap != ledger["max_after_repo_cap"]:
+        raise ValueError("Inconsistent repository cap")
+    seen, per_shard = set(), {}
+    for shard, path in sources.items():
+        table = pq.read_table(path, columns=["instance_id", "resolved"])
+        matched = [r for r in table.to_pylist() if r["instance_id"] in tasks]
+        ids = [r["instance_id"] for r in matched if r["resolved"] is True]
+        if len(ids) != ledger["screened_by_shard"][shard]:
+            raise ValueError("Inconsistent screened count")
+        seen.update(ids)
+        per_shard[shard] = dict(rows=len(table), matched=len(matched), screened=len(ids),
+                                distinct=len(set(ids)), structural=sum(
+                                    r["shard"] == shard for r in ledger["records"]))
+    return dict(per_shard=per_shard, distinct_screened=len(seen),
+                screened_repos=len({slug(tasks[k]["repo"]) for k in seen}),
+                pending=sum(counts.values()), pending_repos=len(counts),
+                max_after_repo_cap=cap, stop_before_replay=cap < 12 or len(counts) < 4)
+
+
+def build(train_dir, tool_dir, panel_path, *, previous=None, coverage_path=None):
     import pyarrow.parquet as pq
 
     panel = json.loads(checked(panel_path, PANEL).read_bytes())
@@ -140,6 +165,8 @@ def build(train_dir, tool_dir, panel_path, *, previous=None):
     if previous is not None:
         ledger.update(previous_sha256=PREVIOUS, tool_shards=hashes,
                       screened_by_shard=dict(zip(hashes, screened, strict=True)))
+    if coverage_path is not None:
+        freeze(coverage_path, coverage(sources, tasks, ledger))
     return ledger
 
 
@@ -148,5 +175,10 @@ if __name__ == "__main__":
     for key in ("train_dir", "tool_dir", "panel_path", "output"):
         parser.add_argument(key, type=Path)
     parser.add_argument("--previous", type=Path, help="Pinned 00-03 ledger, selects independent 05-07")
+    parser.add_argument("--coverage", type=Path, help="Separate static counts, never an admission decision")
     args = parser.parse_args()
-    print(freeze(args.output, build(args.train_dir, args.tool_dir, args.panel_path, previous=args.previous)))
+    if args.coverage is not None and args.coverage.resolve() == args.output.resolve():
+        parser.error("Use separate coverage and ledger paths")
+    ledger = build(args.train_dir, args.tool_dir, args.panel_path, previous=args.previous,
+                   coverage_path=args.coverage)
+    print(freeze(args.output, ledger))
