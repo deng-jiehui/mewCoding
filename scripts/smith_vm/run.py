@@ -58,7 +58,7 @@ def main():
                 raise RuntimeError("Control did not reproduce")
         print("controls passed", flush=True)
         results = {}
-        for i in (3, 4, 0, 5, 1, 2, 6):
+        for i in (6, 1, 2, 0, 3, 4, 5):
             if f"{i}-base" not in plan:
                 continue
             rows = {}

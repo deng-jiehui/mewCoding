@@ -1,0 +1,10 @@
+941ca0b2e73d26522f75a801b1bf529afa5ceb2ac9b00cbf324b59f474cae813  deb/libmpdec3_2.5.1-2build2_amd64.deb
+598ef8783e9923172f702ecc1ebe01500e210019f7256490e1f245f3dc3be0e7  deb/libpython3.10-minimal_3.10.12-1~22.04.19_amd64.deb
+1bcd40f2884d10edec8e077bdc2d3c77cc3269c7a8dcfbe195832f6bc11aca0c  deb/libpython3.10-stdlib_3.10.12-1~22.04.19_amd64.deb
+15449f2fcfc4f051c0f30f25856878df4c3e1c6dbbdc6d7d249da2f57ad92bd2  deb/python3.10-minimal_3.10.12-1~22.04.19_amd64.deb
+3111b9d131c238bec2f8f516e123e14ba243563fb135d3fe885990585aa7795b  extra/exceptiongroup-1.2.2-py3-none-any.whl
+b098603b3883cc9f38f121c872ba0cc4600d9f92020c5ddcb8f4fe84d941aa5f  extra/jellyfish-1.1.3-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+712f562c5e64dd0398d3570fe99f8fbb88acec7cc431f101cb66c9d22d74c542  extra/levenshtein-0.27.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+7b2e2aa7b00e05bb3f7650eb506fc89f474f70493271a35c242d9a92188ad3dd  extra/pylev-1.4.0-py2.py3-none-any.whl
+5d765d8df20fa316f95d8243d07c3cb74acd398e8b6e8106ac7e9eee7f1311a2  extra/pyxdameraulevenshtein-1.9.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
+2d18228a2390375cf45726ce1af9d36ff3dc1f11dce9775eae1f1b13ac6ec50f  extra/rapidfuzz-3.13.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl

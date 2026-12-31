@@ -21,8 +21,14 @@ for kind, limit in [(resource.RLIMIT_CORE, 0), (resource.RLIMIT_CPU, 1100), (res
 assert os.getuid() == 0 and {n for _, n in socket.if_nameindex()} == {"lo"}
 assert not Path("/root").exists() or not list(Path("/root").iterdir())
 assert not any(Path(p).exists() for p in ("/home/dev", "/var/run/docker.sock", "/run/podman", "/root/.ssh", "/root/.config"))
-assert {line.split()[1] for line in Path("/proc/mounts").read_text().splitlines()} <= {
-    "/", "/proc", "/sys", "/dev", "/tmp"}
+mounts = {fields[1]: fields for fields in map(str.split, Path("/proc/mounts").read_text().splitlines())}
+assert set(mounts) <= {"/", "/proc", "/sys", "/dev", "/tmp", "/dev/shm"}
+assert mounts["/dev/shm"][2] == "tmpfs"
+assert {"nosuid", "nodev", "noexec"} <= set(mounts["/dev/shm"][3].split(","))
+assert os.statvfs("/dev/shm").f_blocks * os.statvfs("/dev/shm").f_frsize <= 32 << 20
+if Path("/testbed/src/typeguard").is_dir():
+    env["PYTEST_PLUGINS"] = "typeguard._pytest_plugin"
+    env["COLUMNS"] = "240"  # Preserve single-line mypy diagnostics for the CLI parser.
 assert not any(p.name.isdigit() and (p/"exe").exists() and int(p.name) not in (1, os.getpid())
                for p in Path("/proc").iterdir())
 print("MEW_GUEST_OK", flush=True)
