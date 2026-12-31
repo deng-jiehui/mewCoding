@@ -89,9 +89,9 @@ def call(path, old, new):
     return text
 
 
-def pair(messages, files):
-    """Find a candidate single-edit correction. Never run or trust the logged shell commands."""
-    edits, failures, match = [], {}, None
+def chain(messages, files):
+    """Find the final candidate correction chain. Never run or trust the logged shell commands."""
+    edits, failures, match, outside = [], {}, None, 0
     for a, b in zip(messages, messages[1:]):
         e = event(a, b)
         if not e:
@@ -100,6 +100,7 @@ def pair(messages, files):
         if kind == "edit":
             path = key.removeprefix("/testbed/")
             if path not in files:
+                outside += 1
                 continue  # Helpers outside the source snapshot are never staged.
             _, args, _ = linked_call(a, b)
             if key != "/testbed/"+path or not isinstance(args.get("new_str"), str):
@@ -114,9 +115,14 @@ def pair(messages, files):
                 match = (before, len(edits), observation)
     if match is None or match[1] != len(edits):
         raise ValueError("Unmatched final state")
-    if match[1] - match[0] != 1:
+    return edits, match[0], match[2], outside
+
+
+def pair(messages, files):
+    edits, before, observation, _ = chain(messages, files)
+    if len(edits) - before != 1:
         raise ValueError("Multiple target edits")
-    return edits, match[2]
+    return edits, observation
 
 
 def replay(state, edit):
@@ -162,7 +168,7 @@ def development(tok, issue, files):
     return result
 
 
-def audit(train_dir, tool_dir, panel_path, src, model):
+def audit(train_dir, tool_dir, panel_path, src, model, *, train_probe=training, dev_probe=development):
     import pyarrow.parquet as pq
     from transformers import AutoTokenizer
 
@@ -208,10 +214,10 @@ def audit(train_dir, tool_dir, panel_path, src, model):
         files = sources(checked(src/f"{label}.tgz", archive_sha), rev)
         issue = issues[r["instance_id"]]
         if label.startswith("d"):
-            results[label] = development(tok, issue, files)
+            results[label] = dev_probe(tok, issue, files)
         else:
             try:
-                results[label] = training(tok, issue, files, messages[r["traj_id"]])
+                results[label] = train_probe(tok, issue, files, messages[r["traj_id"]])
             except ValueError as exc:
                 if str(exc) not in {"Unmatched final state", "Unsupported edit", "Multiple target edits",
                                     "Ambiguous source edit", "Non-roundtripping edit"}:

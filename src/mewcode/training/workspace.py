@@ -60,7 +60,8 @@ def readonly_notice(paths):
 
 def prompt(tok, issue, files, bind, previous=None, *, allow_pair=False, current=False,
            recovery=None, native_calls=None, system_readonly=()):
-    if (current and recovery) or ((current or recovery) and (not previous or allow_pair)):
+    # A history-free control may also see the current snapshot.
+    if (current and recovery) or (recovery and not previous) or ((current or recovery) and allow_pair):
         raise ValueError("Observation and recovery require separate serial histories")
     tools = [schema(files, bind)]
     workspace = "\n".join(f"{p}\n```python\n{files[p]}```" for p in sorted(files))

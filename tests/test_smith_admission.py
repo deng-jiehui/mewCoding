@@ -100,3 +100,33 @@ def test_parquet_filter_before_decoding_and_revision_lock(tmp_path, monkeypatch)
     source.write_bytes(b"changed")
     with pytest.raises(ValueError, match="Wrong dataset revision"):
         admission.build(tmp_path, tmp_path, control)
+
+
+def test_next_shards_exclude_entire_previous_review_before_message_parsing(tmp_path, monkeypatch):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+
+    control = tmp_path/"panel.json"
+    monkeypatch.setattr(admission, "PANEL", freeze(control, panel()))
+    previous = tmp_path/"prior.json"
+    old = dict(repo="pallets__click.old", issue_sha256=digest("other"), image_name="old",
+               traj_id="previous", status="duplicate_issue_or_edit",
+               edit_sha256=admission.edit_hashes(dialogue()))
+    monkeypatch.setattr(admission, "PREVIOUS", freeze(previous, dict(records=[old])))
+    train = tmp_path/"train-00000-of-00011.parquet"
+    source = tmp_path/"tool-00005-of-00008.parquet"
+    new = dict(task(2, "pallets__markupsafe.new"), image_name="safe")
+    pq.write_table(pa.Table.from_pylist([task(1), new]), train)
+    rows = [dict(instance_id=task(1)["instance_id"], traj_id="a", messages="invalid", resolved=True),
+            dict(instance_id=new["instance_id"], traj_id="b", messages=json.dumps(dialogue()), resolved=True)]
+    pq.write_table(pa.Table.from_pylist(rows), source)
+    monkeypatch.setattr(admission, "TRAIN", {0: hashlib.sha256(train.read_bytes()).hexdigest()})
+    monkeypatch.setattr(admission, "NEXT_TOOLS", {5: hashlib.sha256(source.read_bytes()).hexdigest()})
+    ledger = admission.build(tmp_path, tmp_path, control, previous=previous)
+    assert ledger["screened_by_shard"] == {5: 1}
+    assert ledger["records"][0]["shard"] == 5
+    assert ledger["records"][0]["status"] == "duplicate_issue_or_edit"
+    assert ledger["max_after_repo_cap"] == 0
+    previous.write_text("{}")
+    with pytest.raises(ValueError, match="Wrong dataset revision"):
+        admission.build(tmp_path, tmp_path, control, previous=previous)

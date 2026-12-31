@@ -67,7 +67,8 @@ def edit_hashes(messages):
 
 
 def queue(matches, panel):
-    seen_tasks, seen_edits, seen_issues = set(), set(), set()
+    seen_tasks, seen_issues = set(), set()
+    seen_edits = {h for r in panel["candidates"] for h in r.get("edit_sha256", ())}
     seen_ids = {r["traj_id"] for r in panel["candidates"]}
     counts = Counter()
     records = []
@@ -96,18 +97,32 @@ def queue(matches, panel):
                 independently_verified=0, training_admitted=0)
 
 
-def build(train_dir, tool_dir, panel_path):
+PREVIOUS = "3d32e64111947944a0eb89c39fc1af71a3d72b45ff11d4c2487a91313949ab5e"
+NEXT_TOOLS = {
+    5: "487a3a6bc8d00c4d2e6ace23da10a82c03349ada8b0f6758d5abf8c7f7fa61d4",
+    6: "c20d2fc45e67af5d5c6d4c91ca7dfeac69cbaf40442bc2bfe7bac528a99e4b59",
+    7: "29b684a990ec25345e9c7ade1b8287a6e41fa7fbabd4734f45420ed29280c868",
+}
+
+
+def build(train_dir, tool_dir, panel_path, *, previous=None):
     import pyarrow.parquet as pq
 
     panel = json.loads(checked(panel_path, PANEL).read_bytes())
+    hashes = dict(enumerate(TOOLS))
+    if previous is not None:
+        # Block entire prior candidate repositories (including rejected rows) before decoding.
+        prior = json.loads(checked(previous, PREVIOUS).read_bytes())
+        panel["candidates"].extend(prior["records"])
+        hashes = NEXT_TOOLS
     train = [checked(train_dir/f"train-{i:05d}-of-00011.parquet", sha) for i, sha in TRAIN.items()]
-    sources = [checked(tool_dir/f"tool-{i:05d}-of-00008.parquet", sha) for i, sha in enumerate(TOOLS)]
+    sources = {i: checked(tool_dir/f"tool-{i:05d}-of-00008.parquet", sha) for i, sha in hashes.items()}
     repos = pq.read_table(train, columns=["repo"])["repo"].unique().to_pylist()
     allow = [r for r in repos if slug(r.removeprefix("swesmith/")) in eligible(panel)]
     tasks = metadata(pq.read_table(train, columns=["instance_id", "repo", "image_name", "problem_statement"],
                                    filters=[("repo", "in", allow)]).to_pylist(), panel)
     matches, screened = [], []
-    for shard, path in enumerate(sources):
+    for shard, path in sources.items():
         rows = pq.read_table(path, columns=["instance_id", "traj_id", "messages"],
                              filters=[("instance_id", "in", sorted(tasks)), ("resolved", "=", True)],
                              use_threads=False)
@@ -120,13 +135,18 @@ def build(train_dir, tool_dir, panel_path):
                 raise ValueError("Missing trajectory ID")
             matches.append(dict(tasks[row["instance_id"]], shard=shard, traj_id=row["traj_id"],
                                 edit_sha256=edit_hashes(messages)))
-    return dict(panel_sha256=PANEL, train_shards=TRAIN, trajectory_revision=REVISION,
-                tool_shards=TOOLS, screened_by_shard=screened, **queue(matches, panel))
+    ledger = dict(panel_sha256=PANEL, train_shards=TRAIN, trajectory_revision=REVISION,
+                  tool_shards=TOOLS, screened_by_shard=screened, **queue(matches, panel))
+    if previous is not None:
+        ledger.update(previous_sha256=PREVIOUS, tool_shards=hashes,
+                      screened_by_shard=dict(zip(hashes, screened, strict=True)))
+    return ledger
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("train_dir", "tool_dir", "panel_path", "output"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--previous", type=Path, help="Pinned 00-03 ledger, selects independent 05-07")
     args = parser.parse_args()
-    print(freeze(args.output, build(args.train_dir, args.tool_dir, args.panel_path)))
+    print(freeze(args.output, build(args.train_dir, args.tool_dir, args.panel_path, previous=args.previous)))
