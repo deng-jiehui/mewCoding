@@ -48,7 +48,7 @@ alecthomas__voluptuous
 FIELDS = ("edit", "repeat", "recovered_match", "pytest_pair", "pair_without_test_edit")
 
 
-def event(action, response):
+def linked_call(action, response):
     """Recognize only adjacent calls. These strings are observations, never trusted scores."""
     if action.get("role") != "assistant":
         return None
@@ -88,7 +88,14 @@ def event(action, response):
             body = body.strip()
     if not isinstance(reply, str) or not reply.startswith("OBSERVATION:\n"):
         return None
-    observation = reply.removeprefix("OBSERVATION:\n")
+    return name, args, reply.removeprefix("OBSERVATION:\n")
+
+
+def event(action, response):
+    call = linked_call(action, response)
+    if call is None:
+        return None
+    name, args, observation = call
     cmd = args.get("command")
     if name == "str_replace_editor" and cmd == "str_replace":
         path = args.get("path")
