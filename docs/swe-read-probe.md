@@ -586,3 +586,46 @@ python -m scripts.smith_admission "$PARQUET_DIR" "$NEXT_TOOL_DIR" "$PANEL" "$PRI
 ### 后续数据来源调查
 
 [SWE-ZERO 到 SWE-HERO 论文](https://arxiv.org/abs/2604.01496)于 2026-04-02 首发。作者先用无需执行的轨迹做监督训练，再用有执行反馈的轨迹训练。[NVIDIA 的公开数据说明](https://huggingface.co/datasets/nvidia/SWE-Hero-openhands-trajectories/blob/main/README.md)列出 SWE-Gym、R2E-Gym-Subset 和 SWE-rebench 等来源。同一问题可能有多条记录，部分来源与已有实验重叠。该数据仅作为后续调查方向，未加入本轮。若继续，先按仓库和版本排除开发、留出与既有任务，检查逐条许可与可复现性，再统计不同任务中有多少能够提供两轮短编辑和可见测试反馈。上游成功标签不能代替独立行为验证。
+
+### SWE-HERO 的独立来源与格式检查
+
+[SWE-ZERO 到 SWE-HERO v2](https://arxiv.org/abs/2604.01496v2)于 2026-05-06 修订，摘要中提及约 1.3 万条 SWE-HERO 轨迹。这里核对的是 NVIDIA 在 2026-05-08 更新的[公开训练数据卡](https://huggingface.co/datasets/nvidia/SWE-Hero-openhands-trajectories/blob/150bc119e52c647216fce285fd801f16b6fd745b/README.md)，标注 CC BY 4.0。以下为对 NVIDIA 公开数据的分列统计，保留原作者、版本及[许可链接](https://creativecommons.org/licenses/by/4.0/)。公开卡与论文的数量口径分开记录。
+
+数据的 14 个 Parquet 文件合计 2,402,012,417 字节。首先按 HTTP Range 读取文件尾及元数据列，核对响应版本、文件标识与字节区间。实际解码 instance_id、repo、license、trajectory_id 和 dataset 五列。14 个分片合计 34,269 个不同轨迹 ID、11,766 个不同实例 ID。元数据阶段传输了 3,130,982 字节的 NVIDIA 分片区间，未做整文件校验。复现脚本锁定五列按固定顺序序列化后的摘要。完整对话和最终补丁另列，表中没有独立的成功或纠错标签。
+
+| 来源 | 轨迹 | 不同实例 | 本轮处理 |
+| --- | ---: | ---: | --- |
+| SWE-Gym/SWE-Gym | 1869 | 666 | 排除整个来源及重叠仓库 |
+| SWE-Gym/SWE-Gym-Raw | 3990 | 1397 | 同上 |
+| nebius/SWE-rebench | 18189 | 6261 | 实例编号没有给出缺陷版本，暂不纳入 |
+| R2E-Gym/R2E-Gym-Subset | 10221 | 3442 | 按仓库和 40 位提交号核对上游 |
+
+固定 [R2E-Gym 训练版本](https://huggingface.co/datasets/R2E-Gym/R2E-Gym-Subset/tree/2e8108ff942f24fcb5686badfaf7f9a8808566d5)。只读取 4,578 条记录的 repo_name 和 commit_hash。仅允许下列完整仓库名，排除 pandas、既往训练及冻结评估仓库。对已知别名统一大小写、标点、仓库名和 SWE-smith 的双下划线表示。要求每条实例的仓库前缀与来源一致，仓库短名和提交号在上游唯一匹配。此关联不能证明缺陷快照的起始提交。逐项限定 MIT、Apache-2.0、BSD-2-Clause 或 BSD-3-Clause，公开表另有 6 行标注 MIT-0，未将它们视作 MIT。使用前仍须逐项核验原仓库许可。
+
+| 新来源仓库 | 不同实例 |
+| --- | ---: |
+| numpy/numpy | 781 |
+| aio-libs/aiohttp | 296 |
+| tornadoweb/tornado | 260 |
+| scrapy/scrapy | 214 |
+| Pylons/pyramid | 187 |
+| datalad/datalad | 177 |
+| nedbat/coveragepy | 106 |
+
+合计 6,023 条轨迹，2,021 个不同实例。每库最多 3 条时，元数据上限为 21。未计为已验证纠正。查看消息前按固定盐 mew-hero-format-v1 对实例 ID 取 SHA-256 排序，每库选首个，再按同一规则选一个轨迹 ID。7 条仅用于格式诊断，不补样、不用于训练。
+
+对齐工具名称与角色后，7 条各有 83–147 条消息。共 397 次助手调用，含 220 次 execute_bash、150 次 str_replace_editor、20 次 think、7 次 finish。编辑器可执行查看操作，调用次数无法证明发生过编辑。即使命令在编辑前后重复，仍须检查相邻的可见反馈、修改前后快照、编辑权限和预算，再独立运行同一组测试。不得从最终补丁、推理文本或上游标签生成监督目标。
+
+复现时提供固定版本的本地 Parquet 目录。元数据脚本只读上述投影列，格式脚本默认只检查已选分片的轨迹 ID、角色、工具类型和名称。可选的参数检查额外读取函数参数，不执行命令或导出命令正文。各输出保存在私有运行目录。
+
+```bash
+python -m scripts.hero_metadata "$HERO_DATA" "$R2E_DATA" "$PRIVATE_DIR/hero.json"
+python -m scripts.hero_format "$HERO_DATA" "$PRIVATE_DIR/hero.json" "$PRIVATE_DIR/roles.json"
+python -m scripts.hero_format "$HERO_DATA" "$PRIVATE_DIR/hero.json" "$PRIVATE_DIR/actions.json" --arguments
+```
+
+仍采用同一修改后源码视图、相同历史的反馈对照和相同目标与停止符。原始输入上限 1728，每轮输出最多 320。无法确认可见失败反馈、缺陷版本或隔离条件时保留未验证状态。独立 12 题不变，原 12 条新实例、4 库、两类各至少 4 条的准入门槛不变。
+
+参数筛选只接受独立的 pytest 命令，可带切换目录与 Python 模块前缀。对相同命令的相邻两次请求，要求两次之前均有同路径的 Python 文本替换请求，第二次替换发生在两次命令之间。使用 `--observations` 可同时检查相邻工具反馈。退出码与摘要必须一致，明显截断或冲突时记为未知。即使出现失败后通过也只视为待核查记录。
+
+固定 7 条样本的首次可见反馈检查中，6 条成功按轨迹 ID 获取，均核对了版本、元数据及工具序列。共识别 16 个 Python 替换请求、22 个匹配命令格式的请求。唯一一组跨编辑重复检查来自 datalad，前后均报告通过。尚未取得反馈的 1 条保留在分母，未替换。没有确认纠错，未构造训练样本。
