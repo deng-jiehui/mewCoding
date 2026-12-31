@@ -420,3 +420,28 @@ python -m scripts.freeze_smith_panel "$PARQUET_DIR" "$PRIVATE_DIR/panel.json"
 两次运行得到相同的清单摘要 `2df3d621702c524f2d72863c4cf26e735ea664a90bc5ae5caa9f77ea7b35107d`。已存在的清单与重建结果不一致时直接停止。仅恢复离线分区，不运行轨迹或更新权重。
 
 待具备经授权的独立评测环境后，先用固定控制检查文件、网络和进程隔离。在无凭据、无宿主工作目录挂载、断网且有资源上限的一次性实例内，用同一组受保护的测试复核缺陷、失败编辑、候选修改及回归。不得直接执行轨迹中的命令。记录环境摘要、退出状态与测试集合，无法复现的样本不计入训练。当前 7 条均待复核，确认数为 0。原模型保持默认，训练门槛不变。
+
+### 7 条候选的本地隔离回放
+
+运行环境本身在容器内。这里用普通用户启动一次性 QEMU 系统虚拟机，未使用嵌套 Docker、KVM、宿主卷或设备透传。虚拟机没有网卡，内存 2048 MiB，1 个虚拟 CPU。每份镜像仅含固定系统组件、依赖、单题源码与测试。评测使用非特权用户和只读源码，临时写入限于内存盘，限制进程、文件和执行时间。启动器清空继承环境，以 Landlock 限定读取范围并用 seccomp 禁止新建网络连接等操作。内外控制均失败即停。虚拟机使用 TCG 软件模拟，[QEMU 的安全说明](https://www.qemu.org/docs/master/system/security.html)列出了其限制。本实现仅供本批经筛选的公开训练任务使用，不对不可信用户开放执行服务。
+
+固定 Ubuntu 24.04 x86-64、Python 3.12、QEMU 8.2.2、内核 6.8.0-163、pytest 8.3.4。与上游容器运行环境有差别。控制使用训练分区 Funcy 8p9pyy4c，缺陷版准确复现 1 个预期失败，保留 202 个通过，正确版为 203/203。缺陷分支缺少部分测试文件，首次未补齐测试时仅发现 159 个通过，不能复现缺陷。补齐方法固定为仅从对应上游版本恢复缺少的测试，已有测试内容不同则终止。控制组只变更 funcy/seqs.py。
+
+固定 7 条记录的轨迹补丁列有 5 项为空、2 项指向无关项目。评测按实例和轨迹 ID 同时匹配，使用已确认的单文件文本替换，要求原文唯一。对换行包裹的多行参数，在完全匹配失败时仅允许两侧各移除一个分隔换行。临时复现脚本及记录中的命令均不执行。对每题构建原始故障、最后一个有对应通过记录的失败状态、最终代码三份独立镜像。预期测试列表留在虚拟机外。只有原始失败集合准确复现、先前修改有确认失败、最终预期测试全通过且无其他失败，才计为可验证纠正。缺项、跳过预期测试、环境或收集异常均不计成功。结果是本地训练诊断，不能用于宣称官方 SWE-bench 成绩，也不触发训练或晋级。
+
+复现需单独的私有目录。按 scripts/smith_vm 下两个校验清单准备 Ubuntu 签名仓库的 deb 文件、PyPI 二进制 wheel 和 GitHub 的 tar.gz 归档。编号 0 至 6 对应冻结清单顺序，缺陷提交见 stage.py 的 REVS。参照归档按上游仓库名及清单中的版本取得。控制的两个提交也在 stage.py 中固定。仅在可信且干净的目录中运行，原始数据、虚拟机和评测输出不进入 Git。以下命令使用项目根目录 PROJECT、工作目录 WORK、训练分片目录 PARQUET_DIR、冻结清单 PANEL，Python 需有 pyarrow。重新运行最后一行可复核并复用同一清单下已完成的日志。
+
+```bash
+set -eu
+umask 077
+cd "$WORK"
+cp -r "$PROJECT/scripts/smith_vm" bin
+sha256sum --quiet -c bin/vm.sha256 bin/inputs.sha256
+mkdir vm
+while read -r digest file; do dpkg-deb -x "$file" vm; done < bin/vm.sha256
+PYTHONPATH="$PROJECT:$PROJECT/src" python bin/stage.py "$PARQUET_DIR" "$PANEL"
+sha256sum plan.json bin/*.py bin/init $(find vm -type f | sort) > locked.sha256
+CUDA_VISIBLE_DEVICES="" nice -n 12 /usr/bin/python3 -B bin/run.py
+```
+
+首次回放中，两条 Markdownify 候选的原始失败集合分别有 8 项和 2 项，先前编辑分别通过其中 7 项和 0 项，最终均全通过，原有回归分别保留 67/67 和 73/73。ExceptionGroup 源码归档缺少 flit_scm 生成的版本文件，首次收集不到测试。修订版在三份源码中一致写入仅标记本地版本的模块，可在新工作目录的 stage.py 命令后加 `--only 0` 单独重建，仍须先通过好坏控制。Radon 原始版本额外失败 28 项，保留为未确认。以上为局部中间结果。

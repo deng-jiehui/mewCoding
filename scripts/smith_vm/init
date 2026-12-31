@@ -1,0 +1,9 @@
+#!/bin/busybox sh
+set -eu
+/bin/busybox mount -t proc -o nosuid,nodev,noexec proc /proc
+/bin/busybox mount -t sysfs -o ro,nosuid,nodev,noexec sysfs /sys
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t tmpfs -o nosuid,nodev,size=384m,mode=1777 tmpfs /tmp
+/bin/busybox chmod 600 /dev/console /dev/ttyS0
+/usr/bin/python3.12 -IS /supervise.py || echo MEW_ABORT
+/bin/busybox poweroff -f
