@@ -26,14 +26,14 @@ def issue_hash(text):
     return digest(" ".join(unicodedata.normalize("NFKC", text).casefold().split()))
 
 
-def select(rows, panel):
+def select(rows, panel, *, repos=None):
     blocked = {alias(k) for k in (*REPOS, *DEV, *PRIOR, *ALLOW)}
     held = panel["candidates"] + panel["development"]
     blocked.update(alias(r["repo"].rsplit(".", 1)[0]) for r in held)
     seen = {r["issue_sha256"] for r in held}
     images = {r["image_name"] for r in held}
     selected = []
-    for repo in TRAIN_REPOS:
+    for repo in (TRAIN_REPOS if repos is None else repos):
         if alias(repo.rsplit(".", 1)[0]) in blocked:
             raise ValueError("Overlapping repository")
         pool = [r for r in rows if r["repo"] == "swesmith/"+repo
