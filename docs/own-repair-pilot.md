@@ -107,4 +107,4 @@ T="$PWD/.mewcode/training"
 "$T/venv/bin/python" -m scripts.own_eval.verify "$T/runs/qwen35-032" verify-new.json
 ```
 
-核对验收输出后，通过 [已有 GPU 队列](training.md) 提交 `python -u -m scripts.own_eval.pilot <验收文件> <文件SHA256> <pilot.fingerprint()结果>`。实际提交使用训练虚拟环境解释器的绝对路径。队列执行前重新校验代码、模型和控制，按题号及分支持久化行动和评分，重启后检查提示摘要再复用。已提交的任务不用重复入队。完成后检查任务目录下的 `pilot/done.json` 与逐题 `score.json`。
+核对验收输出后，通过 [已有 GPU 队列](training.md) 指定 `--kind inference` 提交 `python -u -m scripts.own_eval.pilot <验收文件> <文件SHA256> <pilot.fingerprint()结果>`。实际提交使用训练虚拟环境解释器的绝对路径。队列执行前重新校验代码、模型和控制，按题号及分支持久化行动和评分，重启后检查提示摘要再复用。已提交的任务不用重复入队。完成后检查任务目录下的 `pilot/done.json` 与逐题 `score.json`。

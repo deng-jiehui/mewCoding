@@ -26,7 +26,7 @@ CUDA_VISIBLE_DEVICES=0 python -m mewcode.training.grpo \
 在 dev-67 上把训练或推理的前台命令交给 [GPU 队列](../scripts/gpu_queue.py)。脚本只需要 Linux、Python 标准库、tmux 和 nvidia-smi。工作目录默认为提交命令时的目录。下例会真的提交一次训练，请先准备训练数据和本地模型。
 
 ```bash
-python3 scripts/gpu_queue.py submit --name grpo -- \
+python3 scripts/gpu_queue.py submit --kind training --name grpo -- \
   .mewcode/training/venv/bin/python -m mewcode.training.grpo \
   --model-dir .mewcode/training/Qwen3.5-4B --output '{attempt_dir}' --steps 4 --generations 4
 python3 scripts/gpu_queue.py status
@@ -38,11 +38,18 @@ python3 scripts/gpu_queue.py status
 from scripts.gpu_queue import enqueue
 
 def schedule_inference(script, *args):
-    return enqueue([".mewcode/training/venv/bin/python", script, *args], name="inference")
+    return enqueue([".mewcode/training/venv/bin/python", script, *args], kind="inference", name="inference")
 ```
 
-- 提交会自动启动后台服务。GPU 0 连续两次间隔 5 秒满足显存已用 ≤256 MiB、总量与空闲量之差 ≤1024 MiB、利用率 ≤3%、无可见计算进程时才执行。读取异常时继续等待。队列复用本项目的 `4090d.lock`，按编号串行运行已到期的任务。外部用户可能在最后一次检查后用卡，队列不能独占显卡，也不会终止外部任务。
-- 任务收到 HUP、INT、KILL 或 TERM，或对应退出码时，退避 30、60、120、240、300 秒再检查空闲情况。默认最多重试 5 次，`--retries 0` 关闭重试。137 也可能来自内存不足。其他非零退出码记录失败，后续任务照常排队。调度进程异常退出后由 tmux 中的监督进程重启。整个 tmux 服务或容器重启后，在保留原目录的前提下执行 `python3 scripts/gpu_queue.py start` 恢复队列。
+| 任务 | 命令行参数 | 启动所需空闲显存 | 单进程 PyTorch 分配器上限 |
+| --- | --- | ---: | ---: |
+| 推理 | `--kind inference` | 12 GiB | 约 10 GiB |
+| 训练 | `--kind training` | 20 GiB | 约 18 GiB |
+
+- 提交自动启动服务。未指定类型时使用训练门槛，任务名只用于显示。GPU 0 间隔 5 秒的两次采样都要达到门槛。GPU 利用率和其他进程数量不参与调度。探测失败时等待。队列复用本项目的 `4090d.lock`，每次启动符合条件且编号最小的任务。训练等待期间可以先运行满足条件的推理。
+- 按项目固定版本的 [PyTorch 配置](https://docs.pytorch.org/docs/stable/notes/cuda#optimizing-memory-usage-with-pytorch-alloc-conf)设置 `PYTORCH_ALLOC_CONF`，在启动门槛内预留约 2 GiB，已有更严格的比例会保留。该上限适用于单个进程的原生缓存分配器。CUDA 上下文和其他库的直接分配可能额外消耗显存。仅提交受信的单进程任务。共享计算和带宽可能影响其他用户的速度。
+- 运行时约每秒检查一次。空闲显存低于 1 GiB、设备变化或探测失败时，队列终止自己启动的任务进程组，记录资源退让并按原重试策略重新排队。采样无法防止瞬时争用。原生纠错任务在加载权重前再检查一次，若资源不足用退出码 75 退回队列。
+- 任务因资源退让、退出码 75、HUP、INT、KILL 或 TERM 中断时，退避 30、60、120、240、300 秒再检查空闲情况。默认最多重试 5 次，`--retries 0` 关闭重试。137 也可能来自内存不足。其他非零退出码记录失败，后续任务照常排队。调度进程异常退出后由 tmux 中的监督进程重启。整个 tmux 服务或容器重启后，在保留原目录的前提下执行 `python3 scripts/gpu_queue.py start` 恢复队列。
 - `.mewcode/training/gpu-queue/<编号>/` 保存每次的 `attempt-N.log`。独立参数 `{attempt_dir}` 会替换为全新输出目录路径，交给任务创建。子进程可以读取 `MEW_JOB_DIR`、`MEW_ATTEMPT` 和 `MEW_ATTEMPT_DIR`。中断重试会重新执行命令，精确续训需训练脚本自行从稳定的 `MEW_JOB_DIR` 读取已完整写入的检查点。调度进程意外丢失结果时，命令可能重复执行，请确保可安全重试。
 - `python3 scripts/gpu_queue.py pause` 暂停派发，当前任务继续。用 `resume` 恢复，用 `cancel 任务编号` 取消单个任务并禁止重试。需要长期停机时先暂停，再取消仍在执行的任务。没有待运行任务时后台不轮询显卡。
 

@@ -13,7 +13,7 @@ import time
 from mewcode.training.edits import parse_edit
 from mewcode.training.workspace import FEEDBACK, prompt, step
 from scripts.eval_workspace import generate
-from scripts.gpu_queue import gpu
+from scripts.gpu_queue import TEMPFAIL, ready_for_load
 from scripts.own_eval.sandbox import HERE, checked, digest, packages, run
 from scripts.own_eval.verify import TARGETS, controls, evaluate, fixture, identity, load
 from scripts.smith_budget import ROOM, LIMIT, excerpt, feedback_tail
@@ -230,8 +230,9 @@ def main(manifest, expected, program):
     tok = AutoTokenizer.from_pretrained(model_dir, local_files_only=True, padding_side="left")
     if tok.eos_token_id != 248046:
         raise ValueError("Unexpected stop")
-    while not gpu()[0]:
-        time.sleep(5)
+    if not ready_for_load("inference"):
+        print("Insufficient free memory after verification, yielding the card.", flush=True)
+        raise SystemExit(TEMPFAIL)
     model = Qwen3_5ForCausalLM.from_pretrained(
         model_dir, local_files_only=True, dtype=torch.bfloat16, device_map={"": 0}).eval()
     results, blocked = [], []

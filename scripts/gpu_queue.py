@@ -2,10 +2,12 @@
 
 import argparse
 from contextlib import contextmanager
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
 import os
+import math
 from pathlib import Path
 import signal
 import sqlite3
@@ -16,31 +18,66 @@ import time
 SCRIPT = Path(__file__).resolve()
 ROOT = SCRIPT.parents[1] / ".mewcode/training/gpu-queue"
 POLL = 5
+REQUIRED = {"inference": 12 * 1024, "training": 20 * 1024}  # MiB
+HEADROOM = 2048
+LOW_WATER = 1024
+TEMPFAIL = 75
 ENV_KEYS = ("PATH", "PYTHONPATH", "LD_LIBRARY_PATH", "VIRTUAL_ENV", "HF_HOME",
             "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "OMP_NUM_THREADS",
-            "TOKENIZERS_PARALLELISM", "PYTORCH_CUDA_ALLOC_CONF")
+            "TOKENIZERS_PARALLELISM", "PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF")
 INTERRUPTED = {-1, -2, -9, -15, 129, 130, 137, 143}
 
 
-def gpu():
-    """A container may see no process IDs even when another tenant owns the card."""
-    def smi(query):
-        return subprocess.check_output(
-            ["nvidia-smi", "-i", "0", query, "--format=csv,noheader,nounits"],
-            text=True, timeout=5, stderr=subprocess.DEVNULL,
-        ).strip()
+@dataclass(frozen=True)
+class Card:
+    uuid: str
+    total: int
+    free: int
+    util: int
 
+
+def gpu():
+    """Use board-level memory. Other tenants' PIDs may be invisible in Docker."""
     try:
-        uuid, total, free, used, util = map(str.strip, smi(
-            "--query-gpu=uuid,memory.total,memory.free,memory.used,utilization.gpu"
-        ).split(","))
-        total, free, used, util = map(int, (total, free, used, util))
-        jobs = smi("--query-compute-apps=pid")
-        idle = (uuid.startswith("GPU-") and total >= 22000 and 0 <= used <= 256
-                and 0 <= total - free <= 1024 and 0 <= util <= 3 and not jobs)
-        return (uuid if idle else None), f"{free}/{total} MiB free, {util}% GPU, visible jobs={len(jobs.splitlines())}"
+        raw = subprocess.check_output(
+            ["nvidia-smi", "-i", "0", "--query-gpu=uuid,memory.total,memory.free,utilization.gpu",
+             "--format=csv,noheader,nounits"], text=True, timeout=3, stderr=subprocess.DEVNULL,
+        )
+        uuid, total, free, util = map(str.strip, raw.split(","))
+        card = Card(uuid, int(total), int(free), int(util))
+        if (uuid.startswith("GPU-") and 0 < card.total and 0 <= card.free <= card.total
+                and 0 <= card.util <= 100):
+            return card
     except (ValueError, OSError, subprocess.SubprocessError):
-        return None, "GPU probe unavailable"
+        pass
+    return None
+
+
+def ready_for_load(kind):
+    """Recheck after CPU preparation, before creating a CUDA context."""
+    card = gpu()
+    return bool(card and card.uuid == os.environ.get("CUDA_VISIBLE_DEVICES", card.uuid)
+                and card.free >= REQUIRED[kind])
+
+
+def allocator_config(env, kind, total):
+    # Both spellings are accepted by the pinned PyTorch. Preserve stricter limits.
+    config = env.get("PYTORCH_ALLOC_CONF", env.get("PYTORCH_CUDA_ALLOC_CONF", ""))
+    fraction = (REQUIRED[kind] - HEADROOM) / total
+    options = []
+    for part in config.split(","):
+        key, _, value = part.partition(":")
+        if key.strip() == "per_process_memory_fraction":
+            limit = float(value)
+            if not math.isfinite(limit) or not 0 < limit <= 1:
+                raise ValueError("Invalid PyTorch fraction")
+            fraction = min(fraction, limit)
+        elif key.strip() == "backend" and value.strip() != "native":
+            raise ValueError("Shared jobs require the native PyTorch allocator")
+        elif part.strip():
+            options.append(part)
+    options.append(f"per_process_memory_fraction:{fraction}")
+    return ",".join(options)
 
 
 @contextmanager
@@ -68,6 +105,10 @@ class Queue:
             CREATE TABLE IF NOT EXISTS control (id INTEGER PRIMARY KEY, paused INTEGER);
             INSERT OR IGNORE INTO control VALUES (1, 0);
             """)
+            db.execute("BEGIN IMMEDIATE")
+            if "kind" not in {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'training' "
+                           "CHECK(kind IN ('training','inference'))")
 
     @contextmanager
     def db(self):
@@ -86,20 +127,23 @@ class Queue:
         if subprocess.run(cmd, stderr=subprocess.DEVNULL).returncode:
             subprocess.run(["tmux", "has-session", "-t", "=" + self.session], check=True)
 
-    def submit(self, argv, *, name=None, cwd=None, retries=5):
+    def submit(self, argv, *, kind="training", name=None, cwd=None, retries=5):
         if not isinstance(argv, (list, tuple)) or not argv or type(retries) is not int or retries < 0:
             raise ValueError("Supply an argv list and a nonnegative retry limit")
+        if kind not in REQUIRED:
+            raise ValueError("Unknown GPU job kind")
         args = [os.fsdecode(x) for x in argv]
         if not args[0] or any("\0" in x for x in args):
             raise ValueError("Invalid command")
         if os.getenv("CUDA_VISIBLE_DEVICES", "0") != "0":
             raise ValueError("Queue is dedicated to GPU 0. Check CUDA_VISIBLE_DEVICES")
         env = {key: os.environ[key] for key in ENV_KEYS if key in os.environ}
+        allocator_config(env, kind, REQUIRED[kind])  # Validate before committing the command.
         with self.db() as db:
             job = db.execute(
-                "INSERT INTO jobs(name,command,cwd,env,retries) VALUES(?,?,?,?,?)",
+                "INSERT INTO jobs(name,command,cwd,env,retries,kind) VALUES(?,?,?,?,?,?)",
                 (name or Path(args[0]).name, json.dumps(args),
-                 str(Path(cwd or ".").resolve()), json.dumps(env), retries),
+                 str(Path(cwd or ".").resolve()), json.dumps(env), retries, kind),
             ).lastrowid
         try:
             self.start()
@@ -118,13 +162,14 @@ class Queue:
                 WHERE id=? AND state IN ('running','queued','retry')""", (job,)).rowcount:
                 raise ValueError("Unknown or finished job")
 
-    def pending(self, claim=False):
+    def pending(self, claim=False, free=None):
         with self.db() as db:
             if claim:
                 db.execute("BEGIN IMMEDIATE")
-            row = db.execute("""
+            rows = db.execute("""
                 SELECT * FROM jobs WHERE state IN ('queued','retry') AND ready<=?
-                AND NOT (SELECT paused FROM control) ORDER BY id LIMIT 1""", (time.time(),)).fetchone()
+                AND NOT (SELECT paused FROM control) ORDER BY id""", (time.time(),))
+            row = next((r for r in rows if free is None or REQUIRED[r["kind"]] <= free), None)
             if row and claim:
                 db.execute("UPDATE jobs SET state='running',attempts=attempts+1 WHERE id=?", (row["id"],))
                 return db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
@@ -141,44 +186,53 @@ class Queue:
                 state = "cancelled"
             elif code == 0:
                 state = "done"
-            elif (code in INTERRUPTED or code is None) and row["attempts"] <= row["retries"]:
+            elif (code in INTERRUPTED or code in (None, TEMPFAIL)) and row["attempts"] <= row["retries"]:
                 state = "retry"
                 ready = time.time() + min(300, 30 * 2 ** min(4, row["attempts"] - 1))
             else:
                 state = "failed"
-            reason = "worker lost" if code is None else f"exit {code}"
+            reason = {None: "worker lost", TEMPFAIL: "resource backoff"}.get(code, f"exit {code}")
             db.execute("UPDATE jobs SET state=?,ready=?,result=? WHERE id=?", (state, ready, reason, job))
 
-    def execute(self, row, uuid, lock):
+    def execute(self, row, card, lock):
         job, attempt = row["id"], row["attempts"]
         folder = self.root / str(job)
         folder.mkdir(mode=0o700, exist_ok=True)
         output = folder / f"attempt-{attempt}"
         argv = [str(output) if x == "{attempt_dir}" else x for x in json.loads(row["command"])]
         env = {key: os.environ[key] for key in ("HOME", "USER", "LANG") if key in os.environ}
-        env.update(json.loads(row["env"]), CUDA_VISIBLE_DEVICES=uuid, MEW_JOB_DIR=str(folder),
+        env.update(json.loads(row["env"]), CUDA_VISIBLE_DEVICES=card.uuid, MEW_JOB_DIR=str(folder),
                    MEW_ATTEMPT=str(attempt), MEW_ATTEMPT_DIR=str(output), PYTHONUNBUFFERED="1")
         with output.with_suffix(".log").open("ab", buffering=0) as log:
             try:
+                config = allocator_config(env, row["kind"], card.total)
+                env.pop("PYTORCH_CUDA_ALLOC_CONF", None)
+                env["PYTORCH_ALLOC_CONF"] = config
                 process = subprocess.Popen(argv, cwd=row["cwd"], env=env, stdin=subprocess.DEVNULL,
                                            stdout=log, stderr=log, start_new_session=True,
                                            pass_fds=(lock,))
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 log.write(f"{exc}\n".encode())
                 return 127
             while process.poll() is None:
                 with self.db() as db:
                     cancel = db.execute("SELECT cancel FROM jobs WHERE id=?", (job,)).fetchone()[0]
-                if cancel:
+                current = None if cancel else gpu()
+                if (not current or current.uuid != card.uuid or current.free < LOW_WATER):
+                    if process.poll() is not None:
+                        return process.returncode
+                    if not cancel:
+                        log.write(b"GPU pressure or probe lost, yielding this job.\n")
                     # Only signal the child session owned by this worker, never a saved PID.
                     try:
                         os.killpg(process.pid, signal.SIGTERM)
-                        process.wait(timeout=10)
+                        process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                    return process.wait()
+                    code = process.wait()
+                    return code if cancel else TEMPFAIL
                 try:
                     return process.wait(timeout=1)
                 except subprocess.TimeoutExpired:
@@ -198,16 +252,19 @@ class Queue:
                     for row in lost:
                         self.finish(row["id"], None)
             return
-        uuid, _ = gpu()
-        if not uuid:
+        first = gpu()
+        if not first or not self.pending(free=first.free):
             return
         time.sleep(POLL)
         with exclusive(card) as lock:
-            if lock is None or gpu()[0] != uuid:
+            if lock is None:
                 return
-            row = self.pending(claim=True)
+            second = gpu()
+            if not second or (first.uuid, first.total) != (second.uuid, second.total):
+                return
+            row = self.pending(claim=True, free=min(first.free, second.free))
             if row:
-                code = self.execute(row, uuid, lock)
+                code = self.execute(row, second, lock)
                 self.finish(row["id"], code)
 
     def serve(self):
@@ -236,15 +293,17 @@ class Queue:
             print("worker", "online" if lock is None else "offline", "paused" if paused else "enabled")
             for row in db.execute("SELECT * FROM jobs ORDER BY id"):
                 wait = max(0, int(row["ready"] - time.time()))
-                print(row["id"], row["name"], row["state"], f"attempts={row['attempts']}",
+                print(row["id"], row["name"], row["state"], row["kind"],
+                      f"need={REQUIRED[row['kind']]}MiB", f"attempts={row['attempts']}",
                       row["result"], f"backoff={wait}s" if wait else "")
-        print(gpu()[1])
+        card = gpu()
+        print(f"{card.free}/{card.total} MiB free, {card.util}% GPU" if card else "GPU probe unavailable")
         print(self.root)
 
 
-def enqueue(argv, *, name=None, cwd=None, retries=5):
+def enqueue(argv, *, kind="training", name=None, cwd=None, retries=5):
     """Queue one foreground command and ensure the background worker is running."""
-    return Queue().submit(argv, name=name, cwd=cwd, retries=retries)
+    return Queue().submit(argv, kind=kind, name=name, cwd=cwd, retries=retries)
 
 
 def main():
@@ -253,6 +312,7 @@ def main():
     parser.add_argument("--directory", type=Path, default=ROOT, help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="action", required=True)
     add = commands.add_parser("submit")
+    add.add_argument("--kind", choices=REQUIRED, default="training")
     add.add_argument("--name")
     add.add_argument("--retries", type=int, default=5)
     add.add_argument("argv", nargs=argparse.REMAINDER)
@@ -263,7 +323,7 @@ def main():
     q = Queue(args.directory)
     if args.action == "submit":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
-        print(q.submit(argv, name=args.name, retries=args.retries))
+        print(q.submit(argv, kind=args.kind, name=args.name, retries=args.retries))
     elif args.action == "cancel":
         q.cancel(args.id)
     elif args.action in ("pause", "resume"):

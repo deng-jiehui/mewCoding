@@ -1,4 +1,5 @@
 import signal
+import sqlite3
 import subprocess
 import sys
 
@@ -10,12 +11,16 @@ if sys.platform != "linux":
 from scripts import gpu_queue as queue
 
 
+def card(free=24000):
+    return queue.Card("GPU-test", 24564, free, 95)
+
+
 @pytest.fixture
 def q(tmp_path, monkeypatch):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(queue.Queue, "start", lambda self: None)
     monkeypatch.setattr(queue, "POLL", 0)
-    monkeypatch.setattr(queue, "gpu", lambda: ("GPU-test", "idle"))
+    monkeypatch.setattr(queue, "gpu", card)
     return queue.Queue(tmp_path / "jobs")
 
 
@@ -24,32 +29,31 @@ def read(q, job):
         return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone())
 
 
-@pytest.mark.parametrize("sample,processes,idle", [
-    ("GPU-x, 24564, 24000, 84, 0", "", True),
-    ("GPU-x, 24564, 4513, 19571, 0", "", False),
-    ("GPU-x, 24564, 24000, 84, 90", "", False),
-    ("GPU-x, 24564, 24000, 84, 0", "234", False),
-    ("GPU-x, 24564, 24000, 84, N/A", "", False),
-    ("GPU-x, 24564, 100, 0, 0", "", False),
-    ("", "", False),
+@pytest.mark.parametrize("sample,available", [
+    ("GPU-x, 24564, 24000, 0", True),
+    ("GPU-x, 24564, 12288, 100", True),
+    ("GPU-x, 24564, 12287, 0", False),
+    ("GPU-x, 24564, 24000, N/A", False),
+    ("GPU-x, 24564, 25000, 0", False),
+    ("", False),
 ])
-def test_idle_checks(sample, processes, idle, monkeypatch):
-    values = iter((sample, processes))
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: next(values))
-    assert bool(queue.gpu()[0]) is idle
+def test_load_check(sample, available, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-x")
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: sample)
+    assert queue.ready_for_load("inference") is available
 
 
 def test_missing_driver(monkeypatch):
     def missing(*a, **kw):
         raise FileNotFoundError
     monkeypatch.setattr(subprocess, "check_output", missing)
-    assert queue.gpu()[0] is None
+    assert queue.gpu() is None
 
 
 def test_no_launch_when_card_claimed_during_check(q, monkeypatch):
     job = q.submit(["unused"])
-    samples = iter(["GPU-x", None])
-    monkeypatch.setattr(queue, "gpu", lambda: (next(samples), ""))
+    samples = iter([card(), None])
+    monkeypatch.setattr(queue, "gpu", lambda: next(samples))
     q.tick()
     assert read(q, job)["attempts"] == 0
 
@@ -89,7 +93,7 @@ if os.environ["MEW_ATTEMPT"] == "1":
     assert row["state"] == "retry" and q.pending() is None
     monkeypatch.setattr(queue.time, "time", lambda: row["ready"] + 1)
     with monkeypatch.context() as m:
-        m.setattr(queue, "gpu", lambda: (None, "busy"))
+        m.setattr(queue, "gpu", lambda: None)
         q.tick()
     assert read(q, job)["attempts"] == 1
     queue.Queue(q.root).tick()
@@ -144,3 +148,68 @@ def test_shared_lock_and_retry_limit(q, monkeypatch):
     q.finish(job, 137)
     assert read(q, job)["state"] == "failed"
     assert q.pending() is None
+
+
+@pytest.mark.parametrize("free,expected", [
+    (12287, None), (12288, "inference"), (20479, "inference"), (20480, "training")
+])
+def test_oldest_fitting_job(q, monkeypatch, free, expected):
+    train = q.submit(["unused"])
+    infer = q.submit(["unused"], kind="inference")
+    monkeypatch.setattr(queue, "gpu", lambda: card(free))
+    monkeypatch.setattr(q, "execute", lambda *a: 0)
+    q.tick()
+    assert read(q, train)["attempts"] == int(expected == "training")
+    assert read(q, infer)["attempts"] == int(expected == "inference")
+
+
+def test_require_both_samples(q, monkeypatch):
+    job = q.submit(["unused"])
+    q.submit(["unused"], kind="inference")
+    samples = iter([card(15000), card(23000)])
+    monkeypatch.setattr(queue, "gpu", lambda: next(samples))
+    monkeypatch.setattr(q, "execute", lambda *a: 0)
+    q.tick()
+    assert read(q, job)["attempts"] == 0
+
+
+def test_pressure_only_stops_child_and_requeues(q, monkeypatch):
+    job = q.submit([sys.executable, "-c", "import time; time.sleep(15)"], kind="inference")
+    samples = iter([card(12288), card(12288), card(1000)])
+    monkeypatch.setattr(queue, "gpu", lambda: next(samples))
+    q.tick()
+    assert read(q, job)["state"] == "retry"
+    assert read(q, job)["result"] == "resource backoff"
+
+
+@pytest.mark.parametrize("kind,cap", [("training", 18), ("inference", 10)])
+def test_allocator_limit_in_child(q, kind, cap):
+    job = q.submit([sys.executable, "-c", """
+import os,sys
+fraction = float(os.environ["PYTORCH_ALLOC_CONF"].split("per_process_memory_fraction:")[1])
+assert abs(fraction * 24564 - int(sys.argv[1])*1024) < 1e-5
+""", str(cap)], kind=kind)
+    q.tick()
+    assert read(q, job)["state"] == "done"
+
+
+def test_stricter_allocator_setting_kept():
+    env = {"PYTORCH_CUDA_ALLOC_CONF": "max_split_size_mb:512,per_process_memory_fraction:0.3"}
+    assert queue.allocator_config(env, "inference", 24564) == env["PYTORCH_CUDA_ALLOC_CONF"]
+    with pytest.raises(ValueError):
+        queue.allocator_config({"PYTORCH_ALLOC_CONF": "backend:cudaMallocAsync"}, "training", 24564)
+
+
+def test_preserve_existing_queue_on_migration(tmp_path):
+    with sqlite3.connect(tmp_path / "queue.sqlite") as db:
+        db.executescript("""
+        CREATE TABLE jobs (id INTEGER PRIMARY KEY, state TEXT, attempts INTEGER);
+        INSERT INTO jobs VALUES (1,'retry',2);
+        CREATE TABLE control (id INTEGER PRIMARY KEY, paused INTEGER);
+        INSERT INTO control VALUES (1,1);
+        """)
+    q = queue.Queue(tmp_path)
+    other = queue.Queue(tmp_path)
+    assert read(q, 1) == dict(id=1, state="retry", attempts=2, kind="training")
+    with other.db() as db:
+        assert db.execute("SELECT paused FROM control").fetchone()[0] == 1
