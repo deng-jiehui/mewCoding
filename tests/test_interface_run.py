@@ -62,7 +62,7 @@ def test_collect_same_budget_and_resume_without_regrading(tmp_path, monkeypatch)
     monkeypatch.setattr(experiment.pilot, "apply", apply)
     monkeypatch.setattr(experiment, "grade_state", grade_state)
     for _ in range(2):
-        result = experiment.collect(None, ROW, item, None, None, None, tmp_path)
+        result = experiment.collect(None, ROW, item, None, None, None, tmp_path / "interface" / "8")
         summary = experiment.summarize([item] * 16, [result])
         assert summary["gain"] == 1 and summary["loss"] == 0
         assert summary["frozen"] == 16 and summary["evaluated"] == 1

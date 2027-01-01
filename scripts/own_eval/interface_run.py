@@ -165,7 +165,7 @@ def collect(root, row, item, deps, tok, model, folder):
     view, texts, prompts = render(tok, row, original)
     if prompts != item["prompts"]:
         raise ValueError("Changed prompt")
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     actions = {arm: pilot.sample(folder, arm, model, tok, texts[arm], 42) for arm in ARMS}
     records = {}
     for arm, action in actions.items():
