@@ -21,6 +21,31 @@ CUDA_VISIBLE_DEVICES=0 python -m mewcode.training.grpo \
 
 每步采一道题，生成 4 个候选，逐个做前向和反向传播。默认每次最多生成 160 个 token，输入和预留输出合计不超过 2048 个 token。显存不足时可改用 `--generations 2`。每次使用新的输出目录，默认不开启外部训练日志服务。
 
+## 共享显卡自动排队
+
+在 dev-67 上把训练或推理的前台命令交给 [GPU 队列](../scripts/gpu_queue.py)。脚本只需要 Linux、Python 标准库、tmux 和 nvidia-smi。工作目录默认为提交命令时的目录。下例会真的提交一次训练，请先准备训练数据和本地模型。
+
+```bash
+python3 scripts/gpu_queue.py submit --name grpo -- \
+  .mewcode/training/venv/bin/python -m mewcode.training.grpo \
+  --model-dir .mewcode/training/Qwen3.5-4B --output '{attempt_dir}' --steps 4 --generations 4
+python3 scripts/gpu_queue.py status
+```
+
+新任务也可以从仓库根目录的 Python 程序提交。只传可信的本地命令参数，返回值是任务编号。命令不经过 shell 解析，子进程需要在前台运行。不要传入密钥、未经审查的模型输出或测试补丁。队列只负责调度，原有实验准入和隔离检查仍由任务执行。
+
+```python
+from scripts.gpu_queue import enqueue
+
+def schedule_inference(script, *args):
+    return enqueue([".mewcode/training/venv/bin/python", script, *args], name="inference")
+```
+
+- 提交会自动启动后台服务。GPU 0 连续两次间隔 5 秒满足显存已用 ≤256 MiB、总量与空闲量之差 ≤1024 MiB、利用率 ≤3%、无可见计算进程时才执行。读取异常时继续等待。队列复用本项目的 `4090d.lock`，按编号串行运行已到期的任务。外部用户可能在最后一次检查后用卡，队列不能独占显卡，也不会终止外部任务。
+- 任务收到 HUP、INT、KILL 或 TERM，或对应退出码时，退避 30、60、120、240、300 秒再检查空闲情况。默认最多重试 5 次，`--retries 0` 关闭重试。137 也可能来自内存不足。其他非零退出码记录失败，后续任务照常排队。调度进程异常退出后由 tmux 中的监督进程重启。整个 tmux 服务或容器重启后，在保留原目录的前提下执行 `python3 scripts/gpu_queue.py start` 恢复队列。
+- `.mewcode/training/gpu-queue/<编号>/` 保存每次的 `attempt-N.log`。独立参数 `{attempt_dir}` 会替换为全新输出目录路径，交给任务创建。子进程可以读取 `MEW_JOB_DIR`、`MEW_ATTEMPT` 和 `MEW_ATTEMPT_DIR`。中断重试会重新执行命令，精确续训需训练脚本自行从稳定的 `MEW_JOB_DIR` 读取已完整写入的检查点。调度进程意外丢失结果时，命令可能重复执行，请确保可安全重试。
+- `python3 scripts/gpu_queue.py pause` 暂停派发，当前任务继续。用 `resume` 恢复，用 `cancel 任务编号` 取消单个任务并禁止重试。需要长期停机时先暂停，再取消仍在执行的任务。没有待运行任务时后台不轮询显卡。
+
 ## 奖励与验证
 
 每个候选必须是以 EOS 结束的单次工具调用。验证器只接受题目指定的文件名，在临时目录中执行 MewCode 的 `read_file` 和 `edit_file`，不运行模型生成的代码。修改后与期望文件逐字节相同得 1 分，其余得 0 分。不同替换范围如果产出相同文件，可以同样得分。语义等价但格式不同的修改可能得 0 分，因此应选择结果唯一的编辑任务。
