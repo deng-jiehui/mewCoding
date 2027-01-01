@@ -207,9 +207,19 @@ def summary(results, blocked):
                 pairs=pairs, calls=sum(t["calls"] for t in results), optimizer_steps=0)
 
 
-def main(manifest, expected, program):
+def load_model(model_dir, device=0):
     import torch
-    from transformers import AutoTokenizer, Qwen3_5ForCausalLM
+    from transformers import Qwen3_5ForCausalLM
+
+    # local_files_only covers the model, but optional Hub kernels resolve separately.
+    return Qwen3_5ForCausalLM.from_pretrained(
+        model_dir, local_files_only=True, use_kernels=False,
+        dtype=torch.bfloat16, device_map={"": device},
+    ).eval()
+
+
+def main(manifest, expected, program):
+    from transformers import AutoTokenizer
 
     if fingerprint() != program:
         raise ValueError("Collector changed")
@@ -233,8 +243,7 @@ def main(manifest, expected, program):
     if not ready_for_load("inference"):
         print("Insufficient free memory after verification, yielding the card.", flush=True)
         raise SystemExit(TEMPFAIL)
-    model = Qwen3_5ForCausalLM.from_pretrained(
-        model_dir, local_files_only=True, dtype=torch.bfloat16, device_map={"": 0}).eval()
+    model = load_model(model_dir)
     results, blocked = [], []
     for i, (row, base) in enumerate(zip(rows, result["tasks"], strict=True)):
         if not (base.get("baseline") and base.get("exact")):

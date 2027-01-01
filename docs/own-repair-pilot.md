@@ -108,3 +108,7 @@ T="$PWD/.mewcode/training"
 ```
 
 核对验收输出后，通过 [已有 GPU 队列](training.md) 指定 `--kind inference` 提交 `python -u -m scripts.own_eval.pilot <验收文件> <文件SHA256> <pilot.fingerprint()结果>`。实际提交使用训练虚拟环境解释器的绝对路径。队列执行前重新校验代码、模型和控制，按题号及分支持久化行动和评分，重启后检查提示摘要再复用。已提交的任务不用重复入队。完成后检查任务目录下的 `pilot/done.json` 与逐题 `score.json`。
+
+### 离线加载复核
+
+首次 GPU 尝试在权重加载后解析可选的 `kernels-community/fla` v3 时终止，本地没有对应缓存。未产生模型行动或任务评分。收集器显式传入 `use_kernels=False` 和 `local_files_only=True`，避免独立的 Hub 加速内核解析。禁止联网并拦截内核解析入口的 CPU 检查已加载原始 BF16 权重并生成 3 个 token，仅验证加载与生成路径。原生实现可能更慢，所有分支共用此配置，任务划分、输入、采样预算和隔离验收清单保持不变。

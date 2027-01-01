@@ -81,3 +81,18 @@ def test_same_state_and_no_scoring_data_in_public_retry(tmp_path, monkeypatch):
                       ("H1", "feedback", 43), ("blind", "first prompt", 43)]
     assert result["wins"] == dict(H0=False, H1=True, blind=False)
     assert result["correction"] == "regression"
+
+
+def test_offline_loading_disables_optional_hub_kernels(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    loader = Mock()
+    bf16 = object()
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(bfloat16=bf16))
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(Qwen3_5ForCausalLM=loader))
+    assert pilot.load_model(tmp_path) is loader.from_pretrained.return_value.eval.return_value
+    loader.from_pretrained.assert_called_once_with(
+        tmp_path, local_files_only=True, use_kernels=False, dtype=bf16, device_map={"": 0},
+    )
