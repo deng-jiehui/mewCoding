@@ -1,0 +1,22 @@
+[
+  {
+    "repo": "more-itertools/more-itertools",
+    "rev": "4998a257373f36e91edef7324572ed8df10f39d1",
+    "sha": "b568792464dff812383bc2af1cb7d04cc515246d5aaffe8fc59fbe9e0eae9434"
+  },
+  {
+    "repo": "jpvanhal/inflection",
+    "rev": "b00d4d348b32ef5823221b20ee4cbd1d2d924462",
+    "sha": "dd81402dcb911918c7beb07595664103075c1d20635587432a4bd6fee94cf5c9"
+  },
+  {
+    "repo": "ubernostrum/webcolors",
+    "rev": "6ac4121d44c8eda10090e8e9463ea1cf23f1932d",
+    "sha": "3debc4974151675c6115966714d0ed99fec26bbb9c793954bccc6dec311f1fca"
+  },
+  {
+    "repo": "dgilland/pydash",
+    "rev": "dde1ac7af0b74428ec1d7fabd23fbe53d1228fe1",
+    "sha": "694f37ddde667778edbb84e73b95d4f720976ea1a82e66c76230fba52d607a20"
+  }
+]
