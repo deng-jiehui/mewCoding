@@ -1,0 +1,57 @@
+{
+  "codecs": {
+    "_codecs_cn.cpython-312-x86_64-linux-gnu.so": "0880c743db9191196306f48494598d900a87df9bf0d566f46762def13195cad3",
+    "_codecs_hk.cpython-312-x86_64-linux-gnu.so": "61b28f65b6833f8f7a7853ecbf51372ce97d82340c10c96955f1130ccf44c97a",
+    "_codecs_iso2022.cpython-312-x86_64-linux-gnu.so": "469273f41255ecd52b9ea04cd4557cdedbf6831d02e02a97b934d9e170be224c",
+    "_codecs_jp.cpython-312-x86_64-linux-gnu.so": "6791fcb3fb05bf62140670da6578e08581b252271bad441046cfba3913e1cac5",
+    "_codecs_kr.cpython-312-x86_64-linux-gnu.so": "e22ece67cb97d685f8a3a32a8f97b4d52775760b1bb16f86a8c137c4d6a7d29e",
+    "_codecs_tw.cpython-312-x86_64-linux-gnu.so": "22f2a1c8301f4527f803aba3769dd712b1285303e03719ee09351d828c46824b",
+    "_multibytecodec.cpython-312-x86_64-linux-gnu.so": "564968ab04f879409bbf8864dd0b7f3e9ebc4a2901072766486731e341f52a4f"
+  },
+  "sources": [
+    {
+      "rev": "219fcc522fa5fd6e440703358f6eb408f3ffc007",
+      "sha": "05921f7e942c2d08505e473e0d262b2046833664b01015b6f0efb25e954528de",
+      "wheels": {}
+    },
+    {
+      "rev": "57472b4677b6c041647950f28f2d5750c38326c6",
+      "sha": "dd374fb904e2ec36c261ad2b8616af3257d3942245fe9c408a666576402ffae2",
+      "wheels": {}
+    },
+    {
+      "rev": "1fdd64633572040ab60e62e8b24f29cb7e17660b",
+      "sha": "56cc492d13678ac6474941c4285bdd25d772de7bd6f395f0a079bc5d1aa3a791",
+      "wheels": {}
+    },
+    {
+      "rev": "cad965a3f52c4b077221a2142fb14ef7f68cd576",
+      "sha": "90577ca26730476c99fa2f932d7390c7e83e5b92c3dd29fb8648ac773195dc42",
+      "wheels": {
+        "wheels/PyYAML-6.0.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl": "6c22bec3fbe2524cde73d7ada88f6566758a8f7227bfbf93a408a9d86bcc12a0",
+        "wheels/certifi-2024.7.4-py3-none-any.whl": "c198e21b1289c2ab85ee4e67bb4b4ef3ead0892059901a8d5b622f24a1101e90",
+        "wheels/chardet-5.2.0-py3-none-any.whl": "e1cf59446890a00105fe7b7912492ea04b6e6f06d4b742b2c788469e34c82970",
+        "wheels/charset_normalizer-3.3.2-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl": "90d558489962fd4918143277a773316e56c72da56ec7aa3dc3dbbe20fdfed15b",
+        "wheels/idna-3.7-py3-none-any.whl": "82fee1fc78add43492d3a1898bfa6d8a904cc97d8427f683ed8e798d07761aa0",
+        "wheels/requests-2.32.3-py3-none-any.whl": "70761cfe03c773ceb22aa2f671b4757976145175cdfca038c02654d061d6dcc6",
+        "wheels/responses-0.25.3-py3-none-any.whl": "521efcbc82081ab8daa588e08f7e8a64ce79b91c39f6e62199b19159bea7dbcb",
+        "wheels/sgmllib3k-1.0.0.tar.gz": "7868fb1c8bfa764c1ac563d3cf369c381d1325d36124933a726f29fcdaa812e9",
+        "wheels/urllib3-2.2.2-py3-none-any.whl": "a448b2f64d686155468037e1ace9f2d2199776e17f0a46610480d311f73e3472"
+      }
+    },
+    {
+      "rev": "fb3c4e76f28816aebfd2538980e617742e98a7c2",
+      "sha": "7e0802d2aae96992f2a4d82d1dd45c147435ae27cc957cb39116cbf1221ae0e8",
+      "wheels": {
+        "wheels/attrs-24.2.0-py3-none-any.whl": "81921eb96de3191c8258c199618104dd27ac608d9366f5e35d011eae1867ede2",
+        "wheels/boltons-24.1.0-py3-none-any.whl": "a1776d47fdc387fb730fba1fe245f405ee184ee0be2fb447dd289773a84aed3b",
+        "wheels/face-24.0.0-py3-none-any.whl": "0e2c17b426fa4639a4e77d1de9580f74a98f4869ba4c7c8c175b810611622cd3"
+      }
+    },
+    {
+      "rev": "f8c5f35be70a4bbf93ac032334311b326bc61688",
+      "sha": "a3981e30469029c82fe0f841293121fe2916fce649ae41a9b90f90e60c8e2840",
+      "wheels": {}
+    }
+  ]
+}

@@ -82,6 +82,7 @@ def main():
     # Preload only system modules and hash-pinned dependencies before enabling the filter.
     import importlib
     for mod in ("ssl zlib _bz2 _lzma _decimal _sqlite3 _elementtree pyexpat _csv mmap "
+                "_multibytecodec _codecs_cn _codecs_hk _codecs_iso2022 _codecs_jp _codecs_kr _codecs_tw "
                 "unicodedata _multiprocessing _socket _pickle _struct array _heapq "
                 "_datetime _bisect _random _statistics _opcode _queue _posixsubprocess "
                 "_asyncio _contextvars _json _hashlib grp pwd termios fcntl select binascii").split():
