@@ -1,0 +1,44 @@
+[
+  {
+    "repo": "pytoolz/toolz",
+    "version": "1.0.0",
+    "prefix": "toolz/",
+    "rev": "07f30a9c75e07a4b7095d0ec93ba4e963504f259",
+    "sha": "b2aef95e99a42aefad14a5247bb12d01114facee04bef8acbf2c41f71d484cbb"
+  },
+  {
+    "repo": "jquast/wcwidth",
+    "version": "0.2.13",
+    "prefix": "wcwidth/",
+    "rev": "36a625179ed2675287fe6b61c2ad319406449e60",
+    "sha": "5dc5139d0d9df6969042126a84bfb41c5b0acf9ac01f081b5207727e9d307f4e"
+  },
+  {
+    "repo": "jaraco/jaraco.text",
+    "version": "3.12.1",
+    "prefix": "jaraco/text/",
+    "rev": "6c38804da50242fe860467aae5d3a25ee0d14df0",
+    "sha": "8c628922408954237348d67d0dd5ebfb168037cb75398abe058dec2bcb0019d2"
+  },
+  {
+    "repo": "pypa/packaging",
+    "version": "24.2",
+    "prefix": "src/packaging/",
+    "rev": "d8e3b31b734926ebbcaff654279f6855a73e052f",
+    "sha": "f5828ce6d6ce35a12c7eff765d8c3a04b9c21a1697b5c5ec94bf3597709d4fed"
+  },
+  {
+    "repo": "python-semver/python-semver",
+    "version": "3.0.2",
+    "prefix": "src/semver/",
+    "rev": "ec9348aefd8e9f287f451fcf2e837621a40e3ca4",
+    "sha": "4419d657fecd4bf16bdcef725d37da09f980ee7162abf3c3fd9e8d41e540f2d3"
+  },
+  {
+    "repo": "python-attrs/attrs",
+    "version": "24.2.0",
+    "prefix": "src/attr/",
+    "rev": "6771a04893780166e4b7826b63599f43ac30d00a",
+    "sha": "8ec13bb6817447517387f7dea0436caf1795468023bf2bd6a1b3c0845a7f05bd"
+  }
+]
