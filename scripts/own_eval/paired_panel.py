@@ -12,7 +12,7 @@ from scripts.own_eval.sandbox import HERE, source
 PINS = "bcdb2094b1d7f2cd24cd82f5ba6a5820e7ab2dd2efd46e3cfb432b3772be72e6"
 
 
-def pins_for(runs):
+def prior_aliases(runs):
     def read(path, sha):
         return json.loads(checked(path, sha).read_bytes())
 
@@ -27,7 +27,12 @@ def pins_for(runs):
         prior.extend(read(runs / f"qwen35-{batch}/tasks.json", sha))
     blocked.update(old.alias(row["repo"].rsplit(".", 1)[0]) for row in prior)
     blocked.update(old.alias(p["repo"]) for p in read(HERE / "repo_sources.json", repo_panel.PINS))
-    pins = read(HERE / "paired_sources.json", PINS)
+    return blocked
+
+
+def pins_for(runs):
+    blocked = prior_aliases(runs)
+    pins = json.loads(checked(HERE / "paired_sources.json", PINS).read_bytes())
     for pin in pins:
         key = old.alias(pin["repo"])
         if key in blocked:
