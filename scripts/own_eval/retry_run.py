@@ -35,7 +35,7 @@ def prompts(tok, description, signature, code, visible):
     return result
 
 
-def retry(path, model, tok, text, meta):
+def retry(path, model, tok, text, meta, seed=43):
     import torch
     from transformers import set_seed
 
@@ -44,14 +44,14 @@ def retry(path, model, tok, text, meta):
     if path.exists():
         action = json.loads(path.read_bytes())
     else:
-        set_seed(43)
+        set_seed(seed)
         start = time.monotonic()
         action, = fmt.pilot.generate(model, tok, [text], sampling=True, max_new_tokens=fmt.LIMIT,
                                      record_truncated=True)
         torch.cuda.synchronize()
-        action.update(seed=43, prompt=meta, seconds=time.monotonic()-start,
+        action.update(seed=seed, prompt=meta, seconds=time.monotonic()-start,
                       peak_bytes=torch.cuda.max_memory_allocated())
-    if (action["seed"] != 43 or action["prompt"] != meta or action["inputs"] != meta["tokens"]
+    if (action["seed"] != seed or action["prompt"] != meta or action["inputs"] != meta["tokens"]
             or not 0 < action["outputs"] <= fmt.LIMIT or action["truncated"] != ("partial" in action)
             or (action["truncated"] and (action["outputs"] != fmt.LIMIT or action["text"]))):
         raise ValueError("Invalid retry checkpoint")

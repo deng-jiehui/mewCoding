@@ -37,13 +37,13 @@ def prompts(tok, description, signature, code, visible):
     return result
 
 
-def task(folder, item, description, tests, deps, model, tok):
+def task(folder, item, description, tests, deps, model, tok, seed=42):
     folder.mkdir(parents=True, exist_ok=True)
     sig = item["signature"]
     text, meta = cpu.prompt(tok, description, sig)
     if meta != item["prompt"]:
         raise ValueError("Draft prompt mismatch")
-    first = fmt.sample(folder / "first.json", model, tok, text, meta)
+    first = fmt.sample(folder / "first.json", model, tok, text, meta, seed)
     key = digest(json.dumps([item, tests, first], sort_keys=True))
     base = cached(folder / "first-score.json", key, lambda: prev.initial(first, sig, tests, deps))
     result = dict(id=item["id"], initial=base, status=base["status"],
@@ -56,7 +56,7 @@ def task(folder, item, description, tests, deps, model, tok):
         raise ValueError("Blind prompt mismatch")
     if any(p["tokens"] > fmt.ROOM for _, p in variants.values()):
         return dict(result, status="overflow")
-    actions = {a: prev.retry(folder / f"{a}.json", model, tok, *variants[a]) for a in ARMS}
+    actions = {a: prev.retry(folder / f"{a}.json", model, tok, *variants[a], seed + 1) for a in ARMS}
     records = {}
     for arm, action in actions.items():
         score_key = digest(json.dumps([key, arm, action], sort_keys=True))

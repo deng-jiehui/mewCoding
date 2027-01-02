@@ -18,6 +18,8 @@ import time
 SCRIPT = Path(__file__).resolve()
 ROOT = SCRIPT.parents[1] / ".mewcode/training/gpu-queue"
 POLL = 5
+LOW_QUEUE = 1
+TARGET_QUEUE = 3
 REQUIRED = {"inference": 12 * 1024, "training": 20 * 1024}  # MiB
 HEADROOM = 2048
 LOW_WATER = 1024
@@ -102,6 +104,8 @@ class Queue:
               id INTEGER PRIMARY KEY, name TEXT, command TEXT, cwd TEXT, env TEXT,
               retries INTEGER, attempts INTEGER DEFAULT 0, state TEXT DEFAULT 'queued',
               ready REAL DEFAULT 0, result TEXT DEFAULT '', cancel INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS reserves (
+              name TEXT PRIMARY KEY, job INTEGER UNIQUE NOT NULL REFERENCES jobs(id));
             CREATE TABLE IF NOT EXISTS control (id INTEGER PRIMARY KEY, paused INTEGER);
             INSERT OR IGNORE INTO control VALUES (1, 0);
             """)
@@ -127,7 +131,8 @@ class Queue:
         if subprocess.run(cmd, stderr=subprocess.DEVNULL).returncode:
             subprocess.run(["tmux", "has-session", "-t", "=" + self.session], check=True)
 
-    def submit(self, argv, *, kind="training", name=None, cwd=None, retries=5):
+    @staticmethod
+    def _spec(argv, *, kind="training", name=None, cwd=None, retries=5):
         if not isinstance(argv, (list, tuple)) or not argv or type(retries) is not int or retries < 0:
             raise ValueError("Supply an argv list and a nonnegative retry limit")
         if kind not in REQUIRED:
@@ -139,17 +144,74 @@ class Queue:
             raise ValueError("Queue is dedicated to GPU 0. Check CUDA_VISIBLE_DEVICES")
         env = {key: os.environ[key] for key in ENV_KEYS if key in os.environ}
         allocator_config(env, kind, REQUIRED[kind])  # Validate before committing the command.
+        return (name or Path(args[0]).name, json.dumps(args), str(Path(cwd or ".").resolve()),
+                json.dumps(env), retries, kind)
+
+    def submit(self, argv, **options):
+        spec = self._spec(argv, **options)
         with self.db() as db:
             job = db.execute(
                 "INSERT INTO jobs(name,command,cwd,env,retries,kind) VALUES(?,?,?,?,?,?)",
-                (name or Path(args[0]).name, json.dumps(args),
-                 str(Path(cwd or ".").resolve()), json.dumps(env), retries, kind),
+                spec,
             ).lastrowid
         try:
             self.start()
         except (OSError, subprocess.SubprocessError) as exc:
             raise RuntimeError(f"Job {job} saved. Check tmux and run start, do not resubmit") from exc
         return job
+
+    def reserve(self, jobs):
+        """Persist a batch of trusted commands once, even across restarts or cancellation."""
+        specs = []
+        for options in jobs:
+            if not isinstance(options.get("name"), str) or not options["name"].strip():
+                raise ValueError("Reserve jobs require a stable unique name")
+            specs.append(self._spec(**options))
+        if not specs:
+            raise ValueError("Empty reserve")
+        ids = []
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for spec in specs:
+                name = spec[0]
+                row = db.execute("""
+                    SELECT j.*, r.job FROM jobs j LEFT JOIN reserves r ON j.id=r.job
+                    WHERE j.name=? ORDER BY j.id LIMIT 1""", (name,)).fetchone()
+                if row:
+                    if row["job"] is None or tuple(row[k] for k in
+                            ("name", "command", "cwd", "env", "retries", "kind")) != spec:
+                        raise ValueError(f"Conflicting job: {name}")
+                    job = row["id"]
+                else:
+                    job = db.execute("""
+                        INSERT INTO jobs(name,command,cwd,env,retries,kind,state)
+                        VALUES(?,?,?,?,?,?,'standby')""", spec).lastrowid
+                    db.execute("INSERT INTO reserves VALUES(?,?)", (name, job))
+                ids.append(job)
+            self._refill(db)
+        self.start()
+        return ids
+
+    @staticmethod
+    def _refill(db):
+        """Caller holds BEGIN IMMEDIATE. Count ready work, excluding running and delayed retries."""
+        if db.execute("SELECT paused FROM control").fetchone()[0]:
+            return
+        for kind in REQUIRED:
+            ready = db.execute("""
+                SELECT COUNT(*) FROM jobs WHERE kind=? AND state IN ('queued','retry')
+                AND ready<=? AND cancel=0""", (kind, time.time())).fetchone()[0]
+            if ready <= LOW_QUEUE:
+                db.execute("""
+                    UPDATE jobs SET state='queued' WHERE id IN (
+                        SELECT id FROM jobs WHERE kind=? AND state='standby' AND cancel=0
+                        ORDER BY id LIMIT ?)""", (kind, TARGET_QUEUE - ready))
+
+    def refill(self):
+        with self.db() as db:
+            if db.execute("SELECT 1 FROM jobs WHERE state='standby' LIMIT 1").fetchone():
+                db.execute("BEGIN IMMEDIATE")
+                self._refill(db)
 
     def pause(self, value):
         with self.db() as db:
@@ -159,7 +221,7 @@ class Queue:
         with self.db() as db:
             if not db.execute("""
                 UPDATE jobs SET cancel=1, state=CASE WHEN state='running' THEN state ELSE 'cancelled' END
-                WHERE id=? AND state IN ('running','queued','retry')""", (job,)).rowcount:
+                WHERE id=? AND state IN ('running','queued','retry','standby')""", (job,)).rowcount:
                 raise ValueError("Unknown or finished job")
 
     def pending(self, claim=False, free=None):
@@ -168,10 +230,12 @@ class Queue:
                 db.execute("BEGIN IMMEDIATE")
             rows = db.execute("""
                 SELECT * FROM jobs WHERE state IN ('queued','retry') AND ready<=?
-                AND NOT (SELECT paused FROM control) ORDER BY id""", (time.time(),))
+                AND NOT (SELECT paused FROM control) AND cancel=0
+                ORDER BY id IN (SELECT job FROM reserves), id""", (time.time(),))
             row = next((r for r in rows if free is None or REQUIRED[r["kind"]] <= free), None)
             if row and claim:
                 db.execute("UPDATE jobs SET state='running',attempts=attempts+1 WHERE id=?", (row["id"],))
+                self._refill(db)
                 return db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
             return row
 
@@ -240,6 +304,7 @@ class Queue:
             return process.returncode
 
     def tick(self):
+        self.refill()
         with self.db() as db:
             lost = db.execute("SELECT id FROM jobs WHERE state='running'").fetchall()
         if not lost and not self.pending():
@@ -291,6 +356,10 @@ class Queue:
         with exclusive(self.root / "worker.lock") as lock, self.db() as db:
             paused = db.execute("SELECT paused FROM control").fetchone()[0]
             print("worker", "online" if lock is None else "offline", "paused" if paused else "enabled")
+            for kind in REQUIRED:
+                count = db.execute("SELECT COUNT(*) FROM jobs WHERE kind=? AND state='standby'",
+                                   (kind,)).fetchone()[0]
+                print(kind, f"standby={count}", f"refill={LOW_QUEUE}->{TARGET_QUEUE}")
             for row in db.execute("SELECT * FROM jobs ORDER BY id"):
                 wait = max(0, int(row["ready"] - time.time()))
                 print(row["id"], row["name"], row["state"], row["kind"],

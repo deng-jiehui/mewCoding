@@ -221,7 +221,7 @@ def apply(files, view, action, ranges):
     return status, None, changed
 
 
-def sample(path, model, tok, text, prompt):
+def sample(path, model, tok, text, prompt, seed=42):
     import torch
     from transformers import set_seed
 
@@ -230,13 +230,13 @@ def sample(path, model, tok, text, prompt):
     if path.exists():
         action = json.loads(path.read_bytes())
     else:
-        set_seed(42)
+        set_seed(seed)
         start = time.monotonic()
         action, = pilot.generate(model, tok, [text], sampling=True, max_new_tokens=LIMIT, record_truncated=True)
         torch.cuda.synchronize()
-        action.update(seed=42, prompt=prompt, seconds=time.monotonic()-start,
+        action.update(seed=seed, prompt=prompt, seconds=time.monotonic()-start,
                       peak_bytes=torch.cuda.max_memory_allocated())
-    if (action["prompt"] != prompt or action["seed"] != 42 or action["inputs"] != prompt["tokens"]
+    if (action["prompt"] != prompt or action["seed"] != seed or action["inputs"] != prompt["tokens"]
             or not 0 < action["outputs"] <= LIMIT or action["truncated"] != ("partial" in action)
             or (action["truncated"] and (action["text"] or action["outputs"] != LIMIT))):
         raise ValueError("Checkpoint or budget mismatch")

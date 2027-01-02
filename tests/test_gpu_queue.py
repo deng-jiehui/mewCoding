@@ -213,3 +213,82 @@ def test_preserve_existing_queue_on_migration(tmp_path):
     assert read(q, 1) == dict(id=1, state="retry", attempts=2, kind="training")
     with other.db() as db:
         assert db.execute("SELECT paused FROM control").fetchone()[0] == 1
+
+
+def reserves(n=6, kind="inference"):
+    return [dict(name=f"backup-{kind}-{i}", argv=["unused", str(i)], kind=kind) for i in range(n)]
+
+
+def test_reserve_refills_on_claim_even_when_task_is_long(q):
+    ids = q.reserve(reserves())
+    assert [read(q, j)["state"] for j in ids] == ["queued"]*3 + ["standby"]*3
+    first = q.pending(claim=True)
+    q.finish(first["id"], 0)
+    assert read(q, ids[3])["state"] == "standby"
+    second = q.pending(claim=True)
+    assert second["id"] == ids[1]
+    assert [read(q, j)["state"] for j in ids[2:]] == ["queued"]*3 + ["standby"]
+    q.finish(second["id"], 0)
+    assert queue.Queue(q.root).reserve(reserves()) == ids
+    assert read(q, ids[0])["state"] == "done"
+
+
+def test_different_thresholds_do_not_starve_inference(q, monkeypatch):
+    train = q.reserve(reserves(5, "training"))
+    infer = q.reserve(reserves())
+    assert q.pending(free=12288)["id"] == infer[0]
+    assert q.pending(free=20480)["id"] == train[0]
+    manual = q.submit(["train"])
+    assert q.pending(free=20480)["id"] == manual
+    assert q.pending(free=12288)["id"] == infer[0]
+    monkeypatch.setattr(queue, "gpu", lambda: card(12287))
+    q.tick()
+    assert all(read(q, j)["attempts"] == 0 for j in train + infer)
+
+
+def test_paused_standby_cancel_never_recreated(q):
+    q.pause(True)
+    ids = q.reserve(reserves())
+    q.cancel(ids[1])
+    q.tick()
+    assert read(q, ids[0])["state"] == "standby"
+    q.pause(False)
+    q.refill()
+    assert q.reserve(reserves()) == ids
+    assert read(q, ids[1])["state"] == "cancelled"
+    assert read(q, ids[3])["state"] == "queued"
+
+
+def test_delayed_retries_allow_refill_and_do_not_loop_on_failure(q, monkeypatch):
+    ids = q.reserve(reserves())
+    for _ in range(2):
+        job = q.pending(claim=True)["id"]
+        q.finish(job, queue.TEMPFAIL)
+    q.refill()
+    assert read(q, ids[4])["state"] == "queued"
+    monkeypatch.setattr(q, "execute", lambda *args: 1)
+    for _ in range(6):
+        q.tick()
+    assert q.pending() is None
+    assert q.reserve(reserves()) == ids
+    assert [read(q, i)["state"] for i in ids] == ["retry"]*2 + ["failed"]*4
+
+
+def test_reserve_conflict_rolls_back_batch(q):
+    q.reserve(reserves(1))
+    with pytest.raises(ValueError, match="Conflicting"):
+        q.reserve([reserves(2)[1], dict(reserves(1)[0], argv=["different"])])
+    with q.db() as db:
+        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+    with pytest.raises(ValueError):
+        q.reserve([dict(argv=["unnamed"])])
+
+
+def test_concurrent_refill_is_atomic(q):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        batches = list(pool.map(lambda _: q.reserve(reserves()), range(8)))
+    assert batches == [batches[0]]*8
+    with q.db() as db:
+        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 6
+        assert db.execute("SELECT COUNT(*) FROM jobs WHERE state='queued'").fetchone()[0] == 3
