@@ -1,10 +1,10 @@
 """041. Count training-source capacity without loading patches or running issue text."""
+import argparse
 import ast
 from collections import Counter
 import json
 from pathlib import Path
 import re
-import sys
 import warnings
 
 from scripts.audit_smith_traces import TRAIN, checked
@@ -14,6 +14,8 @@ from scripts.own_eval import mbpp_panel, paired_panel, retry_panel, rewrite_pane
 from scripts.own_repair_preflight import alias, issue_hash
 
 REBENCH = "0e0bf9355f892ad74ae98d4e1c404f39fd6654a8e351ee3e6ab162e4a64cd3ad"
+REBENCH_SIZE = 428839266
+PARTIAL = "6c445572667aa9757a15a52aa83691e0152bd6062e69ec6e243a8872eb8b48b9"
 PROTOCOL = "36df11c92cc85117d6495501c7d7812dcac288e1b6a39e6a537b5ab1b5ba08ec"
 F2P, P2P = "FAIL_TO_PASS", "PASS_TO_PASS"
 
@@ -130,20 +132,29 @@ def functions(runs):
                 challenge=sum(r["challenge_test_list"] > 0 for r in rows))
 
 
-def screen(root):
+def screen(root, *, resume_v2=False):
     checked(Path(__file__).resolve().parents[2] / "docs/source-audit-041.md", PROTOCOL)
     runs = root.parent
     blocked = paired_panel.prior_aliases(runs)
     blocked.update(alias(p["repo"]) for p in paired_panel.pins_for(runs))
     history = mbpp_panel.previous_issues(runs)
-    shards = [checked(runs / f"qwen35-022/train-{i:05d}-of-00011.parquet", h) for i, h in TRAIN.items()]
-    gym = checked(runs / "qwen35-017/train.parquet", GYM)
+    jobs = []
+    if resume_v2:
+        report = json.loads(checked(root / "audit-partial.json", PARTIAL).read_bytes())
+        if report["protocol"] != PROTOCOL or report["v2"] != {"status": "missing_verified_file"}:
+            raise ValueError("Unexpected partial audit")
+    else:
+        shards = [checked(runs / f"qwen35-022/train-{i:05d}-of-00011.parquet", h) for i, h in TRAIN.items()]
+        gym = checked(runs / "qwen35-017/train.parquet", GYM)
+        jobs.extend([("gym", [gym], ["base_commit"]), ("smith", shards, ["image_name"])])
+        report = dict(protocol=PROTOCOL, mbpp=functions(runs))
     shared = ["instance_id", "repo", "problem_statement"]
-    config = ["language", "install_config.docker_specs.python_version", "install_config.test_cmd"]
-    jobs = [("gym", [gym], ["base_commit"]), ("smith", shards, ["image_name"])]
-    report = dict(protocol=PROTOCOL, mbpp=functions(runs))
-    if (root / "train.parquet").exists():
-        jobs.append(("v2", [checked(root / "train.parquet", REBENCH)], ["base_commit", *config]))
+    path = root / "train.parquet"
+    if resume_v2 or path.exists():
+        if path.stat().st_size != REBENCH_SIZE:
+            raise ValueError("Wrong V2 file size")
+        config = ["language", "install_config.docker_specs.python_version", "install_config.test_cmd"]
+        jobs.append(("v2", [checked(path, REBENCH)], ["base_commit", *config]))
     else:
         report["v2"] = dict(status="missing_verified_file")
     for kind, paths, extra in jobs:
@@ -155,8 +166,12 @@ def screen(root):
 
 
 if __name__ == "__main__":
-    folder = Path(sys.argv[1]).resolve()
-    result = screen(folder)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--resume-v2", action="store_true", help="Reuse verified 041 counts and scan only V2")
+    args = parser.parse_args()
+    folder = args.root.resolve()
+    result = screen(folder, resume_v2=args.resume_v2)
     print(json.dumps(result, sort_keys=True))
     name = "audit-partial.json" if "status" in result["v2"] else "audit.json"
     print(freeze(folder / name, result))

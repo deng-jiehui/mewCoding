@@ -50,3 +50,47 @@ def test_projected_metadata_excludes_solutions_and_test_values(tmp_path):
     projection = ["install_config.docker_specs.python_version", "install_config.test_cmd"]
     assert list(audit.metadata(source, projection, ["FAIL_TO_PASS"])) == [
         dict(install_config=dict(docker_specs=dict(python_version="3.12"), test_cmd="pytest"), FAIL_TO_PASS=1)]
+
+
+def test_resume_only_verified_v2(monkeypatch, tmp_path):
+    import hashlib
+    import json
+
+    partial = dict(protocol=audit.PROTOCOL, v2={"status": "missing_verified_file"},
+                   mbpp={"rows": 374}, gym={"rows": 230}, smith={"rows": 48048})
+    old = tmp_path / "audit-partial.json"
+    old.write_text(json.dumps(partial))
+    monkeypatch.setattr(audit, "PARTIAL", hashlib.sha256(old.read_bytes()).hexdigest())
+    monkeypatch.setattr(audit.paired_panel, "prior_aliases", lambda _: set())
+    monkeypatch.setattr(audit.paired_panel, "pins_for", lambda _: [])
+    monkeypatch.setattr(audit.mbpp_panel, "previous_issues", lambda _: set())
+    monkeypatch.setattr(audit, "REBENCH_SIZE", 4)
+    monkeypatch.setattr(audit, "REBENCH", hashlib.sha256(b"good").hexdigest())
+    scans = []
+
+    def project(path, columns, counts):
+        scans.append(path)
+        assert not {"patch", "test_patch", "pr_description"}.intersection(columns)
+        assert counts == [audit.F2P, audit.P2P]
+        return []
+
+    monkeypatch.setattr(audit, "metadata", project)
+    path = tmp_path / "train.parquet"
+    with pytest.raises(FileNotFoundError):
+        audit.screen(tmp_path, resume_v2=True)
+    path.write_bytes(b"bad")
+    with pytest.raises(ValueError, match="file size"):
+        audit.screen(tmp_path, resume_v2=True)
+    path.write_bytes(b"oops")
+    with pytest.raises(ValueError, match="revision"):
+        audit.screen(tmp_path, resume_v2=True)
+    assert not scans
+    path.write_bytes(b"good")
+    result = audit.screen(tmp_path, resume_v2=True)
+    assert result["v2"]["total"]["rows"] == 0
+    assert result == dict(partial, v2=result["v2"])
+    assert json.loads(old.read_bytes()) == partial
+    old.write_text("{}")
+    with pytest.raises(ValueError, match="revision"):
+        audit.screen(tmp_path, resume_v2=True)
+    assert scans == [path]
